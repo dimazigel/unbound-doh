@@ -82,6 +82,13 @@ struct adb_regex_scratch* adb_regex_scratch_create(void);
 void adb_regex_scratch_delete(struct adb_regex_scratch* sc);
 
 /**
+ * Lower the match limit of a scratch (for probing rules at load time).
+ * @param sc: scratch.
+ * @param limit: the PCRE2 match limit.
+ */
+void adb_regex_scratch_limit(struct adb_regex_scratch* sc, uint32_t limit);
+
+/**
  * Search for a match anywhere in s (like Go's MatchString).
  * @param re: compiled expression.
  * @param sc: scratch space.

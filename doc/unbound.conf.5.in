@@ -6001,17 +6001,36 @@ Not supported (the rule is not used): \fB$dnsrewrite\fP, and
 Rules for browsers (cosmetic rules, content types, \fB$third\-party\fP and
 the like) are not used for DNS, as in AdGuard DNS.
 .sp
-A list with a \fBurl\fP is downloaded, and it is not trusted: it blocks and
-allows domains only.
-From such a list, pattern and regular expression rules, rules restricted to
-clients or types (\fB$client\fP, \fB$dnstype\fP, \fB$ctag\fP,
-\fB$denyallow\fP), and rules on a whole top\-level domain, a public suffix
-(such as \fBco.uk\fP or \fBgithub.io\fP) or a partial address
-(\fB||3.4^\fP) are not used, and hosts lines answer \fB0.0.0.0\fP or
-\fB::\fP (\fB127.0.0.1\fP and \fB::1\fP are kept), never another address.
-Then a hacked list source can block specific names, but not a whole
-top\-level domain, names of a shape, or names for some clients or types.
-In the AdGuard DNS filter this leaves out 702 of about 202000 rules.
+A list with a \fBurl\fP is downloaded, and how far it is trusted is set with
+\fBtrust\fP.
+By default (\fBpartial\fP), rules restricted to clients or types
+(\fB$client\fP, \fB$dnstype\fP, \fB$ctag\fP, \fB$denyallow\fP) and rules
+on a whole top\-level domain, a public suffix (such as \fBco.uk\fP or
+\fBgithub.io\fP) or a partial address (\fB||3.4^\fP) are not used, hosts
+lines answer \fB0.0.0.0\fP or \fB::\fP (\fB127.0.0.1\fP and \fB::1\fP are
+kept), never another address, and pattern and regular expression rules are
+used unless they are too broad: a rule that matches any name of a fixed set
+is not used. The set has random names of several shapes under some 90
+top\-level domains and public suffixes, under every two\-letter label and
+some 200 generic top\-level domains, common service names (\fBwww\fP,
+\fBmail\fP, \fBapi\fP, \fBdownloads\fP and the like) on random names,
+long, deep and reverse (\fBin\-addr.arpa\fP, \fBip6.arpa\fP) names, an
+address in every public IPv4 /8 and IPv6 /12, the canary names, and random
+names under a top\-level domain or public suffix the rule spells out
+(\fB.fi^\fP, \fB/\e.top$/\fP).
+They also cost time on every query, so from such a list at most 2000
+pattern rules (with at most 8 \fB*\fP and \fB^\fP, of at most 255
+characters) and 32 regular expression rules are used, and a regular
+expression whose shape makes it costly (repeats that backtrack against each
+other, a repeated group with repeats or alternatives inside) is not used,
+nor one that would make all of them together cost more than about 2 ms on a
+query of the longest name; the list is not refused for these, and only so
+many lines are examined at all.
+This catches the rules of an honest list that are too broad by mistake. It
+does not stop a list made to block much (a regular expression of common
+words, or thousands of rules that are each narrow): for a source that is not
+trusted, use \fBdomains\fP.
+In the AdGuard DNS filter no rule is too broad.
 A list with only a zonefile is the operator\(aqs own and keeps all of the
 semantics, pattern and regular expression rules included.
 .sp
@@ -6021,10 +6040,13 @@ Refused are: lists larger than 32 MB, 2 million lines or 1 million rules;
 content that is HTML, JSON or has NUL bytes; lists where more than a quarter
 of the rule lines cannot be parsed; lists without a rule; lists with more
 than 5000 pattern rules or 64 regular expression rules (they are checked on
-every query); a regular expression that backtracks to its limit on a crafted
+every query; a list from a url that is not fully trusted uses fewer, see
+above, and drops the rest instead); a regular expression that backtracks to its limit on a crafted
 name; and lists that block, or have an exception for, names and addresses no
 real blocklist blocks (random names under 40 top\-level domains,
-\fBexample.com\fP and documentation addresses).
+\fBexample.com\fP and documentation addresses); this last check is for
+lists from a url with \fBtrust\fP \fBpartial\fP or \fBdomains\fP, a fully
+trusted list is taken as it is.
 After a refused download, the next download is after the retry time.
 .sp
 Names in local zones, forward zones, stub zones, auth zones,
@@ -6105,6 +6127,26 @@ minutes), also when the data keeps coming slowly.
 Independently of it, a download that has not delivered its first msg\-buffer\-size
 bytes (64 kilobytes by default; or all of it, when smaller) within 10
 seconds is stopped.
+.UNINDENT
+.INDENT 0.0
+.TP
+.B trust: \fI<full, partial or domains>\fP 
+How far a list from the \fBurl\fP is trusted (a zonefile\-only list is
+always trusted fully).
+\fBfull\fP: all of its rules are used, as for a local list.
+\fBpartial\fP: pattern and regular expression rules that are too broad (or
+over the number checked), rules for some clients or types and rules on a
+whole top\-level domain or public suffix are not used, and hosts lines
+answer \fB0.0.0.0\fP or \fB::\fP only (see above). It guards against
+mistakes in a list you trust, not against a list made to do harm.
+\fBdomains\fP: as \fBpartial\fP, and no pattern or regular expression
+rules at all (\fB$badfilter\fP ones included); for a source you do not
+trust.
+The checks that protect the resolver (size, content, the number of pattern
+and regular expression rules, regular expression cost) are made at every
+level; the canary names only for \fBpartial\fP and \fBdomains\fP.
+.sp
+Default: partial
 .UNINDENT
 .SH RESPONSE POLICY ZONE OPTIONS
 .sp

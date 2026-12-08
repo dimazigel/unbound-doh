@@ -116,12 +116,26 @@ add_list(struct adblock* ab, const char* name, const char* text)
 	unit_assert(adblock_set_list(ab, l, name));
 }
 
+/** add a downloaded list with a trust level to an engine, without
+ * validation */
+static void
+add_list_trust(struct adblock* ab, const char* name, const char* text,
+	int trust, struct adblock_stats* st)
+{
+	struct adb_list* l = adb_list_create(name, trust);
+	struct adblock_stats s;
+	unit_assert(l);
+	unit_assert(adb_list_feed(l, (const uint8_t*)text, strlen(text)));
+	unit_assert(adb_list_finish(l, st ? st : &s));
+	unit_assert(adblock_set_list(ab, l, name));
+}
+
 /** add a downloaded (untrusted) list to an engine, without validation */
 static void
 add_list_dl(struct adblock* ab, const char* name, const char* text,
 	struct adblock_stats* st)
 {
-	struct adb_list* l = adb_list_create(name, 1);
+	struct adb_list* l = adb_list_create(name, ADB_TRUST_PARTIAL);
 	struct adblock_stats s;
 	unit_assert(l);
 	unit_assert(adb_list_feed(l, (const uint8_t*)text, strlen(text)));
@@ -1512,28 +1526,33 @@ validate_test(void)
 	s = gen_rules(5000, "|pt%u.tracker*.test^\n");
 	ACCEPTED(NULL, s);
 	free(s);
-	/* canaries: rules that block what no real blocklist blocks */
-	REFUSED(NULL, "||a.tracker.test^\n*$dnstype=A\n", "it blocks");
-	REFUSED(NULL, "||a.tracker.test^\n||com^\n", "it blocks");
-	REFUSED(NULL, "||a.tracker.test^\n||co.uk^\n", "it blocks");
-	REFUSED(NULL, "||a.tracker.test^\n.com^\n", "it blocks");
+	/* a fully trusted list (trust: full, or a local list) is taken as
+	 * it is: rules that block canaries do not refuse it */
+	ACCEPTED(NULL, "||a.tracker.test^\n*$dnstype=A\n");
+	ACCEPTED(NULL, "||a.tracker.test^\n||com^\n");
+	ACCEPTED(NULL, "||a.tracker.test^\n.com^\n");
+	ACCEPTED(NULL, "||a.tracker.test^\n0.0.0.0 example.com\n");
+	ACCEPTED(NULL, "||a.tracker.test^\n||www.*.com^\n");
+	if(adb_regex_available())
+		ACCEPTED(NULL, "||a.tracker.test^\n/./\n");
+	validate_trusted = 0;
+	/* a partly trusted list: its broad patterns are dropped before,
+	 * but a domain or hosts rule on a canary refuses the list */
 	REFUSED(NULL, "||a.tracker.test^\n0.0.0.0 example.com\n",
 		"it blocks");
 	REFUSED(NULL, "||a.tracker.test^\nexample.org\n", "it blocks");
 	REFUSED(NULL, "||a.tracker.test^\n||192.0.2.1^\n", "it blocks");
-	REFUSED(NULL, "||a.tracker.test^\n|2001:db8::1|\n", "it blocks");
-	REFUSED(NULL, "||a.tracker.test^\n||www.*.com^\n", "it blocks");
-	/* a $badfilter cannot hide a rule from the checks */
-	REFUSED(NULL, "||a.tracker.test^\n.com^\n.com^$badfilter\n",
-		"it blocks");
+	REFUSED(NULL, "||a.tracker.test^\n@@||example.com^\n",
+		"has an exception");
+	/* and its broad patterns do not refuse it, they are dropped */
+	ACCEPTED(NULL, "||a.tracker.test^\n||www.*.com^\n");
+	ACCEPTED(NULL, "||a.tracker.test^\n.com^\n.com^$badfilter\n");
 	if(adb_regex_available()) {
-		REFUSED(NULL, "||a.tracker.test^\n/./\n", "it blocks");
-		REFUSED(NULL, "||a.tracker.test^\n/^[a-z0-9]/\n", "it blocks");
-		REFUSED(NULL, "||a.tracker.test^\n/\\.com$/\n", "it blocks");
-		REFUSED(NULL, "||a.tracker.test^\n/^\\d+\\.\\d+/\n",
-			"it blocks");
+		ACCEPTED(NULL, "||a.tracker.test^\n/./\n");
+		ACCEPTED(NULL, "||a.tracker.test^\n/^[a-z0-9]/\n");
+		ACCEPTED(NULL, "||a.tracker.test^\n/\\.com$/\n");
+		ACCEPTED(NULL, "||a.tracker.test^\n/^\\d+\\.\\d+/\n");
 	}
-	validate_trusted = 0;
 	/* a downloaded list blocks and allows domains only: patterns,
 	 * regex, restricted rules, whole top-level domains, public
 	 * suffixes and partial addresses are dropped, so these lists are
@@ -1578,6 +1597,171 @@ validate_test(void)
 				"%u)", dropped[k], (unsigned)dst.skip_pattern,
 				(unsigned)dst.skip_untrusted,
 				(unsigned)dst.skip_tld);
+			adblock_delete(dab);
+		}
+		/* trust: partial keeps narrow patterns and regex, drops the
+		 * broad ones; domains drops them all; full keeps them all */
+		{
+			const char* narrow =
+				"||ad*.tracker.test^\n"
+				"||*-banner-*.example.net^\n"
+				"|metrics-*.cdn.test^\n"
+				"/^ads?[0-9]*\\.metrics\\.[a-z]+\\.com$/\n"
+				"||www.*.com^\n" /* broad */
+				".fi^\n" /* broad: every name under fi */
+				"/\\.top$/\n"; /* broad: every name under top */
+			int rx = adb_regex_available();
+			struct adblock_stats dst;
+			dab = adblock_create();
+			add_list_trust(dab, "p", narrow, ADB_TRUST_PARTIAL, &dst);
+			CHK(qry(dab, "ad7.tracker.test", T_A, NULL, &m) ==
+				adblock_block, "partial: ||ad*.tracker.test^ kept");
+			CHK(qry(dab, "x-banner-y.example.net", T_A, NULL, &m) ==
+				adblock_block, "partial: banner pattern kept");
+			CHK(qry(dab, "metrics-eu.cdn.test", T_A, NULL, &m) ==
+				adblock_block, "partial: |metrics-* kept");
+			if(rx)
+				CHK(qry(dab, "ads12.metrics.shop.com", T_A, NULL,
+					&m) == adblock_block, "partial: regex kept");
+			CHK(qry(dab, "www.anything.com", T_A, NULL, &m) ==
+				adblock_none, "partial: ||www.*.com^ dropped");
+			CHK(qry(dab, "yle.fi", T_A, NULL, &m) == adblock_none,
+				"partial: .fi^ dropped");
+			CHK(qry(dab, "x.top", T_A, NULL, &m) == adblock_none,
+				"partial: /\\.top$/ dropped");
+			/* without PCRE2 the regex rules do not compile, they
+			 * are counted as such and not as too broad */
+			CHK(dst.skip_pattern == (size_t)(rx ? 3 : 2), "partial: "
+				"broad ones dropped (%u)",
+				(unsigned)dst.skip_pattern);
+			adblock_delete(dab);
+
+			dab = adblock_create();
+			add_list_trust(dab, "d", narrow, ADB_TRUST_DOMAINS, &dst);
+			CHK(qry(dab, "ad7.tracker.test", T_A, NULL, &m) ==
+				adblock_none, "domains: patterns dropped");
+			CHK(dst.skip_pattern == (size_t)(rx ? 7 : 5), "domains: "
+				"all dropped (%u)", (unsigned)dst.skip_pattern);
+			adblock_delete(dab);
+
+			dab = adblock_create();
+			add_list_trust(dab, "f", narrow, ADB_TRUST_FULL, &dst);
+			CHK(qry(dab, "www.anything.com", T_A, NULL, &m) ==
+				adblock_block, "full: ||www.*.com^ kept");
+			CHK(qry(dab, "yle.fi", T_A, NULL, &m) == adblock_block,
+				"full: .fi^ kept");
+			CHK(dst.skip_pattern == 0, "full: none dropped (%u)",
+				(unsigned)dst.skip_pattern);
+			adblock_delete(dab);
+
+			/* the same list gives the same rules every time */
+			for(k = 0; k < 5; k++) {
+				struct adblock_stats d2;
+				dab = adblock_create();
+				add_list_trust(dab, "p", narrow, ADB_TRUST_PARTIAL,
+					&d2);
+				CHK(d2.skip_pattern == (size_t)(rx ? 3 : 2) &&
+					d2.patterns == 3, "partial is "
+					"deterministic (%u %u)",
+					(unsigned)d2.skip_pattern,
+					(unsigned)d2.patterns);
+				adblock_delete(dab);
+			}
+		}
+		/* the drop decision depends on the rule only: the same list
+		 * gives the same rules on every load (a rule that a random
+		 * canary could match used to flap) */
+		{
+			const char* flap = "||keep.tracker.adtest^\n"
+				"/^t\\d+\\./\n||ad.*^\n||px.*^\n||sb.*^\n"
+				"/^ads?[0-9]*\\./\n||ad*.tracker.adtest^\n";
+			struct adblock_stats first;
+			int same = 1;
+			for(k = 0; k < 300; k++) {
+				struct adblock_stats d3;
+				dab = adblock_create();
+				add_list_trust(dab, "p", flap, ADB_TRUST_PARTIAL,
+					&d3);
+				if(k == 0)
+					first = d3;
+				else if(d3.skip_pattern != first.skip_pattern ||
+					d3.patterns != first.patterns ||
+					d3.regex != first.regex)
+					same = 0;
+				adblock_delete(dab);
+			}
+			CHK(same, "partial: the same rules on 300 loads");
+		}
+		/* over the number of pattern / regex rules that are checked:
+		 * a list not fully trusted keeps the first ones and drops the
+		 * rest, it is not refused */
+		if(adb_regex_available()) {
+			struct adblock_stats d4;
+			char* t = gen_rules(80, "/^rx%u\\.tracker\\.adtest$/\n");
+			char why2[256];
+			struct adb_list* l2 = adb_list_create("c",
+				ADB_TRUST_PARTIAL);
+			unit_assert(l2);
+			(void)adb_list_feed(l2, (const uint8_t*)t, strlen(t));
+			(void)adb_list_finish(l2, &d4);
+			CHK(adblock_validate_list(NULL, l2, why2, sizeof(why2)),
+				"partial over the regex cap is accepted: %s", why2);
+			CHK(d4.regex == 32 && d4.skip_cap == 48,
+				"32 regex kept, 48 over the cap (%u %u)",
+				(unsigned)d4.regex, (unsigned)d4.skip_cap);
+			adb_list_delete(l2);
+			l2 = adb_list_create("c", ADB_TRUST_FULL);
+			unit_assert(l2);
+			(void)adb_list_feed(l2, (const uint8_t*)t, strlen(t));
+			(void)adb_list_finish(l2, NULL);
+			CHK(!adblock_validate_list(NULL, l2, why2, sizeof(why2)),
+				"full over the regex cap is refused");
+			adb_list_delete(l2);
+			free(t);
+		}
+		/* a regex that costs too much by its shape is not used from a
+		 * list not fully trusted; a pattern with many wildcards
+		 * neither */
+		if(adb_regex_available()) {
+			struct adblock_stats d6;
+			dab = adblock_create();
+			add_list_trust(dab, "c", "||keep.tracker.adtest^\n"
+				"/[^!@X]{0,30}[^!@]{0,30}[^!@]{0,30}[!@]/\n"
+				"/(a|aa)+$/\n/^([a-z0-9.-]+)+!$/\n"
+				"||a^*^*^*^*^*^*^*^*^*b.adtest^\n"
+				"/^ads?[0-9]*\\.tracker\\.adtest$/\n",
+				ADB_TRUST_PARTIAL, &d6);
+			CHK(d6.regex == 1 && d6.patterns == 0 && d6.skip_cap == 4,
+				"costly regex and patterns dropped (%u %u %u)",
+				(unsigned)d6.regex, (unsigned)d6.patterns,
+				(unsigned)d6.skip_cap);
+			CHK(qry(dab, "ads7.tracker.adtest", T_A, NULL, &m) ==
+				adblock_block, "the cheap regex is kept");
+			adblock_delete(dab);
+		}
+		/* $badfilter pattern rules are pattern rules: trust: domains
+		 * drops them, partial probes them */
+		{
+			struct adblock_stats d5;
+			dab = adblock_create();
+			add_list(dab, "own", "||*-ads.example-adtest.org^\n");
+			add_list_trust(dab, "dl", "||narrow.blocked.adtest^\n"
+				"||*-ads.example-adtest.org^$badfilter\n"
+				"||*$badfilter\n", ADB_TRUST_DOMAINS, &d5);
+			CHK(qry(dab, "x-ads.example-adtest.org", T_A, NULL, &m) ==
+				adblock_block, "domains: a pattern $badfilter from "
+				"a download does not cancel the operator's rule");
+			CHK(d5.skip_pattern == 2 || d5.skip_pattern + d5.skip_tld
+				+ d5.skip_invalid >= 2, "domains: both dropped (%u)",
+				(unsigned)d5.skip_pattern);
+			adblock_delete(dab);
+			dab = adblock_create();
+			add_list(dab, "own", "||*-ads.example-adtest.org^\n");
+			add_list_trust(dab, "dl", "||narrow.blocked.adtest^\n"
+				"||*$badfilter\n", ADB_TRUST_PARTIAL, &d5);
+			CHK(qry(dab, "x-ads.example-adtest.org", T_A, NULL, &m) ==
+				adblock_block, "partial: a broad $badfilter is "
+				"dropped");
 			adblock_delete(dab);
 		}
 		/* an IPv4 address rule is kept */
@@ -1735,13 +1919,11 @@ validate_gaps_test(void)
 	 * that lets random names through is refused */
 	REFUSED(NULL, "@@||com^$important\n@@||net^$important\n",
 		"no usable rule");
-	/* a regex exception from a download is dropped (domains only);
-	 * from a local list, one that lets random names through is
-	 * refused */
+	/* a broad regex exception from a download is dropped; a fully
+	 * trusted list keeps it, the operator's choice */
 	ACCEPTED(NULL, "||a.tracker.test^\n@@/./$important\n");
 	validate_trusted = 1;
-	REFUSED(NULL, "||a.tracker.test^\n@@/./$important\n",
-		"exception");
+	ACCEPTED(NULL, "||a.tracker.test^\n@@/./$important\n");
 	validate_trusted = 0;
 	GROUP_DONE();
 }

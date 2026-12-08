@@ -896,6 +896,9 @@ struct config_auth {
 	int isrpz;
 	/** this zone carries an adblock filter list (adblock: clause) */
 	int isadblock;
+	/** adblock: how far a list from a url is trusted, enum adb_trust:
+	 * 0 full, 1 partial (default), 2 domains */
+	int adblock_trust;
 	/** rpz tags (or NULL) */
 	uint8_t* rpz_taglist;
 	/** length of the taglist (in bytes) */

@@ -7,8 +7,8 @@ server:
 ; A list that is downloaded (url:) or read from its zonefile is checked
 ; before it is used. A list that fails a check is refused as a whole,
 ; so a hacked or broken list source cannot break resolution. Each list
-; below fails one check; its probe rule must have no effect. The good
-; list is used.
+; below fails one check that applies to every list (content, garbage,
+; cost); its probe rule must have no effect. The good list is used.
 adblock:
 	name: "good.adblock."
 	zonefile:
@@ -19,56 +19,11 @@ TEMPFILE_CONTENTS adblock_refused_good.list
 ! a regex that is cheap on any name
 /^good-rx[0-9]+\.adtest$/
 TEMPFILE_END
-; refused: a rule that blocks a whole top-level domain
-adblock:
-	name: "bad-com.adblock."
-	zonefile:
-TEMPFILE_NAME adblock_refused_bad-com.list
-TEMPFILE_CONTENTS adblock_refused_bad-com.list
-! a rule that blocks a whole top-level domain
-||probe1.blocked.adtest^
-||com^
-TEMPFILE_END
-; refused: a rule that blocks every name for type A
-adblock:
-	name: "bad-dnstype.adblock."
-	zonefile:
-TEMPFILE_NAME adblock_refused_bad-dnstype.list
-TEMPFILE_CONTENTS adblock_refused_bad-dnstype.list
-! a rule that blocks every name for type A
-||probe2.blocked.adtest^
-*$dnstype=A
-TEMPFILE_END
-; refused: a regex that matches every name
-adblock:
-	name: "bad-regex.adblock."
-	zonefile:
-TEMPFILE_NAME adblock_refused_bad-regex.list
-TEMPFILE_CONTENTS adblock_refused_bad-regex.list
-! a regex that matches every name
-||probe3.blocked.adtest^
-/./
-TEMPFILE_END
-; refused: a rule that blocks example.com
-adblock:
-	name: "bad-example.adblock."
-	zonefile:
-TEMPFILE_NAME adblock_refused_bad-example.list
-TEMPFILE_CONTENTS adblock_refused_bad-example.list
-! a rule that blocks example.com
-||probe4.blocked.adtest^
-||example.com^
-TEMPFILE_END
-; refused: a rule that blocks a documentation address in answers
-adblock:
-	name: "bad-docip.adblock."
-	zonefile:
-TEMPFILE_NAME adblock_refused_bad-docip.list
-TEMPFILE_CONTENTS adblock_refused_bad-docip.list
-! a rule that blocks a documentation address in answers
-||probe5.blocked.adtest^
-||192.0.2.1^
-TEMPFILE_END
+; The canary checks (a rule that blocks a whole top-level domain, every
+; name, example.com or a documentation address) are for downloaded lists
+; that are not fully trusted (trust: partial or domains); a zonefile-only
+; list is the operator's own and is not judged by them. They are in the
+; unit tests (testcode/unitadblock.c).
 ; refused: an HTML page (a captive portal or error page)
 adblock:
 	name: "bad-html.adblock."
@@ -275,91 +230,6 @@ SECTION QUESTION
 good.blocked.adtest. IN A
 SECTION ANSWER
 good.blocked.adtest. 10 IN A 0.0.0.0
-ENTRY_END
-
-; list bad-com (a rule that blocks a whole top-level domain) is refused: its probe rule does nothing
-STEP 10 QUERY
-ENTRY_BEGIN
-REPLY RD
-SECTION QUESTION
-probe1.blocked.adtest. IN A
-ENTRY_END
-STEP 11 CHECK_ANSWER
-ENTRY_BEGIN
-MATCH all ttl
-REPLY QR RD RA NOERROR
-SECTION QUESTION
-probe1.blocked.adtest. IN A
-SECTION ANSWER
-probe1.blocked.adtest. 3600 IN A 10.0.0.1
-ENTRY_END
-
-; list bad-dnstype (a rule that blocks every name for type A) is refused: its probe rule does nothing
-STEP 20 QUERY
-ENTRY_BEGIN
-REPLY RD
-SECTION QUESTION
-probe2.blocked.adtest. IN A
-ENTRY_END
-STEP 21 CHECK_ANSWER
-ENTRY_BEGIN
-MATCH all ttl
-REPLY QR RD RA NOERROR
-SECTION QUESTION
-probe2.blocked.adtest. IN A
-SECTION ANSWER
-probe2.blocked.adtest. 3600 IN A 10.0.0.2
-ENTRY_END
-
-; list bad-regex (a regex that matches every name) is refused: its probe rule does nothing
-STEP 30 QUERY
-ENTRY_BEGIN
-REPLY RD
-SECTION QUESTION
-probe3.blocked.adtest. IN A
-ENTRY_END
-STEP 31 CHECK_ANSWER
-ENTRY_BEGIN
-MATCH all ttl
-REPLY QR RD RA NOERROR
-SECTION QUESTION
-probe3.blocked.adtest. IN A
-SECTION ANSWER
-probe3.blocked.adtest. 3600 IN A 10.0.0.3
-ENTRY_END
-
-; list bad-example (a rule that blocks example.com) is refused: its probe rule does nothing
-STEP 40 QUERY
-ENTRY_BEGIN
-REPLY RD
-SECTION QUESTION
-probe4.blocked.adtest. IN A
-ENTRY_END
-STEP 41 CHECK_ANSWER
-ENTRY_BEGIN
-MATCH all ttl
-REPLY QR RD RA NOERROR
-SECTION QUESTION
-probe4.blocked.adtest. IN A
-SECTION ANSWER
-probe4.blocked.adtest. 3600 IN A 10.0.0.4
-ENTRY_END
-
-; list bad-docip (a rule that blocks a documentation address in answers) is refused: its probe rule does nothing
-STEP 50 QUERY
-ENTRY_BEGIN
-REPLY RD
-SECTION QUESTION
-probe5.blocked.adtest. IN A
-ENTRY_END
-STEP 51 CHECK_ANSWER
-ENTRY_BEGIN
-MATCH all ttl
-REPLY QR RD RA NOERROR
-SECTION QUESTION
-probe5.blocked.adtest. IN A
-SECTION ANSWER
-probe5.blocked.adtest. 3600 IN A 10.0.0.5
 ENTRY_END
 
 ; list bad-html (an HTML page (a captive portal or error page)) is refused: its probe rule does nothing

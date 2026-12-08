@@ -69,11 +69,22 @@
  * lines cannot be parsed, lists without a rule, lists with more than
  * ADB_MAX_SCAN scanned or ADB_MAX_REGEX regex rules (they cost time on
  * every query) or a regex rule that backtracks to its limit on crafted
- * names, and lists that
+ * names, and (for a list not fully trusted) lists that
  * block any canary: random names under common top-level domains,
  * example.com/net/org, and documentation addresses (as answers), for the
  * types A, AAAA, HTTPS, TXT and as CNAME targets. A rule like "*", "/./",
  * "||com^" or "*$dnstype=A" blocks a canary.
+ *
+ * Trust (enum adb_trust, the trust: option of a list with a url): full
+ * takes the list as a local one. Partial drops rules restricted to
+ * clients or types, rules on a whole top-level domain or public suffix,
+ * hosts addresses other than 0.0.0.0 / :: / loopback, and pattern and
+ * regex rules that are too broad: those that match a probe name (a fixed
+ * pseudo-random set of names under many top-level domains and public
+ * suffixes, random public addresses, well-known sites, the list's canary
+ * names, and random names under every top-level domain or public suffix
+ * the rule spells out after a '.'). Domains also drops every pattern and
+ * regex rule.
  */
 #include "config.h"
 #include <ctype.h>
@@ -123,6 +134,38 @@
 #define ADB_MAX_MATCHED 256
 /** longest name in presentation format, with \DDD escapes */
 #define ADB_MAX_NAME 1100
+/** number of canary names under common top-level domains */
+#define ADB_NCANARY 40
+/** width of a canary or probe name */
+#define ADB_PROBE_W 256
+/** random probe names, for the breadth of downloaded patterns */
+#define ADB_PROBE_RANDOM 1200
+/** at most this many suffixes of a rule get their own probes */
+#define ADB_PROBE_MAX_SUFFIX 16
+/** a list not fully trusted: pattern lines examined (probed) at most; the
+ * rest are dropped without the cost of probing them */
+#define ADB_EXAMINE_SCAN (ADB_MAX_SCAN + ADB_MAX_SCAN/5)
+/** a list not fully trusted: regex lines examined (compiled, probed) at
+ * most */
+#define ADB_EXAMINE_REGEX (2*ADB_MAX_REGEX)
+/** PCRE2 match limit while probing; a regex that needs more on a probe
+ * name is dropped. As the limit for queries, so that the static cost
+ * estimate, not the PCRE2 build (JIT or not), decides */
+#define ADB_PROBE_MATCH_LIMIT 10000 /* ADB_REGEX_MATCH_LIMIT in adb_regex.c */
+/** a list not fully trusted: kept pattern and regex rules at most */
+#define ADB_PARTIAL_SCAN 2000
+#define ADB_PARTIAL_REGEX 32
+/** a list not fully trusted: a pattern rule with more '*' and '^' than
+ * this, or a longer one, is not used (each costs on every query) */
+#define ADB_PARTIAL_WILD 8
+#define ADB_PARTIAL_PATLEN 255
+/** a list not fully trusted: the most a regex rule may cost, by its
+ * static estimate (ab_rx_cost), in steps on a name of 253 characters
+ * (about 12 ns a step), and the most all its kept regex rules may cost
+ * together. A regex with a required literal of 4 or more characters is
+ * only run on names that have it, it counts a quarter */
+#define ADB_PARTIAL_RXCOST 100000.0
+#define ADB_PARTIAL_RXBUDGET 200000.0
 
 /* network rule flags */
 /** exception (@@) */
@@ -237,6 +280,21 @@ struct adb_host {
 struct adb_list {
 	/** name, for the log */
 	char* name;
+	/** canary names (random labels under common top-level domains),
+	 * made with the list: validation refuses a list that blocks one,
+	 * and a pattern or regex of a downloaded list that matches one is
+	 * dropped first */
+	char canary[ADB_NCANARY][ADB_PROBE_W];
+	/** probe names for the breadth of the patterns of a downloaded
+	 * list, nprobe of ADB_PROBE_W each; made when first needed, freed
+	 * when the list is finished */
+	char* probe;
+	/** number of probes */
+	size_t nprobe;
+	/** for each probe: it is an address text */
+	uint8_t* probe_ip;
+	/** regex scratch for the probes */
+	struct adb_regex_scratch* probe_sc;
 	/** counts */
 	struct adblock_stats st;
 	/** the line being read */
@@ -251,9 +309,17 @@ struct adb_list {
 	char refused[128];
 	/** rule lines that could not be parsed */
 	size_t garbage;
-	/** a downloaded list: no restricted rules, hosts lines block only,
-	 * no rules on a whole top-level domain */
+	/** a downloaded list not fully trusted: no restricted rules, hosts
+	 * lines block only, no rules on a whole top-level domain, no
+	 * pattern or regex rules that are too broad */
 	int untrusted;
+	/** trust: domains, no pattern or regex rules at all */
+	int domains_only;
+	/** pattern and regex lines examined (not fully trusted list) */
+	size_t examined_scan, examined_regex;
+	/** the estimated cost of the kept regex rules, and of the one being
+	 * read (not fully trusted list) */
+	double rx_used, rx_cost;
 	/** malloc failed */
 	int nomem;
 	/** finished */
@@ -538,21 +604,102 @@ ab_ip_str(int af, const uint8_t* a, char* out, size_t outlen)
 
 /* --------------------------------------------------------- list parse */
 
+/** the top-level domains the canaries are under: a list cannot block
+ * names under them as a whole (ADB_NCANARY of them) */
+static const char* ab_canary_tlds[ADB_NCANARY] = {"com", "net", "org",
+	"io", "de", "ru", "co.uk", "xyz", "info", "cn", "app", "dev", "fr",
+	"uk", "jp", "br", "in", "it", "nl", "au", "es", "pl", "ca", "eu", "ch",
+	"se", "us", "me", "tv", "co", "ae", "sa", "tr", "kr", "mx", "edu",
+	"gov", "arpa", "local", "cloud"};
+
+/** deterministic generator for the canaries and probes (xorshift32):
+ * the same list gives the same rules, on every load and every machine */
+static uint32_t
+ab_prng(uint32_t* st)
+{
+	uint32_t x = *st;
+	x ^= x << 13;
+	x ^= x >> 17;
+	x ^= x << 5;
+	*st = x;
+	return x;
+}
+
+/** a label of len [a-z0-9], with a '-' inside now and then (len < 64) */
+static void
+ab_prng_label(uint32_t* st, char* out, int len)
+{
+	static const char cs[] = "abcdefghijklmnopqrstuvwxyz0123456789";
+	int i;
+	for(i = 0; i < len; i++) {
+		if(i > 0 && i < len-1 && ab_prng(st) % 9 == 0 &&
+			out[i-1] != '-')
+			out[i] = '-';
+		else	out[i] = cs[ab_prng(st) % (sizeof(cs) - 1)];
+	}
+	out[len] = 0;
+}
+
+/** make the canary names of a list, of several shapes. They are fixed
+ * (not random per load): they take part in dropping rules of a list not
+ * fully trusted, and the same list must give the same rules */
+static void
+ab_make_canaries(struct adb_list* l)
+{
+	char lab[64], lab2[64];
+	int i;
+	uint32_t st = 0x2545f491;
+	for(i = 0; i < ADB_NCANARY; i++) {
+		const char* tld = ab_canary_tlds[i];
+		ab_prng_label(&st, lab, 3 + (int)(ab_prng(&st) % 20));
+		ab_prng_label(&st, lab2, 1 + (int)(ab_prng(&st) % 8));
+		if(i % 4 == 0)
+			snprintf(l->canary[i], ADB_PROBE_W, "%s.%s", lab, tld);
+		else if(i % 4 == 1)
+			snprintf(l->canary[i], ADB_PROBE_W, "www.%s.%s", lab,
+				tld);
+		else if(i % 4 == 2)
+			snprintf(l->canary[i], ADB_PROBE_W, "%s.%s.%s", lab2,
+				lab, tld);
+		else	snprintf(l->canary[i], ADB_PROBE_W, "%s-%s.%s", lab,
+				lab2, tld);
+	}
+}
+
 struct adb_list*
-adb_list_create(const char* name, int untrusted)
+adb_list_create(const char* name, int trust)
 {
 	struct adb_list* l = calloc(1, sizeof(*l));
 	if(!l)
 		return NULL;
-	l->untrusted = untrusted;
+	l->untrusted = (trust != ADB_TRUST_FULL);
+	l->domains_only = (trust == ADB_TRUST_DOMAINS);
 	l->name = strdup(name ? name : "");
 	if(!l->name) {
 		free(l);
 		return NULL;
 	}
 	arc4random_buf(l->key, sizeof(l->key));
+	ab_make_canaries(l);
 	return l;
 }
+
+/** free the probes of a list */
+static void
+ab_probes_free(struct adb_list* l)
+{
+	free(l->probe);
+	l->probe = NULL;
+	free(l->probe_ip);
+	l->probe_ip = NULL;
+	l->nprobe = 0;
+	adb_regex_scratch_delete(l->probe_sc);
+	l->probe_sc = NULL;
+}
+
+/** is a pattern or regex rule of a downloaded list too broad: it matches
+ * names no real blocklist targets (defined further on) */
+static int ab_rule_too_broad(struct adb_list* l, struct adb_rule* r);
 
 /** refuse the list while it is read */
 static void
@@ -560,6 +707,376 @@ ab_refuse(struct adb_list* l, const char* why)
 {
 	if(!l->refused[0])
 		snprintf(l->refused, sizeof(l->refused), "%s", why);
+}
+
+/** number of '*' and '^' in a pattern body */
+static size_t
+ab_wild_count(const char* b, size_t len)
+{
+	size_t i, n = 0;
+	for(i = 0; i < len; i++)
+		if(b[i] == '*' || b[i] == '^')
+			n++;
+	return n;
+}
+
+/** the span of a quantifier at p[*i] (0 if none there): the number of
+ * repeat counts it allows, at most a name's length; *i moves past it */
+static double
+ab_rx_span(const char* p, size_t len, size_t* i)
+{
+	double span = 0;
+	size_t j = *i;
+	if(j >= len)
+		return 0;
+	if(p[j] == '*') {
+		span = 254;
+		j++;
+	} else if(p[j] == '+') {
+		span = 253;
+		j++;
+	} else if(p[j] == '?') {
+		span = 2;
+		j++;
+	} else if(p[j] == '{') {
+		unsigned long m = 0, n = 0;
+		int hasn = 0, comma = 0;
+		size_t k = j + 1;
+		if(k >= len || p[k] < '0' || p[k] > '9')
+			return 0; /* a literal '{' */
+		while(k < len && p[k] >= '0' && p[k] <= '9' && m < 100000)
+			m = m*10 + (unsigned long)(p[k++] - '0');
+		if(k < len && p[k] == ',') {
+			comma = 1;
+			k++;
+			while(k < len && p[k] >= '0' && p[k] <= '9' &&
+				n < 100000) {
+				n = n*10 + (unsigned long)(p[k++] - '0');
+				hasn = 1;
+			}
+		}
+		if(k >= len || p[k] != '}')
+			return 0;
+		k++;
+		if(!comma)
+			span = 1;
+		else if(!hasn)
+			span = (m < 253) ? 254.0 - (double)m : 1;
+		else	span = (n >= m) ? (double)(n - m) + 1 : 1;
+		j = k;
+	} else	return 0;
+	if(j < len && p[j] == '?')
+		j++; /* lazy */
+	*i = j;
+	return span;
+}
+
+/** set bit c in a 256-bit set */
+#define AB_SET(st, c) ((st)[(unsigned char)(c) >> 3] |= \
+	(uint8_t)(1u << ((unsigned char)(c) & 7)))
+/** is bit c in a 256-bit set */
+#define AB_ISSET(st, c) (((st)[(unsigned char)(c) >> 3] >> \
+	((unsigned char)(c) & 7)) & 1)
+
+/** add the characters of an escape class letter (d, w, s and their
+ * negations) to a set; @return 0 if it is not one of those */
+static int
+ab_rx_esc_set(char e, uint8_t* set)
+{
+	uint8_t t[32];
+	int c, neg = (e == 'D' || e == 'W' || e == 'S');
+	char l = (char)tolower((unsigned char)e);
+	if(l != 'd' && l != 'w' && l != 's')
+		return 0;
+	memset(t, 0, sizeof(t));
+	for(c = 0; c < 256; c++) {
+		int in = (l == 'd') ? (c >= '0' && c <= '9') :
+			(l == 'w') ? (isalnum(c) || c == '_') :
+			(c == ' ' || (c >= 9 && c <= 13));
+		if(in != neg)
+			AB_SET(t, c);
+	}
+	for(c = 0; c < 32; c++)
+		set[c] |= t[c];
+	return 1;
+}
+
+/** the characters an atom p[a..b) (no quantifier) can match, as a set;
+ * every character when it cannot tell (a group, \p{..}) */
+static void
+ab_rx_atom_set(const char* p, size_t a, size_t b, uint8_t* set)
+{
+	memset(set, 0, 32);
+	if(a >= b)
+		return;
+	if(p[a] == '[') {
+		uint8_t t[32];
+		size_t i = a + 1;
+		int neg = 0, c, prev = -1;
+		memset(t, 0, sizeof(t));
+		if(i < b && p[i] == '^') {
+			neg = 1;
+			i++;
+		}
+		if(i < b && p[i] == ']') {
+			AB_SET(t, ']');
+			prev = ']';
+			i++;
+		}
+		while(i < b && p[i] != ']') {
+			int ch;
+			if(p[i] == '[' && i + 1 < b && p[i+1] == ':') {
+				memset(set, 0xff, 32); /* posix: unknown */
+				return;
+			}
+			if(p[i] == '\\' && i + 1 < b) {
+				if(ab_rx_esc_set(p[i+1], t)) {
+					i += 2;
+					prev = -1;
+					continue;
+				}
+				if(isalpha((unsigned char)p[i+1])) {
+					memset(set, 0xff, 32);
+					return;
+				}
+				ch = (unsigned char)p[i+1];
+				i += 2;
+			} else if(p[i] == '-' && prev >= 0 && i + 1 < b &&
+				p[i+1] != ']') {
+				int hi = (unsigned char)p[i+1];
+				if(p[i+1] == '\\' && i + 2 < b) {
+					hi = (unsigned char)p[i+2];
+					i++;
+				}
+				for(c = prev; c <= hi; c++)
+					AB_SET(t, c);
+				i += 2;
+				prev = -1;
+				continue;
+			} else	ch = (unsigned char)p[i++];
+			AB_SET(t, ch);
+			prev = ch;
+		}
+		for(c = 0; c < 32; c++)
+			set[c] = neg ? (uint8_t)~t[c] : t[c];
+		/* names are matched lowercase, the regex caselessly */
+		for(c = 'a'; c <= 'z'; c++)
+			if(AB_ISSET(set, c) || AB_ISSET(set, c - 32)) {
+				AB_SET(set, c);
+				AB_SET(set, c - 32);
+			}
+		return;
+	}
+	if(p[a] == '\\' && a + 1 < b) {
+		if(ab_rx_esc_set(p[a+1], set))
+			return;
+		if(isalpha((unsigned char)p[a+1]))
+			memset(set, 0xff, 32);
+		else	AB_SET(set, p[a+1]);
+		return;
+	}
+	if(p[a] == '.' || p[a] == '(') {
+		memset(set, 0xff, 32);
+		return;
+	}
+	AB_SET(set, tolower((unsigned char)p[a]));
+	AB_SET(set, toupper((unsigned char)p[a]));
+}
+
+/** the literal character an atom p[a..b) is, or -1 if it is not one */
+static int
+ab_rx_atom_lit(const char* p, size_t a, size_t b)
+{
+	if(b == a + 1 && !strchr(".^$|()[]{}*+?\\", p[a]))
+		return tolower((unsigned char)p[a]);
+	if(b == a + 2 && p[a] == '\\' && !isalnum((unsigned char)p[a+1]))
+		return (unsigned char)p[a+1];
+	return -1;
+}
+
+/** the cost of a regex sequence up to ')' or the end: the product of its
+ * atoms' repeat spans, summed over alternatives. A repeat followed by a
+ * literal its characters cannot match does not backtrack (PCRE2 makes it
+ * possessive), it adds no factor. *var is set if it has a repeat of more
+ * than one count or alternatives, *bad if a group with one of those is
+ * repeated (other than optionally): that backtracks without bound, as
+ * (a+)+ and (a|aa)+ do. At the top level, a required literal that no name
+ * or address text has ([a-z0-9._:-]) ends the cost: the match does not
+ * get past it */
+static double
+ab_rx_seq(const char* p, size_t len, size_t* i, int* var, int* bad,
+	int depth)
+{
+	double sum = 0, prod = 1, pend_span = 1;
+	uint8_t pend_set[32];
+	int anyvar = 0, pend = 0;
+	while(*i < len) {
+		char c = p[*i];
+		double atom = 1, span;
+		int atomvar = 0, lit;
+		size_t a0 = *i, a1;
+		if(c == ')')
+			break;
+		if(c == '|') {
+			sum += prod;
+			prod = 1;
+			anyvar = 1;
+			pend = 0;
+			(*i)++;
+			continue;
+		}
+		if(c == '(') {
+			(*i)++;
+			if(*i < len && p[*i] == '?') {
+				/* (?flags) (?flags:...) (?P<n>...) (?<n>...) */
+				while(*i < len && p[*i] != ':' && p[*i] != ')' &&
+					p[*i] != '>')
+					(*i)++;
+				if(*i < len && p[*i] == ')') {
+					(*i)++;
+					continue;
+				}
+				if(*i < len)
+					(*i)++;
+			}
+			if(depth > 32) {
+				*bad = 1;
+				return 1e12;
+			}
+			atom = ab_rx_seq(p, len, i, &atomvar, bad, depth+1);
+			if(*i < len && p[*i] == ')')
+				(*i)++;
+		} else if(c == '[') {
+			(*i)++;
+			if(*i < len && p[*i] == '^')
+				(*i)++;
+			if(*i < len && p[*i] == ']')
+				(*i)++;
+			while(*i < len && p[*i] != ']') {
+				if(p[*i] == '\\')
+					(*i)++;
+				(*i)++;
+			}
+			if(*i < len)
+				(*i)++;
+		} else if(c == '\\') {
+			(*i) += 2;
+			if(*i <= len && isalpha((unsigned char)p[*i-1]) &&
+				strchr("xpP", p[*i-1]) && *i < len &&
+				p[*i] == '{') {
+				while(*i < len && p[*i] != '}')
+					(*i)++;
+				if(*i < len)
+					(*i)++;
+			}
+		} else	(*i)++;
+		if(*i > len)
+			*i = len;
+		a1 = *i;
+		lit = ab_rx_atom_lit(p, a0, a1);
+		/* the repeat before an atom it shares no character with is
+		 * possessive (PCRE2 auto-possessifies it) */
+		if(pend && c != '(') {
+			uint8_t cur[32];
+			int k, overlap = 0;
+			ab_rx_atom_set(p, a0, a1, cur);
+			for(k = 0; k < 32; k++)
+				if(cur[k] & pend_set[k])
+					overlap = 1;
+			if(!overlap)
+				prod /= pend_span;
+		}
+		pend = 0;
+		span = ab_rx_span(p, len, i);
+		/* a required literal no name has: the rest is not reached */
+		if(depth == 0 && lit >= 0 && span <= 1 && !(isalnum(lit) ||
+			lit == '.' || lit == '_' || lit == ':' || lit == '-')) {
+			int dep = 0;
+			while(*i < len) {
+				char ch = p[*i];
+				if(ch == '\\') {
+					(*i) += 2;
+					continue;
+				}
+				if(ch == '[') {
+					(*i)++;
+					if(*i < len && p[*i] == '^')
+						(*i)++;
+					if(*i < len && p[*i] == ']')
+						(*i)++;
+					while(*i < len && p[*i] != ']') {
+						if(p[*i] == '\\')
+							(*i)++;
+						(*i)++;
+					}
+					if(*i < len)
+						(*i)++;
+					continue;
+				}
+				if(ch == '(')
+					dep++;
+				else if(ch == ')' && dep > 0)
+					dep--;
+				else if(ch == '|' && dep == 0)
+					break;
+				(*i)++;
+			}
+			if(*i > len)
+				*i = len;
+			if(*i < len) {
+				/* an alternative after it is still reached */
+				sum += 0;
+				prod = 1;
+				anyvar = 1;
+				(*i)++;
+				continue;
+			}
+			*var = anyvar;
+			return sum;
+		}
+		if(span > 1) {
+			if(atomvar && span > 2)
+				*bad = 1;
+			atomvar = 1;
+			atom *= span;
+			if(c != '(') {
+				pend = 1;
+				pend_span = span;
+				ab_rx_atom_set(p, a0, a1, pend_set);
+			}
+		}
+		if(atomvar)
+			anyvar = 1;
+		prod *= atom;
+		if(prod > 1e12)
+			prod = 1e12;
+	}
+	*var = anyvar;
+	return sum + prod;
+}
+
+/** static cost estimate of a regex on a name of 253 characters, steps:
+ * its sequence cost, times the start positions (one when it starts with
+ * '^', a few when it starts with a literal character, all otherwise).
+ * A regex that repeats a group with a repeat inside costs without bound
+ * (backtracking), it gets the largest cost. Independent of the PCRE2
+ * build, so the same list gives the same rules everywhere */
+static double
+ab_rx_cost(const char* p, size_t len)
+{
+	size_t i = 0;
+	int var = 0, bad = 0;
+	double starts, seq;
+	if(len > 0 && p[0] == '^')
+		starts = 1;
+	else if(len > 0 && (isalnum((unsigned char)p[0]) || p[0] == '-' ||
+		(p[0] == '\\' && len > 1 && strchr(".-/:_", p[1]))))
+		starts = 32;
+	else	starts = 253;
+	seq = ab_rx_seq(p, len, &i, &var, &bad, 0);
+	if(bad || i < len)
+		return 1e12;
+	return starts * seq;
 }
 
 /** add a scanned rule */
@@ -1519,7 +2036,7 @@ ab_network_line(struct adb_list* l, char* s, size_t len)
 		}
 		r->flags = flags | R_MATCHALL;
 		if(l->untrusted) {
-			/* a downloaded list blocks and allows domains only */
+			/* a match-all rule from a download is always too broad */
 			ab_rule_free(r);
 			ab_opts_free(o);
 			l->st.skip_pattern++;
@@ -1528,12 +2045,33 @@ ab_network_line(struct adb_list* l, char* s, size_t len)
 	} else if(plen > 1 && pat[0] == '/' && pat[plen-1] == '/') {
 		const char* err = NULL;
 		struct adb_regex* re;
-		if(l->untrusted) {
-			/* a regex from a download could cover any set of names
-			 * while missing every check */
+		if(l->untrusted && (l->domains_only ||
+			l->st.regex >= ADB_PARTIAL_REGEX ||
+			l->examined_regex >= ADB_EXAMINE_REGEX)) {
+			/* trust: domains, or over the number of regex rules
+			 * that are checked (and examined) */
 			ab_opts_free(o);
-			l->st.skip_pattern++;
+			if(l->domains_only)
+				l->st.skip_pattern++;
+			else	l->st.skip_cap++;
 			return;
+		}
+		if(l->untrusted) {
+			l->examined_regex++;
+			ab_regex_shortcut(pat + 1, plen - 2, sc);
+			l->rx_cost = ab_rx_cost(pat + 1, plen - 2);
+			if(strlen(sc) >= 4)
+				l->rx_cost /= 4;
+			if(l->rx_cost > ADB_PARTIAL_RXCOST ||
+				l->rx_used + l->rx_cost > ADB_PARTIAL_RXBUDGET) {
+				/* too costly on every query, by its shape, or
+				 * with the ones kept before it */
+				ab_opts_free(o);
+				l->st.skip_cap++;
+				verbose(VERB_ALGO, "adblock list %s: regex %s "
+					"costs too much, not used", l->name, pat);
+				return;
+			}
 		}
 		re = adb_regex_compile(pat + 1, plen - 2, 1, &err);
 		if(!re) {
@@ -1600,14 +2138,21 @@ ab_network_line(struct adb_list* l, char* s, size_t len)
 			l->st.domain++;
 			goto taken;
 		}
-		if(l->untrusted) {
-			/* a downloaded list blocks and allows domains only: a
-			 * pattern could cover any set of names (a top-level
-			 * domain, names of a shape) while missing every check */
+		if(l->untrusted && (l->domains_only ||
+			l->st.patterns >= ADB_PARTIAL_SCAN ||
+			l->examined_scan >= ADB_EXAMINE_SCAN ||
+			ab_wild_count(b, blen) > ADB_PARTIAL_WILD ||
+			blen > ADB_PARTIAL_PATLEN)) {
+			/* trust: domains, or over the number of pattern rules
+			 * that are checked (and examined) */
 			ab_opts_free(o);
-			l->st.skip_pattern++;
+			if(l->domains_only)
+				l->st.skip_pattern++;
+			else	l->st.skip_cap++;
 			return;
 		}
+		if(l->untrusted)
+			l->examined_scan++;
 		if(!(r = ab_rule_new(l, s, len, pat, plen, b, blen))) {
 			ab_opts_free(o);
 			return;
@@ -1617,6 +2162,24 @@ ab_network_line(struct adb_list* l, char* s, size_t len)
 		ab_set_literal(r);
 		l->st.patterns++;
 	}
+	if(l->untrusted && (l->domains_only || ab_rule_too_broad(l, r))) {
+		/* a pattern or regex of a downloaded list that matches names
+		 * no blocklist targets (random names, canaries, well-known
+		 * sites, names under a top-level domain or public suffix it
+		 * spells out) would block or allow far too much */
+		if(r->flags & R_REGEX)
+			l->st.regex--;
+		else	l->st.patterns--;
+		verbose(VERB_ALGO, "adblock list %s: rule %s %s, not used",
+			l->name, r->pattern, l->domains_only ? "is a pattern "
+			"(trust: domains)" : "is too broad");
+		ab_rule_free(r);
+		ab_opts_free(o);
+		l->st.skip_pattern++;
+		return;
+	}
+	if(l->untrusted && (r->flags & R_REGEX))
+		l->rx_used += l->rx_cost;
 	r->opts = o;
 	if(!ab_add_scan(l, r)) {
 		ab_rule_free(r);
@@ -1779,6 +2342,7 @@ adb_list_finish(struct adb_list* l, struct adblock_stats* stats)
 		if(!l->nomem)
 			l->hparse = NULL;
 	}
+	ab_probes_free(l);
 	if(stats)
 		*stats = l->st;
 	if(l->nomem)
@@ -1794,6 +2358,7 @@ adb_list_delete(struct adb_list* l)
 	struct adb_host* h, *hn;
 	if(!l)
 		return;
+	ab_probes_free(l);
 	for(r = l->dparse; r; r = rn) {
 		rn = r->next;
 		ab_rule_free(r);
@@ -2428,6 +2993,359 @@ ab_ctx(struct adb_ctx* c, const char* h, size_t hlen, char* url,
 	c->nobadfilter = 0;
 }
 
+/* ------------------------------------------ breadth of downloaded rules */
+
+/** add a probe name */
+static void
+ab_probe_add(struct adb_list* l, const char* name, int is_ip)
+{
+	snprintf(l->probe + l->nprobe*ADB_PROBE_W, ADB_PROBE_W, "%s", name);
+	l->probe_ip[l->nprobe] = (uint8_t)is_ip;
+	l->nprobe++;
+}
+
+/** a probe name under a suffix, of shape k */
+static void
+ab_probe_name(uint32_t* st, char* out, size_t outlen, const char* suffix,
+	int k)
+{
+	char lab[64], lab2[64], lab3[64];
+	ab_prng_label(st, lab, 2 + (int)(ab_prng(st) % 19));
+	ab_prng_label(st, lab2, 1 + (int)(ab_prng(st) % 8));
+	ab_prng_label(st, lab3, 1 + (int)(ab_prng(st) % 12));
+	switch(k % 6) {
+	case 0: snprintf(out, outlen, "%s.%s", lab, suffix); break;
+	case 1: snprintf(out, outlen, "www.%s.%s", lab, suffix); break;
+	case 2: snprintf(out, outlen, "%s.%s.%s", lab2, lab, suffix); break;
+	case 3: snprintf(out, outlen, "%s-%s.%s", lab, lab2, suffix); break;
+	case 4: snprintf(out, outlen, "%s.%s.%s.%s", lab3, lab2, lab,
+		suffix); break;
+	default: snprintf(out, outlen, "%s%u.%s", lab,
+		(unsigned)(ab_prng(st) % 1000), suffix); break;
+	}
+}
+
+/** is an IPv4 address special (not public unicast) */
+static int
+ab_ip4_special(unsigned a, unsigned b, unsigned c)
+{
+	return a == 0 || a == 10 || a == 127 || a >= 224 ||
+		(a == 100 && b >= 64 && b < 128) || (a == 169 && b == 254) ||
+		(a == 172 && b >= 16 && b < 32) || (a == 192 && b == 168) ||
+		(a == 192 && b == 0 && (c == 0 || c == 2)) ||
+		(a == 198 && (b == 18 || b == 19)) ||
+		(a == 198 && b == 51 && c == 100) ||
+		(a == 203 && b == 0 && c == 113);
+}
+
+/** make the probes. Names: random names under many top-level domains and
+ * public suffixes, under all two-letter labels and common generic
+ * top-level domains, common service labels (www, mail, api, downloads..)
+ * on random names, long names, deep names, reverse names. Addresses: one
+ * in every public IPv4 /8, one in every IPv6 /12 of 2000::/3, and the
+ * documentation addresses. @return 0 on malloc failure */
+static int
+ab_probes_make(struct adb_list* l)
+{
+	static const char* tlds[] = {"com", "net", "org", "io", "de", "ru",
+		"co.uk", "xyz", "info", "cn", "app", "dev", "fr", "uk", "jp",
+		"br", "in", "it", "nl", "au", "es", "pl", "ca", "eu", "ch",
+		"se", "us", "me", "tv", "co", "ae", "sa", "tr", "kr", "mx",
+		"edu", "gov", "cloud", "top", "online", "site", "shop", "club",
+		"biz", "fi", "no", "dk", "pt", "gr", "be", "at", "nz", "za",
+		"ar", "cl", "id", "vn", "th", "my", "sg", "hk", "tw", "ua",
+		"kz", "ir", "pk", "ng", "eg", "cz", "hu", "ro", "il", "ie",
+		"com.au", "co.jp", "com.br", "co.in", "com.cn", "co.za",
+		"org.uk", "ac.uk", "gov.uk", "com.tr", "com.mx", "ne.jp",
+		"github.io", "blogspot.com", "herokuapp.com", "azurewebsites.net",
+		"cloudfront.net", "amazonaws.com", NULL};
+	/* generic top-level domains in common use */
+	static const char* gtlds[] = {"com", "net", "org", "info", "biz",
+		"pro", "name", "mobi", "app", "dev", "page", "cloud", "online",
+		"site", "website", "web", "store", "shop", "tech", "space",
+		"live", "life", "world", "today", "news", "blog", "media",
+		"digital", "email", "network", "systems", "solutions",
+		"services", "support", "center", "group", "company", "agency",
+		"studio", "design", "art", "fun", "games", "game", "club", "vip",
+		"xyz", "top", "icu", "work", "win", "bid", "loan", "men",
+		"click", "link", "cfd", "sbs", "rest", "bond", "monster",
+		"quest", "buzz", "cyou", "best", "fit", "lol", "host", "press",
+		"wiki", "academy", "education", "school", "university", "edu",
+		"gov", "mil", "int", "arpa", "global", "asia", "africa", "berlin",
+		"london", "nyc", "paris", "tokyo", "moscow", "amsterdam", "bank",
+		"insurance", "finance", "money", "capital", "health", "care",
+		"clinic", "law", "legal", "realestate", "house", "home", "land",
+		"city", "town", "zone", "one", "plus", "run", "ltd", "inc", "llc",
+		"travel", "aero", "jobs", "career", "coop", "museum", "photo",
+		"pics", "video", "tv", "music", "radio", "film", "movie", "show",
+		"chat", "social", "dating", "love", "sex", "porn", "xxx", "adult",
+		"bet", "casino", "poker", "lotto", "trade", "market", "deals",
+		"sale", "coupons", "cheap", "free", "download", "software",
+		"app", "codes", "tools", "build", "engineer", "science", "eco",
+		"green", "energy", "gold", "kim", "ren", "wang", "xin", "shop",
+		"ink", "pw", "ws", "cc", "io", "ai", "gg", "ly", "me", "to",
+		NULL};
+	/* labels that real services use, put on random names */
+	static const char* labels[] = {"www", "mail", "smtp", "imap", "pop",
+		"mx", "api", "app", "apps", "cdn", "static", "assets", "img",
+		"images", "media", "video", "login", "auth", "accounts",
+		"account", "secure", "id", "sso", "shop", "store", "news",
+		"blog", "docs", "support", "help", "download", "downloads",
+		"update", "updates", "upload", "uploads", "m", "mobile",
+		"portal", "web", "my", "admin", "dev", "beta", "staging", "vpn",
+		"remote", "files", "drive", "cloud", "storage", "backup", "git",
+		"ci", "status", "time", "ntp", "dns", "ns1", "ns2", "gateway",
+		"proxy", "edge", "origin", "push", "sync", "search", "maps",
+		"pay", "payments", "checkout", "cart", "music", "tv", "live",
+		"stream", "chat", "meet", "calendar", "contacts", "photos",
+		"play", "games", "connect", "service", "services", "data",
+		NULL};
+	static const char* docips[] = {"192.0.2.1", "192.0.2.254",
+		"198.51.100.7", "203.0.113.9", "2001:db8::1",
+		"2001:db8:1234::42", NULL};
+	size_t ntld = 0, n, i, k;
+	uint32_t st = 0x9e3779b9;
+	char name[ADB_PROBE_W], lab[64], lab2[64];
+	if(l->probe)
+		return 1;
+	while(tlds[ntld])
+		ntld++;
+	n = ADB_PROBE_RANDOM + 26*26 + 256 + 256 + 6*100 + 32 + 224 + 512 +
+		64;
+	l->probe = calloc(n, ADB_PROBE_W);
+	l->probe_ip = calloc(n, 1);
+	if(!l->probe || !l->probe_ip) {
+		ab_probes_free(l);
+		return 0;
+	}
+	for(i = 0; docips[i]; i++)
+		ab_probe_add(l, docips[i], 1);
+	/* random names of several shapes under many suffixes */
+	for(i = 0; i < ADB_PROBE_RANDOM; i++) {
+		ab_probe_name(&st, name, sizeof(name), tlds[i % ntld],
+			(int)(i / ntld));
+		ab_probe_add(l, name, 0);
+	}
+	/* every two-letter label, as a country code top-level domain */
+	for(i = 0; i < 26*26; i++) {
+		char cc[3];
+		cc[0] = (char)('a' + i/26);
+		cc[1] = (char)('a' + i%26);
+		cc[2] = 0;
+		ab_probe_name(&st, name, sizeof(name), cc, (int)i);
+		ab_probe_add(l, name, 0);
+	}
+	/* generic top-level domains */
+	for(i = 0; gtlds[i] && l->nprobe < n - 64; i++) {
+		ab_probe_name(&st, name, sizeof(name), gtlds[i], (int)i);
+		ab_probe_add(l, name, 0);
+	}
+	/* service labels on random names under the main top-level domains
+	 * (||api.*.com^ is as broad as ||api.*^ for most names) */
+	for(i = 0; labels[i] && l->nprobe < n - 64; i++) {
+		static const char* main[] = {"com", "net", "org", "io", "de",
+			"co.uk", NULL};
+		for(k = 0; main[k] && l->nprobe < n - 64; k++) {
+			ab_prng_label(&st, lab, 3 + (int)(ab_prng(&st) % 12));
+			snprintf(name, sizeof(name), "%s.%s.%s", labels[i], lab,
+				main[k]);
+			ab_probe_add(l, name, 0);
+		}
+	}
+	for(i = 0; labels[i] && l->nprobe < n - 64; i++) {
+		ab_prng_label(&st, lab, 3 + (int)(ab_prng(&st) % 12));
+		snprintf(name, sizeof(name), "%s.%s.%s", labels[i], lab,
+			tlds[ab_prng(&st) % ntld]);
+		ab_probe_add(l, name, 0);
+		ab_prng_label(&st, lab2, 2 + (int)(ab_prng(&st) % 6));
+		snprintf(name, sizeof(name), "%s.%s.%s.%s", lab2, labels[i],
+			lab, tlds[ab_prng(&st) % ntld]);
+		ab_probe_add(l, name, 0);
+	}
+	/* long names (up to 250) and deep names (up to 14 labels) */
+	for(i = 0; i < 16; i++) {
+		size_t want = 60 + (size_t)i*12, len = 0;
+		name[0] = 0;
+		while(len + 20 < want) {
+			ab_prng_label(&st, lab, 8 + (int)(ab_prng(&st) % 12));
+			len += (size_t)snprintf(name + len, sizeof(name) - len,
+				"%s.", lab);
+		}
+		snprintf(name + len, sizeof(name) - len, "%s",
+			tlds[ab_prng(&st) % ntld]);
+		ab_probe_add(l, name, 0);
+	}
+	for(i = 0; i < 16; i++) {
+		size_t len = 0, depth = 7 + i % 8;
+		name[0] = 0;
+		for(k = 0; k < depth; k++) {
+			ab_prng_label(&st, lab, 1 + (int)(ab_prng(&st) % 5));
+			len += (size_t)snprintf(name + len, sizeof(name) - len,
+				"%s.", lab);
+		}
+		snprintf(name + len, sizeof(name) - len, "%s",
+			tlds[ab_prng(&st) % ntld]);
+		ab_probe_add(l, name, 0);
+	}
+	/* reverse names: ip6.arpa and in-addr.arpa */
+	for(i = 0; i < 8; i++) {
+		size_t len = 0;
+		/* nibbles a-f: a rule on a short run of digits (an IPv4
+		 * /24 as ||1.1.1.*^) does not hit these by chance */
+		for(k = 0; k < 32; k++)
+			len += (size_t)snprintf(name + len, sizeof(name) - len,
+				"%c.", 'a' + (int)(ab_prng(&st) % 6));
+		snprintf(name + len, sizeof(name) - len, "ip6.arpa");
+		ab_probe_add(l, name, 0);
+		{
+			unsigned o1 = ab_prng(&st) % 256, o2 = ab_prng(&st) % 256,
+				o3 = ab_prng(&st) % 256, o4 = 1 + ab_prng(&st) % 223;
+			snprintf(name, sizeof(name), "%u.%u.%u.%u.in-addr.arpa",
+				o1, o2, o3, o4);
+			ab_probe_add(l, name, 0);
+		}
+	}
+	/* one public address in every IPv4 /8 */
+	for(i = 1; i < 224; i++) {
+		unsigned b, c, d, tries = 0;
+		do {
+			b = ab_prng(&st) % 256;
+			c = ab_prng(&st) % 256;
+			d = 1 + ab_prng(&st) % 254;
+		} while(ab_ip4_special((unsigned)i, b, c) && ++tries < 64);
+		if(ab_ip4_special((unsigned)i, b, c))
+			continue;
+		snprintf(name, sizeof(name), "%u.%u.%u.%u", (unsigned)i, b, c,
+			d);
+		ab_probe_add(l, name, 1);
+	}
+	/* one address in every IPv6 /12 of 2000::/3 */
+	for(i = 0; i < 512; i++) {
+		uint8_t a6[16];
+		for(k = 0; k < 16; k++)
+			a6[k] = (uint8_t)ab_prng(&st);
+		a6[0] = (uint8_t)(0x20 | (i >> 4));
+		a6[1] = (uint8_t)(((i & 0x0f) << 4) | (a6[1] & 0x0f));
+		if(a6[0] == 0x20 && a6[1] == 0x01 && a6[2] == 0x0d &&
+			a6[3] == 0xb8)
+			continue; /* documentation, a probe already */
+		if(!inet_ntop(AF_INET6, a6, name, sizeof(name)))
+			continue;
+		ab_probe_add(l, name, 1);
+	}
+	return 1;
+}
+
+/** does a rule match a probe name (restrictions aside) */
+static int
+ab_rule_hits(struct adb_list* l, struct adb_rule* r, const char* name,
+	int is_ip)
+{
+	char url[ADB_MAX_NAME+8];
+	struct adb_ctx c;
+	size_t len = strlen(name);
+	if(len == 0 || len >= ADB_MAX_NAME)
+		return 0;
+	if(r->flags & R_REGEX) {
+		/* a regex that needs more than the probe limit on a name is
+		 * as costly as it is broad: dropped, not logged per rule */
+		if(!l->probe_sc) {
+			if(!(l->probe_sc = adb_regex_scratch_create())) {
+				l->nomem = 1;
+				return 1;
+			}
+			adb_regex_scratch_limit(l->probe_sc,
+				ADB_PROBE_MATCH_LIMIT);
+		}
+		return adb_regex_match(r->re, l->probe_sc, name, len) != 0;
+	}
+	ab_ctx(&c, name, len, url, is_ip, LDNS_RR_TYPE_A, NULL, 0,
+		&l->probe_sc);
+	return ab_scan_matches(r, &c) == 1;
+}
+
+/** probes under the suffixes the rule spells out: for every run of name
+ * characters in its text, every tail of it after a '.' that is a
+ * top-level domain or public suffix. ".fi^" gets random names
+ * under fi, "/\.top$/" under top. @return 1 if one of them matches */
+static int
+ab_rule_hits_suffixes(struct adb_list* l, struct adb_rule* r)
+{
+	char txt[ADBLOCK_MAX_LINE+1], name[ADB_PROBE_W];
+	size_t n = 0, i, j, start, nsuffix = 0;
+	const char* p = r->pattern;
+	/* lowercase, "\." as ".", everything else not of a name a break */
+	for(i = 0; p[i] && n < sizeof(txt)-1; i++) {
+		char ch = (char)tolower((unsigned char)p[i]);
+		if(ch == '\\' && p[i+1] == '.') {
+			txt[n++] = '.';
+			i++;
+		} else if((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
+			|| ch == '-' || ch == '.' || ch == '_')
+			txt[n++] = ch;
+		else	txt[n++] = ' ';
+	}
+	txt[n] = 0;
+	for(i = 0; i < n && nsuffix < ADB_PROBE_MAX_SUFFIX; i = j) {
+		while(i < n && txt[i] == ' ')
+			i++;
+		for(j = i; j < n && txt[j] != ' '; j++)
+			;
+		if(j == i)
+			break;
+		/* the run is txt[i..j); its tails after each '.' */
+		for(start = i; start < j && nsuffix < ADB_PROBE_MAX_SUFFIX;
+			start++) {
+			size_t sl;
+			const char* s;
+			uint32_t st = 0x85ebca6b;
+			int k;
+			/* a tail after a '.': a probe made of the run
+			 * itself would contain the rule's own text */
+			if(start == i || txt[start-1] != '.')
+				continue;
+			s = txt + start;
+			sl = j - start;
+			while(sl > 0 && s[sl-1] == '.')
+				sl--;
+			if(sl == 0 || s[0] == '.' || sl >= 64 ||
+				!ab_wide_name(s, sl))
+				continue;
+			nsuffix++;
+			{
+				char suffix[64];
+				memcpy(suffix, s, sl);
+				suffix[sl] = 0;
+				for(k = 0; k < 12; k++) {
+					ab_probe_name(&st, name, sizeof(name),
+						suffix, k);
+					if(ab_rule_hits(l, r, name, 0))
+						return 1;
+				}
+			}
+		}
+	}
+	return 0;
+}
+
+static int
+ab_rule_too_broad(struct adb_list* l, struct adb_rule* r)
+{
+	size_t i;
+	if(!ab_probes_make(l)) {
+		l->nomem = 1;
+		return 1;
+	}
+	for(i = 0; i < ADB_NCANARY; i++)
+		if(ab_rule_hits(l, r, l->canary[i], 0))
+			return 1;
+	for(i = 0; i < l->nprobe; i++)
+		if(ab_rule_hits(l, r, l->probe + i*ADB_PROBE_W,
+			l->probe_ip[i]))
+			return 1;
+	return ab_rule_hits_suffixes(l, r);
+}
+
 /** check a name with the engine (lock held), not if protected */
 static enum adblock_verdict
 ab_check_name(struct adblock* ab, const char* h, size_t hlen, int is_ip,
@@ -2584,17 +3502,6 @@ adblock_check_reply(struct adblock* ab, struct query_info* qinfo,
 
 /* --------------------------------------------------------- validation */
 
-/** a random label of len [a-z0-9] (len < 64) */
-static void
-ab_random_label(char* out, int len)
-{
-	static const char cs[] = "abcdefghijklmnopqrstuvwxyz0123456789";
-	int i;
-	for(i = 0; i < len; i++)
-		out[i] = cs[arc4random_uniform(sizeof(cs) - 1)];
-	out[len] = 0;
-}
-
 /** check a canary name against a list; @return 1 if the list blocks it
  * or lets it through with an exception (and why) */
 static int
@@ -2676,13 +3583,6 @@ int
 adblock_validate_list(struct adblock* ab, struct adb_list* l, char* why,
 	size_t whylen)
 {
-	/* the top-level domains the canaries are under: a list cannot
-	 * block names under them as a whole */
-	static const char* tlds[] = {"com", "net", "org", "io", "de", "ru",
-		"co.uk", "xyz", "info", "cn", "app", "dev", "fr", "uk", "jp",
-		"br", "in", "it", "nl", "au", "es", "pl", "ca", "eu", "ch",
-		"se", "us", "me", "tv", "co", "ae", "sa", "tr", "kr", "mx",
-		"edu", "gov", "arpa", "local", "cloud", NULL};
 	static const char* fixed[] = {"example.com", "example.net",
 		"example.org", "www.example.com", "1.0.0.127.in-addr.arpa",
 		"8.8.8.8.in-addr.arpa", NULL};
@@ -2697,7 +3597,6 @@ adblock_validate_list(struct adblock* ab, struct adb_list* l, char* why,
 	struct adb_regex_scratch* sc = NULL;
 	size_t i, count = adb_list_count(l), nonrule, nregex = 0;
 	int ok = 0;
-	char name[300], lab[64], lab2[64];
 
 	(void)ab;
 	why[0] = 0;
@@ -2733,27 +3632,19 @@ adblock_validate_list(struct adblock* ab, struct adb_list* l, char* why,
 	}
 	if(!ab_regex_cost(l, &sc, why, whylen))
 		goto done;
-	/* canaries: names no real blocklist blocks, of several shapes */
-	for(i = 0; tlds[i]; i++) {
-		int shape = (int)(i % 4);
-		ab_random_label(lab, 3 + (int)arc4random_uniform(20));
-		ab_random_label(lab2, 1 + (int)arc4random_uniform(8));
-		if(shape == 0)
-			snprintf(name, sizeof(name), "%s.%s", lab, tlds[i]);
-		else if(shape == 1)
-			snprintf(name, sizeof(name), "www.%s.%s", lab, tlds[i]);
-		else if(shape == 2)
-			snprintf(name, sizeof(name), "%s.%s.%s", lab2, lab,
-				tlds[i]);
-		else	snprintf(name, sizeof(name), "%s-%s.%s", lab, lab2,
-				tlds[i]);
-		if(ab_canary(l, name, 0, ntypes, 7, &sc, why, whylen))
+	/* canaries: names no real blocklist blocks, of several shapes,
+	 * made with the list (a downloaded list's patterns that match one
+	 * were dropped already). A fully trusted list (trust: full, or a
+	 * zonefile-only list) is taken as it is: the checks above protect
+	 * the resolver, these would judge the rules */
+	for(i = 0; l->untrusted && i < ADB_NCANARY; i++) {
+		if(ab_canary(l, l->canary[i], 0, ntypes, 7, &sc, why, whylen))
 			goto done;
 	}
-	for(i = 0; fixed[i]; i++)
+	for(i = 0; l->untrusted && fixed[i]; i++)
 		if(ab_canary(l, fixed[i], 0, ntypes, 7, &sc, why, whylen))
 			goto done;
-	for(i = 0; ips[i]; i++)
+	for(i = 0; l->untrusted && ips[i]; i++)
 		if(ab_canary(l, ips[i], 1, itypes, 3, &sc, why, whylen))
 			goto done;
 	ok = 1;
@@ -2960,7 +3851,8 @@ adblock_log_stats(const char* name, const char* src,
 		"%u rules (%u by domain, %u patterns, %u regex; %u "
 		"exceptions, %u $badfilter); not used: %u for a modifier, "
 		"%u unsupported, %u regex not compilable, %u invalid, %u too "
-		"long, %u cosmetic; from a download: %u patterns and regex, "
+		"long, %u cosmetic; from a download: %u patterns and regex "
+		"too broad (or trust: domains), %u over the number checked, "
 		"%u restricted to clients or types, %u on a whole top-level "
 		"domain or public suffix, %u hosts addresses made 0.0.0.0 / ::",
 		name, src, (unsigned)s->lines,
@@ -2970,7 +3862,8 @@ adblock_log_stats(const char* name, const char* src,
 		(unsigned)s->skip_modifier, (unsigned)s->skip_unsupported,
 		(unsigned)s->skip_regex, (unsigned)s->skip_invalid,
 		(unsigned)s->skip_long, (unsigned)s->cosmetic,
-		(unsigned)s->skip_pattern, (unsigned)s->skip_untrusted,
+		(unsigned)s->skip_pattern, (unsigned)s->skip_cap,
+		(unsigned)s->skip_untrusted,
 		(unsigned)s->skip_tld, (unsigned)s->hosts_rewritten);
 }
 

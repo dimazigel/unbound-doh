@@ -5294,17 +5294,35 @@ with ``name.*`` entries.
 Rules for browsers (cosmetic rules, content types, ``$third-party`` and the
 like) are not used for DNS, as in AdGuard DNS.
 
-A list with a :ref:`url<unbound.conf.adblock.url>` is downloaded, and it is
-not trusted: it blocks and allows domains only.
-From such a list, pattern and regular expression rules, rules restricted to
-clients or types (``$client``, ``$dnstype``, ``$ctag``, ``$denyallow``), and
-rules on a whole top-level domain, a public suffix (such as ``co.uk`` or
-``github.io``) or a partial address (``||3.4^``) are not used, and hosts lines
-answer ``0.0.0.0`` or ``::`` (``127.0.0.1`` and ``::1`` are kept), never
-another address.
-Then a hacked list source can block specific names, but not a whole
-top-level domain, names of a shape, or names for some clients or types.
-In the AdGuard DNS filter this leaves out 702 of about 202000 rules.
+A list with a :ref:`url<unbound.conf.adblock.url>` is downloaded, and how far
+it is trusted is set with :ref:`trust<unbound.conf.adblock.trust>`.
+By default (``partial``), rules restricted to clients or types (``$client``,
+``$dnstype``, ``$ctag``, ``$denyallow``) and rules on a whole top-level
+domain, a public suffix (such as ``co.uk`` or ``github.io``) or a partial
+address (``||3.4^``) are not used, hosts lines answer ``0.0.0.0`` or ``::``
+(``127.0.0.1`` and ``::1`` are kept), never another address, and pattern and
+regular expression rules are used unless they are too broad: a rule that
+matches any name of a fixed set is not used. The set has random names of
+several shapes under some 90 top-level domains and public suffixes, under
+every two-letter label and some 200 generic top-level domains, common
+service names (``www``, ``mail``, ``api``, ``downloads`` and the like) on
+random names, long, deep and reverse (``in-addr.arpa``, ``ip6.arpa``) names,
+an address in every public IPv4 /8 and IPv6 /12, the canary names, and
+random names under a top-level domain or public suffix the rule spells out
+(``.fi^``, ``/\.top$/``).
+They also cost time on every query, so from such a list at most 2000
+pattern rules (with at most 8 ``*`` and ``^``, of at most 255 characters)
+and 32 regular expression rules are used, and a regular expression whose
+shape makes it costly (repeats that backtrack against each other, a repeated
+group with repeats or alternatives inside) is not used, nor one that would
+make all of them together cost more than about 2 ms on a query of the
+longest name; the list is not refused for these, and only so many lines are
+examined at all.
+This catches the rules of an honest list that are too broad by mistake. It
+does not stop a list made to block much (a regular expression of common
+words, or thousands of rules that are each narrow): for a source that is not
+trusted, use ``domains``.
+In the AdGuard DNS filter no rule is too broad.
 A list with only a zonefile is the operator's own and keeps all of the
 semantics, pattern and regular expression rules included.
 
@@ -5314,10 +5332,13 @@ Refused are: lists larger than 32 MB, 2 million lines or 1 million rules;
 content that is HTML, JSON or has NUL bytes; lists where more than a quarter
 of the rule lines cannot be parsed; lists without a rule; lists with more
 than 5000 pattern rules or 64 regular expression rules (they are checked on
-every query); a regular expression that backtracks to its limit on a crafted
+every query; a list from a url that is not fully trusted uses fewer, see
+above, and drops the rest instead); a regular expression that backtracks to its limit on a crafted
 name; and lists that block, or have an exception for, names and addresses no
 real blocklist blocks (random names under 40 top-level domains,
-``example.com`` and documentation addresses).
+``example.com`` and documentation addresses); this last check is for lists
+from a url with :ref:`trust<unbound.conf.adblock.trust>` ``partial`` or
+``domains``, a fully trusted list is taken as it is.
 After a refused download, the next download is after the retry time.
 
 Names in local zones, forward zones, stub zones, auth zones,
@@ -5391,6 +5412,24 @@ Example:
     Independently of it, a download that has not delivered its first msg-buffer-size
     bytes (64 kilobytes by default; or all of it, when smaller) within 10
     seconds is stopped.
+
+
+@@UAHL@unbound.conf.adblock@trust@@: *<full, partial or domains>*
+    How far a list from the :ref:`url<unbound.conf.adblock.url>` is trusted
+    (a zonefile-only list is always trusted fully).
+    ``full``: all of its rules are used, as for a local list.
+    ``partial``: pattern and regular expression rules that are too broad
+    (or over the number checked), rules for some clients or types and rules
+    on a whole top-level domain or public suffix are not used, and hosts
+    lines answer ``0.0.0.0`` or ``::`` only (see above). It guards against
+    mistakes in a list you trust, not against a list made to do harm.
+    ``domains``: as ``partial``, and no pattern or regular expression rules
+    at all (``$badfilter`` ones included); for a source you do not trust.
+    The checks that protect the resolver (size, content, the number of
+    pattern and regular expression rules, regular expression cost) are made
+    at every level; the canary names only for ``partial`` and ``domains``.
+
+    Default: partial
 
 
 .. _unbound.conf.rpz:

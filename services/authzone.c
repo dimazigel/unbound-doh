@@ -1739,7 +1739,9 @@ az_adblock_read_file(struct auth_zone* z, FILE* in, const char* fname)
 	char zname[LDNS_MAX_DOMAINLEN];
 	int r;
 	dname_str(z->name, zname);
-	if(!(l = adb_list_create(zname, z->zone_is_slave))) {
+	/* the file of a list with a url holds its last download */
+	if(!(l = adb_list_create(zname, z->zone_is_slave ? z->adblock_trust :
+		ADB_TRUST_FULL))) {
 		log_err("out of memory");
 		return 0;
 	}
@@ -2294,6 +2296,10 @@ auth_xfer_setup(struct auth_zone* z, struct auth_xfer* x)
 	 * i.e. the zone config is fixed with no masters or urls */
 	if(!z || !x) return 1;
 	if(!xfr_find_soa(z, x)) {
+		/* no content (now): after a reload that dropped it, the
+		 * transfer must not wait for the refresh of what was there */
+		x->have_zone = 0;
+		x->serial = 0;
 		return 1;
 	}
 	x->is_rpz = (z->rpz!=NULL);
@@ -2362,6 +2368,7 @@ auth_zones_cfg(struct auth_zones* az, struct config_auth* c)
 {
 	struct auth_zone* z;
 	struct auth_xfer* x = NULL;
+	int old_trust;
 
 	/* create zone */
 	if(c->isrpz) {
@@ -2377,6 +2384,9 @@ auth_zones_cfg(struct auth_zones* az, struct config_auth* c)
 		}
 		return 0;
 	}
+	/* the trust the list in use was taken under: a list with a url is
+	 * taken under the trust: option, one without as the operator's own */
+	old_trust = z->zone_is_slave ? z->adblock_trust : ADB_TRUST_FULL;
 	/* Populate the xfer related options early since we may create one now */
 	z->max_transfer_size = c->max_transfer_size;
 	z->max_transfer_time = c->max_transfer_time;
@@ -2441,8 +2451,23 @@ auth_zones_cfg(struct auth_zones* az, struct config_auth* c)
 		auth_zone_clear_data(z);
 		z->etag[0] = 0;
 	}
+	if(z->isadblock && c->isadblock && old_trust !=
+		((c->urls || c->masters) ? c->adblock_trust : ADB_TRUST_FULL)) {
+		/* a reload changed the trust (the trust: option, or a url
+		 * added or removed): the list in use was taken under the old
+		 * one; it is read again under the new one (and if that
+		 * refuses it, no list of this name is in use until a good one
+		 * loads, which is downloaded now) */
+		char nm[LDNS_MAX_DOMAINLEN];
+		dname_str(z->name, nm);
+		if(az->adblock)
+			(void)adblock_set_list(az->adblock, NULL, nm);
+		auth_zone_clear_data(z);
+		z->etag[0] = 0;
+	}
 	z->isadblock = c->isadblock;
 	z->adblock_engine = c->isadblock ? az->adblock : NULL;
+	z->adblock_trust = c->adblock_trust;
 	if(z->isadblock) {
 		/* never served, never consulted */
 		z->for_downstream = 0;
@@ -5583,7 +5608,7 @@ apply_http_adblock(struct auth_xfer* xfr, struct auth_zone* z, char* etag)
 	dname_str(z->name, zname);
 	snprintf(src, sizeof(src), "%s/%s", xfr->task_transfer->master->host,
 		xfr->task_transfer->master->file);
-	if(!(l = adb_list_create(zname, 1))) {
+	if(!(l = adb_list_create(zname, z->adblock_trust))) {
 		log_err("out of memory");
 		return 0;
 	}

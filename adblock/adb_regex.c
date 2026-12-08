@@ -355,6 +355,13 @@ adb_regex_scratch_create(void)
 }
 
 void
+adb_regex_scratch_limit(struct adb_regex_scratch* sc, uint32_t limit)
+{
+	if(sc && sc->mc)
+		pcre2_set_match_limit(sc->mc, limit);
+}
+
+void
 adb_regex_scratch_delete(struct adb_regex_scratch* sc)
 {
 	if(!sc)
@@ -424,6 +431,13 @@ void
 adb_regex_scratch_delete(struct adb_regex_scratch* sc)
 {
 	free(sc);
+}
+
+void
+adb_regex_scratch_limit(struct adb_regex_scratch* sc, uint32_t limit)
+{
+	(void)sc;
+	(void)limit;
 }
 
 int

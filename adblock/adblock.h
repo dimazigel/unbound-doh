@@ -124,9 +124,12 @@ struct adblock_stats {
 	/** not taken from a downloaded list: rules on a whole top-level
 	 * domain, a public suffix, or a partial address */
 	size_t skip_tld;
-	/** not taken from a downloaded list: pattern and regex rules (a
-	 * downloaded list blocks and allows domains only) */
+	/** not taken from a downloaded list: pattern and regex rules that
+	 * are too broad (all of them with trust: domains) */
 	size_t skip_pattern;
+	/** not taken from a downloaded list: pattern and regex rules over
+	 * the number that are checked on every query (5000 and 64) */
+	size_t skip_cap;
 	/** not taken: regex that does not compile (or no PCRE2) */
 	size_t skip_regex;
 	/** not taken: malformed, unknown modifier, too wide */
@@ -231,17 +234,29 @@ void adblock_delete(struct adblock* ab);
  */
 int adblock_apply_cfg(struct adblock* ab, struct config_file* cfg);
 
+/** how far a list is trusted (the trust: option of an adblock: clause,
+ * for a list from a url; a zonefile-only list is the operator's own) */
+enum adb_trust {
+	/** all of AdGuard's semantics, as a local list */
+	ADB_TRUST_FULL = 0,
+	/** rules cannot be restricted to clients or types, hosts lines
+	 * answer 0.0.0.0 / :: only, rules on a whole top-level domain or
+	 * public suffix are not taken, and pattern and regex rules that
+	 * are too broad (they match random names, canaries, well-known
+	 * sites, or names under a top-level domain they spell out) are not
+	 * taken */
+	ADB_TRUST_PARTIAL = 1,
+	/** as partial, and no pattern or regex rules at all */
+	ADB_TRUST_DOMAINS = 2
+};
+
 /**
  * Start parsing a list.
  * @param name: the list's name (its adblock: clause), for the log.
- * @param untrusted: the list is downloaded (url:). Its rules cannot be
- *	restricted to clients or types, its hosts lines answer 0.0.0.0 /
- *	:: only, and its rules on a whole top-level domain are not taken.
- *	A zonefile-only list is the operator's own and keeps all of
- *	AdGuard's semantics.
+ * @param trust: an enum adb_trust value.
  * @return NULL on malloc failure.
  */
-struct adb_list* adb_list_create(const char* name, int untrusted);
+struct adb_list* adb_list_create(const char* name, int trust);
 
 /**
  * Feed list content, in pieces of any size; lines may span pieces.

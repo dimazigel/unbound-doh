@@ -136,6 +136,9 @@ struct auth_zone {
 	/** for an adblock zone: the engine its list goes to (that of the
 	 * auth_zones it is in) */
 	struct adblock* adblock_engine;
+	/** for an adblock zone: how far a list from its url is trusted,
+	 * enum adb_trust */
+	int adblock_trust;
 	/** for downstream: this zone answers queries towards the downstream
 	 * clients */
 	int for_downstream;

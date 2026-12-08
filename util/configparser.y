@@ -225,7 +225,7 @@ extern struct config_parser_state* cfg_parser;
 %token VAR_DELEGPT_MAX_NS
 %token VAR_FORWARD_HTTPS_UPSTREAM VAR_FORWARD_HTTPS_PATH
 %token VAR_HTTPS_UPSTREAM_CONNECT_TIMEOUT VAR_HTTPS_UPSTREAM_IDLE_TIMEOUT
-%token VAR_ADBLOCK VAR_ADBLOCK_LOG VAR_ADBLOCK_TTL
+%token VAR_ADBLOCK VAR_ADBLOCK_LOG VAR_ADBLOCK_TTL VAR_ADBLOCK_TRUST
 
 %%
 toplevelvars: /* empty */ | toplevelvars toplevelvar ;
@@ -604,6 +604,7 @@ adblockstart: VAR_ADBLOCK
 			s->for_upstream = 0;
 			s->fallback_enabled = 0;
 			s->isadblock = 1;
+			s->adblock_trust = 1; /* partial */
 			/* capped to ADBLOCK_MAX_BYTES when the zone is made */
 			s->max_transfer_size = 0;
 			s->max_transfer_time = 0;
@@ -615,7 +616,20 @@ adblockstart: VAR_ADBLOCK
 contents_adblock: contents_adblock content_adblock
 	| ;
 content_adblock: auth_name | auth_zonefile | auth_url |
-	auth_max_transfer_size | auth_max_transfer_time
+	auth_max_transfer_size | auth_max_transfer_time | adblock_trust
+	;
+adblock_trust: VAR_ADBLOCK_TRUST STRING_ARG
+	{
+		OUTYY(("P(adblock_trust:%s)\n", $2));
+		if(strcmp($2, "full") == 0)
+			cfg_parser->cfg->auths->adblock_trust = 0;
+		else if(strcmp($2, "partial") == 0)
+			cfg_parser->cfg->auths->adblock_trust = 1;
+		else if(strcmp($2, "domains") == 0)
+			cfg_parser->cfg->auths->adblock_trust = 2;
+		else	yyerror("expected full, partial or domains");
+		free($2);
+	}
 	;
 server_num_threads: VAR_NUM_THREADS STRING_ARG
 	{
