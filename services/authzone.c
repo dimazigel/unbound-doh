@@ -1703,8 +1703,10 @@ az_adblock_install(struct adblock* ab, struct auth_zone* z,
 	}
 	adblock_log_stats(zname, src, &stats);
 	if(!adblock_validate_list(ab, l, why, sizeof(why))) {
-		log_err("adblock list %s from %s refused: %s; the list loaded "
-			"before stays in use", zname, src, why);
+		log_err("adblock list %s from %s refused: %s; %s", zname,
+			src, why, (z->data.count > 0 ?
+			"the list loaded before stays in use" :
+			"no list of this name is in use until a good one loads"));
 		adb_list_delete(l);
 		return 2;
 	}
