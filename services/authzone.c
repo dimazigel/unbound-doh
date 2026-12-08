@@ -1737,7 +1737,7 @@ az_adblock_read_file(struct auth_zone* z, FILE* in, const char* fname)
 	char zname[LDNS_MAX_DOMAINLEN];
 	int r;
 	dname_str(z->name, zname);
-	if(!(l = adb_list_create(zname))) {
+	if(!(l = adb_list_create(zname, z->zone_is_slave))) {
 		log_err("out of memory");
 		return 0;
 	}
@@ -2354,6 +2354,9 @@ auth_zones_cfg(struct auth_zones* az, struct config_auth* c)
 	/* Populate the xfer related options early since we may create one now */
 	z->max_transfer_size = c->max_transfer_size;
 	z->max_transfer_time = c->max_transfer_time;
+	if(c->isadblock && (z->max_transfer_size == 0 ||
+		z->max_transfer_size > ADBLOCK_MAX_BYTES))
+		z->max_transfer_size = ADBLOCK_MAX_BYTES;
 	if(c->masters || c->urls) {
 		if(!(x=auth_zones_find_or_add_xfer(az, z))) {
 			lock_rw_unlock(&az->lock);
@@ -2508,6 +2511,88 @@ az_delete_deleted_zones(struct auth_zones* az)
 	lock_rw_unlock(&az->lock);
 }
 
+/** is the host of a url a loopback address or localhost */
+static int
+az_url_host_loopback(const char* url)
+{
+	char host[256];
+	const char* h = strstr(url, "://"), *e;
+	size_t len;
+	h = h ? h + 3 : url;
+	if(*h == '[') {
+		h++;
+		e = strchr(h, ']');
+		if(!e)
+			return 0;
+	} else {
+		e = h;
+		while(*e && *e != '/' && *e != ':')
+			e++;
+	}
+	len = (size_t)(e - h);
+	if(len == 0 || len >= sizeof(host))
+		return 0;
+	memcpy(host, h, len);
+	host[len] = 0;
+	return strcasecmp(host, "localhost") == 0 ||
+		strncmp(host, "127.", 4) == 0 || strcmp(host, "::1") == 0;
+}
+
+/**
+ * Check an adblock: clause: a url: list needs a zonefile: (the last good
+ * copy, so that a restart or reload does not run without the list until
+ * the next download), an https url needs certificate checks
+ * (tls-system-cert or tls-cert-bundle), a plain http url is only taken
+ * from a loopback address (a local mirror), and the name must not be
+ * that of another auth-zone, rpz or adblock clause.
+ */
+static int
+az_adblock_cfg_ok(struct config_file* cfg, struct config_auth* a)
+{
+	struct config_auth* p;
+	struct config_strlist* u;
+	uint8_t n1[LDNS_MAX_DOMAINLEN+1], n2[LDNS_MAX_DOMAINLEN+1];
+	size_t l1 = sizeof(n1), l2;
+	if(a->urls && (!a->zonefile || !a->zonefile[0])) {
+		log_err("adblock %s: url: needs a zonefile: to keep the last "
+			"good copy of the list", a->name);
+		return 0;
+	}
+	for(u = a->urls; u; u = u->next) {
+		if(strncasecmp(u->str, "https://", 8) == 0) {
+			if(!(cfg->tls_cert_bundle && cfg->tls_cert_bundle[0]) &&
+				!cfg->tls_win_cert) {
+				log_err("adblock %s: url %s is not authenticated: "
+					"set tls-system-cert: yes or "
+					"tls-cert-bundle", a->name, u->str);
+				return 0;
+			}
+		} else if(!az_url_host_loopback(u->str)) {
+			log_err("adblock %s: url %s is not https: a list "
+				"from the network must be authenticated (plain "
+				"http only from a loopback address)", a->name,
+				u->str);
+			return 0;
+		}
+	}
+	if(sldns_str2wire_dname_buf(a->name, n1, &l1) != 0) {
+		log_err("adblock %s: the name is not a domain name", a->name);
+		return 0;
+	}
+	for(p = cfg->auths; p; p = p->next) {
+		if(p == a || !p->name)
+			continue;
+		l2 = sizeof(n2);
+		if(sldns_str2wire_dname_buf(p->name, n2, &l2) == 0 &&
+			query_dname_compare(n1, n2) == 0) {
+			log_err("adblock %s: the name is also that of another "
+				"auth-zone, rpz or adblock clause", a->name);
+			return 0;
+		}
+	}
+	return 1;
+}
+
 int auth_zones_apply_cfg(struct auth_zones* az, struct config_file* cfg,
 	int setup, int readauth, int* is_rpz, struct module_env* env,
 	struct module_stack* mods)
@@ -2519,6 +2604,8 @@ int auth_zones_apply_cfg(struct auth_zones* az, struct config_file* cfg,
 			log_warn("auth-zone without a name, skipped");
 			continue;
 		}
+		if(p->isadblock && !az_adblock_cfg_ok(cfg, p))
+			return 0;
 		if(p->isadblock && !az->adblock) {
 			if(!(az->adblock = adblock_create())) {
 				log_err("out of memory");
@@ -5426,7 +5513,7 @@ apply_http_adblock(struct auth_xfer* xfr, struct auth_zone* z, char* etag)
 	dname_str(z->name, zname);
 	snprintf(src, sizeof(src), "%s/%s", xfr->task_transfer->master->host,
 		xfr->task_transfer->master->file);
-	if(!(l = adb_list_create(zname))) {
+	if(!(l = adb_list_create(zname, 1))) {
 		log_err("out of memory");
 		return 2;
 	}
@@ -5739,6 +5826,7 @@ xfr_process_chunk_list(struct auth_xfer* xfr, struct module_env* env,
 			 * list in use) are as they were */
 			if(r != 2)
 				auth_zone_clear_data(z);
+			else	xfr->task_transfer->content_refused = 1;
 			lock_rw_unlock(&z->lock);
 			verbose(VERB_ALGO, "http from %s: could not store data",
 				xfr->task_transfer->master->host);
@@ -6675,7 +6763,15 @@ process_list_end_transfer(struct auth_xfer* xfr, struct module_env* env, char* e
 	/* processing failed */
 	/* when done, delete data from list */
 	auth_chunks_delete(xfr->task_transfer);
-	if(ixfr_fail) {
+	if(xfr->task_transfer->content_refused) {
+		/* the content itself was refused: another address would
+		 * serve the same, wait for the retry time */
+		xfr->task_transfer->content_refused = 0;
+		xfr->task_transfer->scan_specific = NULL;
+		xfr->task_transfer->scan_target = NULL;
+		xfr->task_transfer->scan_addr = NULL;
+		xfr->task_transfer->lookup_target = NULL;
+	} else if(ixfr_fail) {
 		xfr->task_transfer->ixfr_fail = 1;
 	} else {
 		xfr_transfer_nextmaster(xfr);

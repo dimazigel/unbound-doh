@@ -1524,6 +1524,7 @@ mesh_send_reply(struct mesh_state* m, int rcode, struct reply_info* rep,
 	struct timeval end_time;
 	struct timeval duration;
 	int secure;
+	int adblock_on;
 
 	/* rpz: apply actions */
 	rcode = mesh_is_udp(r) && mesh_is_rpz_respip_tcponly_action(m)
@@ -1538,10 +1539,12 @@ mesh_send_reply(struct mesh_state* m, int rcode, struct reply_info* rep,
 		if(m->s.env->cfg->stat_extended)
 			m->s.env->mesh->ans_bogus++;
 	}
-	/* adblock lists: check the answer (CNAME targets, addresses) */
-	if(rep && rcode == LDNS_RCODE_NOERROR && m->s.env->auth_zones &&
-		m->s.env->auth_zones->adblock &&
-		m->s.env->auth_zones->adblock->num > 0) {
+	/* adblock lists: check the answer (CNAME targets, addresses); the
+	 * verdict can differ per client, so then no client gets the
+	 * encoding of another */
+	adblock_on = m->s.env->auth_zones && m->s.env->auth_zones->adblock &&
+		m->s.env->auth_zones->adblock->num > 0;
+	if(adblock_on && rep && rcode == LDNS_RCODE_NOERROR) {
 		struct adblock* ab = m->s.env->auth_zones->adblock;
 		struct adblock_match am;
 		struct query_info qi = m->s.qinfo;
@@ -1590,7 +1593,7 @@ mesh_send_reply(struct mesh_state* m, int rcode, struct reply_info* rep,
 	 *   relatively minor case. So we err on the side of safety.
 	 * - there are registered callback functions for the given rcode, as these
 	 *   need to be called for each reply. */
-	if(((rcode != LDNS_RCODE_SERVFAIL &&
+	if(!adblock_on && ((rcode != LDNS_RCODE_SERVFAIL &&
 			!m->s.env->inplace_cb_lists[inplace_cb_reply]) ||
 		(rcode == LDNS_RCODE_SERVFAIL &&
 			!m->s.env->inplace_cb_lists[inplace_cb_reply_servfail])) &&

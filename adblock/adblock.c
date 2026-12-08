@@ -68,8 +68,8 @@
  * or has NUL bytes, lists where more than ADB_MAX_GARBAGE of the rule
  * lines cannot be parsed, lists without a rule, lists with more than
  * ADB_MAX_SCAN scanned or ADB_MAX_REGEX regex rules (they cost time on
- * every query), lists with less than ADB_MIN_RATIO or more than
- * ADB_MAX_RATIO times the rules of the list they replace, and lists that
+ * every query) or a regex rule that backtracks to its limit on crafted
+ * names, and lists that
  * block any canary: random names under common top-level domains,
  * example.com/net/org, and documentation addresses (as answers), for the
  * types A, AAAA, HTTPS, TXT and as CNAME targets. A rule like "*", "/./",
@@ -90,6 +90,7 @@
 #include "adblock/adb_regex.h"
 #include "util/log.h"
 #include "util/regional.h"
+#include "services/localzone.h"
 #include "util/config_file.h"
 #include "util/net_help.h"
 #include "util/data/msgreply.h"
@@ -102,21 +103,17 @@
 #include "sldns/pkthdr.h"
 
 /** largest list taken, bytes */
-#define ADB_MAX_BYTES (64*1024*1024)
+#define ADB_MAX_BYTES ADBLOCK_MAX_BYTES
 /** most lines taken */
-#define ADB_MAX_LINES 4000000
+#define ADB_MAX_LINES 2000000
 /** most rules (network and hosts) */
-#define ADB_MAX_RULES 2000000
+#define ADB_MAX_RULES 1000000
 /** most scanned (non-domain) network rules, they cost time per query */
-#define ADB_MAX_SCAN 10000
+#define ADB_MAX_SCAN 5000
 /** most regex rules */
-#define ADB_MAX_REGEX 1000
+#define ADB_MAX_REGEX 64
 /** largest share of rule lines that may fail to parse */
 #define ADB_MAX_GARBAGE 0.25
-/** a new list needs at least this share of the rules of the old one */
-#define ADB_MIN_RATIO 0.5
-/** and at most this multiple */
-#define ADB_MAX_RATIO 3.0
 /** most matching network rules kept for one name (for $badfilter) */
 #define ADB_MAX_MATCHED 256
 /** longest name in presentation format, with \DDD escapes */
@@ -166,14 +163,10 @@ struct adb_opts {
 	struct adb_cidr* cl_rest;
 	/** number */
 	size_t n_cl_rest;
-	/** $client permitted names: a name matches only an unnamed client
-	 * if it is "", which is how AdGuard Home sees a client without a
-	 * name; number of names, and whether one is "" */
+	/** $client permitted names; a name never matches a client here (a
+	 * client has no name, AdGuard Home sees it as "", and an empty name
+	 * is not valid) */
 	size_t n_name_perm;
-	/** permitted names include "" */
-	int name_perm_empty;
-	/** restricted names include "" */
-	int name_rest_empty;
 	/** has a restriction ($dnstype, $denyallow, $client, $ctag) */
 	int restricted;
 	/** canonical text of what $badfilter compares besides the pattern:
@@ -212,6 +205,13 @@ struct adb_rule {
 	char* body;
 	/** length of body */
 	size_t bodylen;
+	/** the shortest literal a scanned pattern needs in its subject, or
+	 * NULL; points into body (not terminated), shortlen long */
+	const char* lit;
+	/** length of lit */
+	size_t litlen;
+	/** a regex limit hit was logged */
+	int limit_logged;
 };
 
 /** a hosts rule entry: one name of one hosts line */
@@ -246,6 +246,9 @@ struct adb_list {
 	char refused[128];
 	/** rule lines that could not be parsed */
 	size_t garbage;
+	/** a downloaded list: no restricted rules, hosts lines block only,
+	 * no rules on a whole top-level domain */
+	int untrusted;
 	/** malloc failed */
 	int nomem;
 	/** finished */
@@ -475,15 +478,17 @@ ab_name_str(const uint8_t* d, size_t dlen, char* out, size_t outlen)
 			uint8_t c = d[i++];
 			if(o + 5 >= outlen)
 				return 0;
-			if(c < 0x21 || c > 0x7e) {
+			if(c == '.' || c == ' ' || c == '\'' ||
+				c == '@' || c == ';' || c == '(' || c == ')' ||
+				c == '"' || c == '\\') {
+				/* miekg/dns isDomainNameLabelSpecial, tested
+				 * before the range: a space is "\ " */
+				out[o++] = '\\';
+				out[o++] = (char)c;
+			} else if(c < 0x21 || c > 0x7e) {
 				snprintf(out + o, outlen - o, "\\%03u",
 					(unsigned)c);
 				o += 4;
-			} else if(c == '.' || c == ' ' || c == '\'' ||
-				c == '@' || c == ';' || c == '(' || c == ')' ||
-				c == '"' || c == '\\') {
-				out[o++] = '\\';
-				out[o++] = (char)c;
 			} else {
 				out[o++] = (char)tolower(c);
 			}
@@ -525,11 +530,12 @@ ab_ip_str(int af, const uint8_t* a, char* out, size_t outlen)
 /* --------------------------------------------------------- list parse */
 
 struct adb_list*
-adb_list_create(const char* name)
+adb_list_create(const char* name, int untrusted)
 {
 	struct adb_list* l = calloc(1, sizeof(*l));
 	if(!l)
 		return NULL;
+	l->untrusted = untrusted;
 	l->name = strdup(name ? name : "");
 	if(!l->name) {
 		free(l);
@@ -620,7 +626,25 @@ static int
 ab_add_host(struct adb_list* l, int af, const uint8_t* ip, const char* name,
 	size_t len)
 {
-	struct adb_host* h = malloc(sizeof(*h) + len + 1);
+	static const uint8_t lo4[4] = {127,0,0,1};
+	static const uint8_t lo6[16] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1};
+	static const uint8_t zero[16] = {0};
+	struct adb_host* h;
+	if(l->untrusted) {
+		/* a downloaded list blocks, it does not point names at
+		 * addresses of its choosing */
+		if(!memchr(name, '.', len)) {
+			l->st.skip_tld++;
+			return 1;
+		}
+		if(!(af == AF_INET && (memcmp(ip, zero, 4) == 0 ||
+			memcmp(ip, lo4, 4) == 0)) && !(af == AF_INET6 &&
+			(memcmp(ip, zero, 16) == 0 || memcmp(ip, lo6, 16) == 0))) {
+			l->st.hosts_rewritten++;
+			ip = zero;
+		}
+	}
+	h = malloc(sizeof(*h) + len + 1);
 	if(!h) {
 		l->nomem = 1;
 		return 0;
@@ -781,7 +805,9 @@ enum ab_optres {
 	ab_opt_ok = 0,
 	ab_opt_invalid,		/* the rule fails to parse */
 	ab_opt_nondns,		/* the rule is not loaded in DNS */
-	ab_opt_unsupported	/* supported by AdGuard, not here */
+	ab_opt_unsupported,	/* supported by AdGuard, not here */
+	ab_opt_untrusted,	/* a restriction a downloaded list may not use */
+	ab_opt_nomem		/* out of memory */
 };
 
 /** append to the canonical text */
@@ -792,16 +818,138 @@ ab_canon_add(char* canon, size_t len, const char* what)
 	snprintf(canon + l, len - l, "%s%s", l ? ";" : "", what);
 }
 
+/** split a value on '|', dropping empty parts (urlfilter's
+ * splitWithEscapeCharacter, as $client uses it); @return count, -1 if
+ * too many */
+static int
+ab_split_bar_noempty(char* v, char** out, int max)
+{
+	int n = 0;
+	char* p = v;
+	for(;;) {
+		char* bar = strchr(p, '|');
+		if(bar)
+			*bar = 0;
+		if(*p) {
+			if(n >= max)
+				return -1;
+			out[n++] = p;
+		}
+		if(!bar)
+			break;
+		p = bar + 1;
+	}
+	return n;
+}
+
+/** the state of one restriction option; the last one of a kind wins */
+struct ab_optstate {
+	/** $dnstype: permitted, restricted */
+	uint16_t dt_perm[64], dt_rest[64];
+	/** counts */
+	size_t n_dt_perm, n_dt_rest;
+	/** $denyallow values (point into the option text) */
+	char* deny[64];
+	/** count */
+	size_t ndeny;
+	/** $client: addresses permitted, restricted */
+	struct adb_cidr cl_perm[32], cl_rest[32];
+	/** counts */
+	size_t n_cl_perm, n_cl_rest;
+	/** $client names permitted (they never match a client here) */
+	size_t n_name_perm;
+	/** $client canonical entries, for $badfilter */
+	char client_txt[32][80];
+	/** count */
+	int nclient;
+	/** $ctag: a permitted tag is present (never matches here) */
+	int ctag_perm;
+	/** $ctag restricted tags */
+	char* ctag_rest[32];
+	/** count */
+	int nctag;
+	/** which kinds are present */
+	int has_dt, has_deny, has_client, has_ctag;
+};
+
+/** the canonical text of a $client entry: a masked prefix, or a name */
+static void
+ab_client_canon(int neg, const char* name, const struct adb_cidr* c,
+	char* out, size_t outlen)
+{
+	if(c) {
+		char ip[64];
+		struct adb_cidr m = *c;
+		int full = m.bits / 8, rest = m.bits % 8, k;
+		int bytes = m.af == AF_INET ? 4 : 16;
+		if(rest) {
+			m.a[full] &= (uint8_t)(0xff << (8 - rest));
+			full++;
+		}
+		for(k = full; k < bytes; k++)
+			m.a[k] = 0;
+		if(!inet_ntop(m.af, m.a, ip, sizeof(ip)))
+			ip[0] = 0;
+		snprintf(out, outlen, "%s%s/%d", neg?"~":"", ip, m.bits);
+	} else {
+		snprintf(out, outlen, "%sname:%s", neg?"~":"", name);
+	}
+}
+
+/** parse a $client value into st (the last $client wins) */
+static enum ab_optres
+ab_opt_client(char* val, struct ab_optstate* st)
+{
+	char* v[32];
+	int n, j;
+	st->n_cl_perm = st->n_cl_rest = st->n_name_perm = 0;
+	st->nclient = 0;
+	n = val ? ab_split_bar_noempty(val, v, 32) : 0;
+	if(n <= 0)
+		return ab_opt_invalid;
+	for(j = 0; j < n; j++) {
+		int cneg = (v[j][0] == '~');
+		char* c = v[j] + cneg;
+		struct adb_cidr cidr;
+		size_t cl = strlen(c);
+		if(cl >= 2 && (c[0] == '"' || c[0] == '\'') &&
+			c[cl-1] == c[0]) {
+			c[cl-1] = 0;
+			c++;
+			cl -= 2;
+		}
+		if(cl == 0)
+			return ab_opt_invalid; /* urlfilter: empty client */
+		if(ab_parse_cidr(c, &cidr)) {
+			if(cneg)
+				st->cl_rest[st->n_cl_rest++] = cidr;
+			else	st->cl_perm[st->n_cl_perm++] = cidr;
+			ab_client_canon(cneg, NULL, &cidr,
+				st->client_txt[st->nclient++], 80);
+		} else {
+			if(!cneg)
+				st->n_name_perm++;
+			ab_client_canon(cneg, c, NULL,
+				st->client_txt[st->nclient++], 80);
+		}
+	}
+	st->has_client = 1;
+	return ab_opt_ok;
+}
+
 /**
- * Parse the options of a network rule.
+ * Parse the options of a network rule as urlfilter does: options split
+ * on ',' (empty ones dropped), names case-sensitive, a value on a flag
+ * option ignored, the last $dnstype, $denyallow, $client and $ctag win.
  * @param opts: the option text (modified).
- * @param allow: the rule is an exception.
+ * @param untrusted: the list is downloaded; refuse the restrictions.
  * @param flags: gets R_IMPORTANT, R_BADFILTER.
  * @param out: the restrictions, allocated when there are any.
  * @return result.
  */
 static enum ab_optres
-ab_parse_opts(char* opts, int allow, uint32_t* flags, struct adb_opts** out)
+ab_parse_opts(char* opts, int untrusted, uint32_t* flags,
+	struct adb_opts** out)
 {
 	char* parts[64];
 	int nparts = 0, i, j;
@@ -809,12 +957,13 @@ ab_parse_opts(char* opts, int allow, uint32_t* flags, struct adb_opts** out)
 	struct adb_opts* o;
 	char canon[2048];
 	char* types[16];
-	int ntypes = 0, perm_type = 0, rest_type = 0, ctag_perm = 0;
-	char* ctag_rest[32], *client_txt[32];
-	int nctag = 0, nclient = 0;
+	int ntypes = 0, perm_type = 0;
+	struct ab_optstate* st;
+	enum ab_optres res = ab_opt_ok;
 	*out = NULL;
 	canon[0] = 0;
-	/* split on ',' not after a '\'; unescape "\," and "\$" */
+	/* split on ',' not after a '\'; unescape "\," and "\$"; drop empty
+	 * options ("a,,b", "a,", ",a") */
 	parts[nparts++] = opts;
 	for(w = p; *p; p++) {
 		if(*p == '\\' && (p[1] == ',' || p[1] == '$')) {
@@ -822,6 +971,8 @@ ab_parse_opts(char* opts, int allow, uint32_t* flags, struct adb_opts** out)
 			continue;
 		}
 		if(*p == ',') {
+			if(w == parts[nparts-1])
+				continue;
 			*w++ = 0;
 			if(nparts >= 64)
 				return ab_opt_invalid;
@@ -831,10 +982,11 @@ ab_parse_opts(char* opts, int allow, uint32_t* flags, struct adb_opts** out)
 		*w++ = *p;
 	}
 	*w = 0;
-	o = calloc(1, sizeof(*o));
-	if(!o)
-		return ab_opt_invalid;
-	for(i = 0; i < nparts; i++) {
+	if(*parts[nparts-1] == 0)
+		nparts--;
+	if(!(st = calloc(1, sizeof(*st))))
+		return ab_opt_nomem;
+	for(i = 0; i < nparts && res == ab_opt_ok; i++) {
 		char* name = parts[i], *val = strchr(name, '=');
 		int neg = 0;
 		if(val)
@@ -843,128 +995,83 @@ ab_parse_opts(char* opts, int allow, uint32_t* flags, struct adb_opts** out)
 			neg = 1;
 			name++;
 		}
-		if(strcmp(name, "important") == 0 && !neg && !val) {
-			*flags |= R_IMPORTANT;
-		} else if(strcmp(name, "badfilter") == 0 && !neg && !val) {
+		if(strcmp(name, "important") == 0 && !neg) {
+			*flags |= R_IMPORTANT; /* a value is ignored */
+		} else if(strcmp(name, "badfilter") == 0 && !neg) {
 			*flags |= R_BADFILTER;
 		} else if(strcmp(name, "dnsrewrite") == 0) {
-			ab_opts_free(o);
-			return ab_opt_unsupported;
+			res = ab_opt_unsupported;
 		} else if(strcmp(name, "dnstype") == 0 && !neg) {
 			char* v[64];
 			int n = val ? ab_split_bar(val, v, 64) : 0;
+			st->n_dt_perm = st->n_dt_rest = 0;
 			if(n <= 0)
-				goto invalid;
-			for(j = 0; j < n; j++) {
+				res = ab_opt_invalid;
+			for(j = 0; j < n && res == ab_opt_ok; j++) {
 				int tneg = (v[j][0] == '~');
 				const char* tn = v[j] + tneg;
 				sldns_rr_type t;
-				uint16_t** arr;
-				size_t* cnt;
 				if(!*tn || strncasecmp(tn, "TYPE", 4) == 0 ||
 					strcasecmp(tn, "NONE") == 0 ||
-					strcasecmp(tn, "RESERVED") == 0)
-					goto invalid;
-				t = sldns_get_rr_type_by_name(tn);
-				if(t == 0)
-					goto invalid;
-				arr = tneg ? &o->dt_rest : &o->dt_perm;
-				cnt = tneg ? &o->n_dt_rest : &o->n_dt_perm;
-				*arr = realloc(*arr, (*cnt+1)*sizeof(uint16_t));
-				if(!*arr)
-					goto invalid;
-				(*arr)[(*cnt)++] = (uint16_t)t;
+					strcasecmp(tn, "RESERVED") == 0 ||
+					(t = sldns_get_rr_type_by_name(tn)) == 0) {
+					res = ab_opt_invalid;
+					break;
+				}
+				if(tneg)
+					st->dt_rest[st->n_dt_rest++] = (uint16_t)t;
+				else	st->dt_perm[st->n_dt_perm++] = (uint16_t)t;
 			}
-			o->restricted = 1;
+			st->has_dt = 1;
 		} else if(strcmp(name, "denyallow") == 0 && !neg) {
-			char* v[64];
-			int n = val ? ab_split_bar(val, v, 64) : 0;
+			int n = val ? ab_split_bar(val, st->deny, 64) : 0;
+			st->ndeny = 0;
 			if(n <= 0)
-				goto invalid;
-			for(j = 0; j < n; j++) {
-				size_t vl = strlen(v[j]);
-				if(v[j][0] == '~')
-					goto invalid;
-				if(vl >= 2 && strcmp(v[j]+vl-2, ".*") == 0) {
-					ab_opts_free(o);
-					return ab_opt_unsupported;
-				}
-				if(!ab_is_domain_name(v[j], vl))
-					goto invalid;
-				o->deny = realloc(o->deny,
-					(o->ndeny+1)*sizeof(char*));
-				if(!o->deny ||
-					!(o->deny[o->ndeny] = strdup(v[j])))
-					goto invalid;
-				o->ndeny++;
+				res = ab_opt_invalid;
+			for(j = 0; j < n && res == ab_opt_ok; j++) {
+				size_t vl = strlen(st->deny[j]);
+				if(st->deny[j][0] == '~')
+					res = ab_opt_invalid;
+				else if(vl >= 2 && strcmp(st->deny[j]+vl-2, ".*")
+					== 0)
+					res = ab_opt_unsupported;
+				else if(!ab_is_domain_name(st->deny[j], vl))
+					res = ab_opt_invalid;
 			}
-			o->restricted = 1;
+			if(res == ab_opt_ok)
+				st->ndeny = (size_t)n;
+			st->has_deny = 1;
 		} else if(strcmp(name, "client") == 0 && !neg) {
-			char* v[32];
-			int n = val ? ab_split_bar(val, v, 32) : 0;
-			if(n <= 0)
-				goto invalid;
-			for(j = 0; j < n; j++) {
-				int cneg = (v[j][0] == '~');
-				char* c = v[j] + cneg;
-				struct adb_cidr cidr;
-				size_t cl = strlen(c);
-				if(cl >= 2 && (c[0] == '"' || c[0] == '\'') &&
-					c[cl-1] == c[0]) {
-					c[cl-1] = 0;
-					c++;
-					cl -= 2;
-				}
-				if(ab_parse_cidr(c, &cidr)) {
-					struct adb_cidr** arr = cneg ?
-						&o->cl_rest : &o->cl_perm;
-					size_t* cnt = cneg ? &o->n_cl_rest :
-						&o->n_cl_perm;
-					*arr = realloc(*arr,
-						(*cnt+1)*sizeof(**arr));
-					if(!*arr)
-						goto invalid;
-					(*arr)[(*cnt)++] = cidr;
-				} else if(cneg) {
-					if(cl == 0)
-						o->name_rest_empty = 1;
-				} else {
-					o->n_name_perm++;
-					if(cl == 0)
-						o->name_perm_empty = 1;
-				}
-				if(nclient < 32)
-					client_txt[nclient++] = v[j];
-			}
-			o->restricted = 1;
+			res = ab_opt_client(val, st);
 		} else if(strcmp(name, "ctag") == 0 && !neg) {
 			char* v[32];
 			int n = val ? ab_split_bar(val, v, 32) : 0;
+			st->ctag_perm = 0;
+			st->nctag = 0;
 			if(n <= 0)
-				goto invalid;
-			for(j = 0; j < n; j++) {
+				res = ab_opt_invalid;
+			for(j = 0; j < n && res == ab_opt_ok; j++) {
 				int tneg = (v[j][0] == '~');
 				char* t = v[j] + tneg;
 				if(!*t)
-					goto invalid;
-				for(w = t; *w; w++)
+					res = ab_opt_invalid;
+				for(w = t; *w && res == ab_opt_ok; w++)
 					if(!((*w >= 'a' && *w <= 'z') ||
 						(*w >= '0' && *w <= '9') ||
 						*w == '_'))
-						goto invalid;
+						res = ab_opt_invalid;
 				if(!tneg)
-					ctag_perm = 1;
-				else if(nctag < 32)
-					ctag_rest[nctag++] = t;
+					st->ctag_perm = 1;
+				else	st->ctag_rest[st->nctag++] = t;
 			}
-			o->restricted = 1;
+			st->has_ctag = 1;
 		} else {
 			int k, known = 0;
 			for(k = 0; ab_ctypes[k]; k++) {
-				if(strcmp(name, ab_ctypes[k]) == 0 && !val) {
+				if(strcmp(name, ab_ctypes[k]) == 0) {
+					/* a value is ignored */
 					known = 1;
 					if(neg) {
-						rest_type = 1;
 						if(ntypes < 16)
 							types[ntypes++] =
 								name - 1;
@@ -973,20 +1080,32 @@ ab_parse_opts(char* opts, int allow, uint32_t* flags, struct adb_opts** out)
 			}
 			for(k = 0; !known && ab_nondns[k]; k++) {
 				if(strcmp(name, ab_nondns[k]) == 0) {
-					ab_opts_free(o);
-					return ab_opt_nondns;
+					known = 1;
+					res = ab_opt_nondns;
 				}
 			}
 			if(!known)
-				goto invalid;
+				res = ab_opt_invalid;
 		}
 	}
-	(void)allow;
+	if(res != ab_opt_ok) {
+		free(st);
+		return res;
+	}
 	/* a permitted content type never matches a DNS request (it is a
-	 * document request); both permitted and restricted: not loaded */
-	if(perm_type || ctag_perm) {
-		ab_opts_free(o);
+	 * document request); a permitted $ctag never matches without
+	 * client tags */
+	if(perm_type || (st->has_ctag && st->ctag_perm)) {
+		free(st);
 		return ab_opt_nondns;
+	}
+	/* a downloaded list may only block and allow names, for everyone:
+	 * restricted rules are how a hacked list would block everything
+	 * for some clients or types while passing the checks */
+	if(untrusted && (st->has_dt || st->has_deny || st->has_client ||
+		st->has_ctag)) {
+		free(st);
+		return ab_opt_untrusted;
 	}
 	/* canonical text of what $badfilter compares */
 	if(ntypes) {
@@ -995,37 +1114,80 @@ ab_parse_opts(char* opts, int allow, uint32_t* flags, struct adb_opts** out)
 			if(j == 0 || strcmp(types[j], types[j-1]) != 0)
 				ab_canon_add(canon, sizeof(canon), types[j]);
 	}
-	if(nclient) {
-		qsort(client_txt, (size_t)nclient, sizeof(char*),
-			ab_strcmp_q);
+	if(st->nclient) {
+		char* ct[32];
+		for(j = 0; j < st->nclient; j++)
+			ct[j] = st->client_txt[j];
+		qsort(ct, (size_t)st->nclient, sizeof(char*), ab_strcmp_q);
 		ab_canon_add(canon, sizeof(canon), "client:");
-		for(j = 0; j < nclient; j++)
-			if(j == 0 || strcmp(client_txt[j],
-				client_txt[j-1]) != 0)
-				ab_canon_add(canon, sizeof(canon),
-					client_txt[j]);
+		for(j = 0; j < st->nclient; j++)
+			if(j == 0 || strcmp(ct[j], ct[j-1]) != 0)
+				ab_canon_add(canon, sizeof(canon), ct[j]);
 	}
-	if(nctag) {
-		qsort(ctag_rest, (size_t)nctag, sizeof(char*), ab_strcmp_q);
+	if(st->nctag) {
+		qsort(st->ctag_rest, (size_t)st->nctag, sizeof(char*),
+			ab_strcmp_q);
 		ab_canon_add(canon, sizeof(canon), "ctag:");
-		for(j = 0; j < nctag; j++)
-			if(j == 0 || strcmp(ctag_rest[j],
-				ctag_rest[j-1]) != 0)
+		for(j = 0; j < st->nctag; j++)
+			if(j == 0 || strcmp(st->ctag_rest[j],
+				st->ctag_rest[j-1]) != 0)
 				ab_canon_add(canon, sizeof(canon),
-					ctag_rest[j]);
+					st->ctag_rest[j]);
 	}
+	if(!(st->has_dt || st->has_deny || st->has_client || st->has_ctag)
+		&& !canon[0]) {
+		free(st);
+		return ab_opt_ok;
+	}
+	if(!(o = calloc(1, sizeof(*o))))
+		goto nomem;
+	o->restricted = st->has_dt || st->has_deny || st->has_client ||
+		st->has_ctag;
 	if(canon[0] && !(o->canon = strdup(canon)))
-		goto invalid;
-	(void)rest_type;
-	if(!o->restricted && !o->canon) {
-		ab_opts_free(o);
-		o = NULL;
+		goto nomem;
+	if(st->n_dt_perm) {
+		if(!(o->dt_perm = malloc(st->n_dt_perm * sizeof(uint16_t))))
+			goto nomem;
+		memcpy(o->dt_perm, st->dt_perm, st->n_dt_perm*sizeof(uint16_t));
+		o->n_dt_perm = st->n_dt_perm;
 	}
+	if(st->n_dt_rest) {
+		if(!(o->dt_rest = malloc(st->n_dt_rest * sizeof(uint16_t))))
+			goto nomem;
+		memcpy(o->dt_rest, st->dt_rest, st->n_dt_rest*sizeof(uint16_t));
+		o->n_dt_rest = st->n_dt_rest;
+	}
+	if(st->ndeny) {
+		if(!(o->deny = calloc(st->ndeny, sizeof(char*))))
+			goto nomem;
+		for(j = 0; j < (int)st->ndeny; j++) {
+			if(!(o->deny[j] = strdup(st->deny[j])))
+				goto nomem;
+			o->ndeny = (size_t)j + 1;
+		}
+	}
+	if(st->n_cl_perm) {
+		if(!(o->cl_perm = malloc(st->n_cl_perm * sizeof(*o->cl_perm))))
+			goto nomem;
+		memcpy(o->cl_perm, st->cl_perm, st->n_cl_perm *
+			sizeof(*o->cl_perm));
+		o->n_cl_perm = st->n_cl_perm;
+	}
+	if(st->n_cl_rest) {
+		if(!(o->cl_rest = malloc(st->n_cl_rest * sizeof(*o->cl_rest))))
+			goto nomem;
+		memcpy(o->cl_rest, st->cl_rest, st->n_cl_rest *
+			sizeof(*o->cl_rest));
+		o->n_cl_rest = st->n_cl_rest;
+	}
+	o->n_name_perm = st->n_name_perm;
+	free(st);
 	*out = o;
 	return ab_opt_ok;
-invalid:
+nomem:
 	ab_opts_free(o);
-	return ab_opt_invalid;
+	free(st);
+	return ab_opt_nomem;
 }
 
 /**
@@ -1126,6 +1288,24 @@ ab_rule_new(struct adb_list* l, const char* line, size_t linelen,
 	return r;
 }
 
+/** set the longest literal of a glob body (no '*', no '^') */
+static void
+ab_set_literal(struct adb_rule* r)
+{
+	size_t i, start = 0, best = 0, bestlen = 0;
+	for(i = 0; i <= r->bodylen; i++) {
+		if(i == r->bodylen || r->body[i] == '*' || r->body[i] == '^') {
+			if(i - start > bestlen) {
+				best = start;
+				bestlen = i - start;
+			}
+			start = i + 1;
+		}
+	}
+	r->lit = r->body + best;
+	r->litlen = bestlen;
+}
+
 /** parse a network rule line */
 static void
 ab_network_line(struct adb_list* l, char* s, size_t len)
@@ -1140,6 +1320,13 @@ ab_network_line(struct adb_list* l, char* s, size_t len)
 	struct adb_rule* r;
 	enum ab_optres res;
 
+	if(l->untrusted && s[0] == '<') {
+		/* markup (an HTML page), not a rule: no filter list has a
+		 * rule that starts with '<' */
+		l->st.skip_invalid++;
+		l->garbage++;
+		return;
+	}
 	memcpy(text, s, len);
 	text[len] = 0;
 	tlen = len;
@@ -1162,7 +1349,7 @@ ab_network_line(struct adb_list* l, char* s, size_t len)
 		}
 	}
 	if(opts) {
-		res = ab_parse_opts(opts, (flags & R_ALLOW) != 0, &flags, &o);
+		res = ab_parse_opts(opts, l->untrusted, &flags, &o);
 		if(res == ab_opt_invalid) {
 			l->st.skip_invalid++;
 			l->garbage++;
@@ -1172,6 +1359,12 @@ ab_network_line(struct adb_list* l, char* s, size_t len)
 			return;
 		} else if(res == ab_opt_unsupported) {
 			l->st.skip_unsupported++;
+			return;
+		} else if(res == ab_opt_untrusted) {
+			l->st.skip_untrusted++;
+			return;
+		} else if(res == ab_opt_nomem) {
+			l->nomem = 1;
 			return;
 		}
 	}
@@ -1253,6 +1446,12 @@ ab_network_line(struct adb_list* l, char* s, size_t len)
 		if((f & R_DOUBLE) && blen >= 2 && b[blen-1] == '^' &&
 			!memchr(b, '*', blen-1) && !memchr(b, '^', blen-1) &&
 			!memchr(b, '|', blen-1)) {
+			if(l->untrusted && !memchr(b, '.', blen-1)) {
+				/* a whole top-level domain, from a download */
+				ab_opts_free(o);
+				l->st.skip_tld++;
+				return;
+			}
 			if(!(r = ab_rule_new(l, s, len, pat, plen, b,
 				blen-1))) {
 				ab_opts_free(o);
@@ -1272,6 +1471,7 @@ ab_network_line(struct adb_list* l, char* s, size_t len)
 			return;
 		}
 		r->flags = f;
+		ab_set_literal(r);
 		l->st.patterns++;
 	}
 	r->opts = o;
@@ -1361,6 +1561,9 @@ adb_list_feed(struct adb_list* l, const uint8_t* data, size_t len)
 			ab_refuse(l, "has NUL bytes (binary content)");
 			break;
 		}
+		if(!l->started && l->st.bytes - len + i < 3 &&
+			(c == 0xef || c == 0xbb || c == 0xbf))
+			continue; /* the byte order mark */
 		if(!l->started && !ab_space(c)) {
 			/* not a filter list: an HTML page (a login or error
 			 * page), JSON */
@@ -1518,8 +1721,7 @@ ab_applies(struct adb_rule* r, struct adb_ctx* c)
 				return 0;
 		}
 	}
-	if(o->n_cl_perm || o->n_cl_rest || o->n_name_perm ||
-		o->name_rest_empty) {
+	if(o->n_cl_perm || o->n_cl_rest || o->n_name_perm) {
 		int af = 0;
 		uint8_t a[16];
 		if(c->client && c->client->ss_family == AF_INET) {
@@ -1531,13 +1733,11 @@ ab_applies(struct adb_rule* r, struct adb_ctx* c)
 			memcpy(a, &((struct sockaddr_in6*)c->client)->
 				sin6_addr, 16);
 		}
-		if(o->name_rest_empty)
-			return 0;
 		for(i = 0; af && i < o->n_cl_rest; i++)
 			if(ab_cidr_match(&o->cl_rest[i], af, a))
 				return 0;
 		if(o->n_cl_perm || o->n_name_perm) {
-			int in = o->name_perm_empty;
+			int in = 0;
 			for(i = 0; af && !in && i < o->n_cl_perm; i++)
 				if(ab_cidr_match(&o->cl_perm[i], af, a))
 					in = 1;
@@ -1572,55 +1772,127 @@ ab_seg_at(const char* seg, size_t seglen, const char* s, size_t n, size_t i)
 	return (long)i;
 }
 
+/** the leftmost place p >= i where the segment matches; its end, or -1 */
+static long
+ab_seg_find(const char* seg, size_t seglen, const char* s, size_t n,
+	size_t i, size_t* where)
+{
+	size_t p;
+	for(p = i; p <= n; p++) {
+		long e;
+		if(seglen > 0 && seg[0] != '^') {
+			/* skip to the next place the first character is */
+			const char* q;
+			if(p >= n)
+				return -1;
+			q = memchr(s + p, seg[0], n - p);
+			if(!q)
+				return -1;
+			p = (size_t)(q - s);
+		}
+		if((e = ab_seg_at(seg, seglen, s, n, p)) >= 0) {
+			*where = p;
+			return e;
+		}
+	}
+	return -1;
+}
+
+/** does a segment match ending exactly at n, starting at or after i */
+static int
+ab_seg_at_end(const char* seg, size_t seglen, const char* s, size_t n,
+	size_t i)
+{
+	/* only the '^' at the end of the segment can be zero width (at the
+	 * end of s), so it covers seglen-k to seglen characters, k being
+	 * the number of trailing '^' */
+	size_t k = 0, len;
+	while(k < seglen && seg[seglen-1-k] == '^')
+		k++;
+	for(len = seglen - k; len <= seglen; len++) {
+		size_t p;
+		if(len > n || n - len < i)
+			continue;
+		p = n - len;
+		if(ab_seg_at(seg, seglen, s, n, p) == (long)n)
+			return 1;
+	}
+	return 0;
+}
+
 /**
  * Match a glob body ('*' any run, '^' separator or end, other characters
- * literal) at s[start], anchored there; with end, it must end at n.
- * The segments between '*' are matched leftmost, which finds a match if
- * there is one.
+ * literal) on s. With anchored, the first segment is at start; without,
+ * it is searched from start. With end, the match ends at n.
+ * The segments are matched leftmost: when the segments after the first
+ * cannot match from where the leftmost first segment ends, they cannot
+ * from any later place either, so the work is linear in the subject per
+ * segment, not quadratic.
+ * @param first_end: if not NULL, set to whether the first segment was
+ *	found at all (for the caller's loop over anchored starts).
  */
 static int
-ab_glob_at(const char* body, size_t blen, const char* s, size_t n,
-	size_t start, int end)
+ab_glob(const char* body, size_t blen, const char* s, size_t n, size_t start,
+	int anchored, int end)
 {
-	size_t i = start, segstart = 0, k, p;
-	int first = 1;
-	for(k = 0; k <= blen; k++) {
-		const char* seg;
-		size_t seglen;
-		int last = (k == blen);
-		long e = -1;
-		if(!last && body[k] != '*')
-			continue;
-		seg = body + segstart;
-		seglen = k - segstart;
-		if(first) {
-			/* anchored at start */
-			if((e = ab_seg_at(seg, seglen, s, n, i)) < 0)
-				return 0;
-			i = (size_t)e;
-			if(last)
-				return !end || i == n;
-			first = 0;
-		} else if(last && end) {
-			/* after a '*', the last segment must end at n */
-			for(p = i; p <= n; p++)
-				if(ab_seg_at(seg, seglen, s, n, p) == (long)n)
-					return 1;
-			return 0;
-		} else {
-			/* after a '*': the leftmost place */
-			for(p = i; p <= n; p++)
-				if((e = ab_seg_at(seg, seglen, s, n, p)) >= 0)
-					break;
-			if(e < 0)
-				return 0;
-			i = (size_t)e;
-			if(last)
-				return 1;
+	const char* star = memchr(body, '*', blen);
+	size_t seglen = star ? (size_t)(star - body) : blen;
+	size_t i, where = 0;
+	long e;
+	if(!star) {
+		/* one segment */
+		if(anchored) {
+			e = ab_seg_at(body, seglen, s, n, start);
+			return e >= 0 && (!end || e == (long)n);
 		}
-		segstart = k + 1;
+		if(end)
+			return ab_seg_at_end(body, seglen, s, n, start);
+		return ab_seg_find(body, seglen, s, n, start, &where) >= 0;
 	}
-	return 1;
+	if(anchored)
+		e = ab_seg_at(body, seglen, s, n, start);
+	else	e = ab_seg_find(body, seglen, s, n, start, &where);
+	if(e < 0)
+		return 0;
+	i = (size_t)e;
+	body += seglen + 1;
+	blen -= seglen + 1;
+	/* the segments after a '*' */
+	for(;;) {
+		star = memchr(body, '*', blen);
+		seglen = star ? (size_t)(star - body) : blen;
+		if(!star) {
+			if(end)
+				return ab_seg_at_end(body, seglen, s, n, i);
+			return seglen == 0 ||
+				ab_seg_find(body, seglen, s, n, i, &where) >= 0;
+		}
+		if(seglen > 0) {
+			if((e = ab_seg_find(body, seglen, s, n, i, &where)) < 0)
+				return 0;
+			i = (size_t)e;
+		}
+		body += seglen + 1;
+		blen -= seglen + 1;
+	}
+}
+
+/** find a byte string in another (portable memmem) */
+static int
+ab_contains(const char* s, size_t n, const char* lit, size_t litlen)
+{
+	const char* p = s, *e = s + n;
+	if(litlen == 0)
+		return 1;
+	while(p + litlen <= e) {
+		p = memchr(p, lit[0], (size_t)(e - p) - litlen + 1);
+		if(!p)
+			return 0;
+		if(memcmp(p, lit, litlen) == 0)
+			return 1;
+		p++;
+	}
+	return 0;
 }
 
 /** does a scanned (glob) rule match */
@@ -1628,33 +1900,50 @@ static int
 ab_glob_rule(struct adb_rule* r, struct adb_ctx* c)
 {
 	int end = (r->flags & R_END) != 0;
+	const char* subj = (r->flags & R_URL) && !(r->flags & R_DOUBLE) ?
+		c->url : c->h;
+	size_t n = (r->flags & R_URL) && !(r->flags & R_DOUBLE) ?
+		c->urllen : c->hlen;
+	/* the pattern's longest literal must be in the subject (as
+	 * urlfilter's shortcut; it is required, so this changes nothing) */
+	if(r->litlen > 1 && !ab_contains(subj, n, r->lit, r->litlen))
+		return 0;
 	if(r->flags & R_DOUBLE) {
-		/* on H: at 0, or after a '.' that only [a-z0-9_.-]
-		 * precede, at least one */
-		size_t s;
-		if(ab_glob_at(r->body, r->bodylen, c->h, c->hlen, 0, end))
-			return 1;
-		for(s = 1; s < c->hlen; s++) {
-			if(!ab_prefixclass((unsigned char)c->h[s-1]))
-				break;
-			if(c->h[s-1] == '.' && s >= 2 &&
-				ab_glob_at(r->body, r->bodylen, c->h, c->hlen,
-				s, end))
-				return 1;
+		/* on H: at 0, or after a '.' that only [a-z0-9_.-] precede,
+		 * at least one */
+		size_t s0;
+		int multi = memchr(r->body, '*', r->bodylen) != NULL;
+		for(s0 = 0; s0 < c->hlen; s0++) {
+			if(s0 > 0) {
+				if(!ab_prefixclass((unsigned char)c->h[s0-1]))
+					break;
+				if(c->h[s0-1] != '.' || s0 < 2)
+					continue;
+			}
+			if(!multi) {
+				if(ab_glob(r->body, r->bodylen, c->h, c->hlen, s0,
+					1, end))
+					return 1;
+				continue;
+			}
+			/* with a '*': the first start where the first
+			 * segment fits decides (a later start ends later) */
+			{
+				const char* st = memchr(r->body, '*',
+					r->bodylen);
+				size_t l0 = (size_t)(st - r->body);
+				if(ab_seg_at(r->body, l0, c->h, c->hlen, s0) < 0)
+					continue;
+				return ab_glob(r->body, r->bodylen, c->h,
+					c->hlen, s0, 1, end);
+			}
 		}
 		return 0;
-	} else {
-		const char* subj = (r->flags & R_URL) ? c->url : c->h;
-		size_t n = (r->flags & R_URL) ? c->urllen : c->hlen, s;
-		if(r->flags & R_START)
-			return ab_glob_at(r->body, r->bodylen, subj, n, 0,
-				end);
-		for(s = 0; s <= n; s++)
-			if(ab_glob_at(r->body, r->bodylen, subj, n, s, end))
-				return 1;
-		return 0;
 	}
+	return ab_glob(r->body, r->bodylen, subj, n, 0,
+		(r->flags & R_START) != 0, end);
 }
+
 
 /** does a scanned rule (pattern, regex, match-all) match, restrictions
  * aside */
@@ -1671,8 +1960,14 @@ ab_scan_matches(struct adb_rule* r, struct adb_ctx* c)
 			return 0;
 		m = adb_regex_match(r->re, *c->sc, c->h, c->hlen);
 		if(m < 0) {
-			verbose(VERB_OPS, "adblock: regex %s hit its limit on "
-				"%s, taken as no match", r->pattern, c->h);
+			/* once per rule, not per query (a racy flag at worst
+			 * logs it twice) */
+			if(!r->limit_logged) {
+				r->limit_logged = 1;
+				log_warn("adblock: regex %s takes too long on %s, "
+					"taken as no match (logged once)",
+					r->pattern, c->h);
+			}
 			return 0;
 		}
 		return m;
@@ -1680,7 +1975,17 @@ ab_scan_matches(struct adb_rule* r, struct adb_ctx* c)
 	return ab_glob_rule(r, c);
 }
 
-/** add a hit */
+/** the priority level of a rule: 0 $important exception, 1 $important
+ * block, 2 exception, 3 block */
+static int
+ab_level(struct adb_rule* r)
+{
+	return (r->flags & R_ALLOW) ? ((r->flags & R_IMPORTANT) ? 0 : 2) :
+		((r->flags & R_IMPORTANT) ? 1 : 3);
+}
+
+/** add a hit; past the cap, the first rule of each level is still kept
+ * (in over[]) so that an exception is never lost */
 static void
 ab_hit(struct adb_hit* hits, size_t* n, int* overflow, struct adb_rule* r,
 	struct adb_list* l)
@@ -1689,7 +1994,15 @@ ab_hit(struct adb_hit* hits, size_t* n, int* overflow, struct adb_rule* r,
 		hits[*n].r = r;
 		hits[*n].l = l;
 		(*n)++;
-	} else *overflow = 1;
+	} else {
+		struct adb_hit* over = hits + ADB_MAX_MATCHED;
+		int lv = ab_level(r);
+		*overflow = 1;
+		if(!(r->flags & R_BADFILTER) && !over[lv].r) {
+			over[lv].r = r;
+			over[lv].l = l;
+		}
+	}
 }
 
 /** the domain rules of a list that match */
@@ -1761,7 +2074,8 @@ static enum adblock_verdict
 ab_eval(struct adb_list** lists, size_t num, struct adb_ctx* c,
 	struct adblock_match* m)
 {
-	struct adb_hit hits[ADB_MAX_MATCHED];
+	/* the hits, then one per level past the cap */
+	struct adb_hit hits[ADB_MAX_MATCHED + 4];
 	size_t n = 0, i, j, nb = 0;
 	int overflow = 0;
 	struct adb_rule* bkey = NULL;
@@ -1769,6 +2083,7 @@ ab_eval(struct adb_list** lists, size_t num, struct adb_ctx* c,
 	struct adb_hit* best[4] = {NULL, NULL, NULL, NULL};
 
 	memset(m, 0, sizeof(*m));
+	memset(hits + ADB_MAX_MATCHED, 0, 4 * sizeof(*hits));
 	if(c->hlen == 0)
 		return adblock_none;
 	for(i = 0; i < num; i++) {
@@ -1781,7 +2096,7 @@ ab_eval(struct adb_list** lists, size_t num, struct adb_ctx* c,
 		}
 	}
 	if(overflow)
-		verbose(VERB_OPS, "adblock: more than %d rules match %s, "
+		verbose(VERB_ALGO, "adblock: more than %d rules match %s, "
 			"$badfilter is applied to the first ones",
 			ADB_MAX_MATCHED, c->h);
 	/* $badfilter: with one distinct matching badfilter rule, the
@@ -1804,12 +2119,13 @@ ab_eval(struct adb_list** lists, size_t num, struct adb_ctx* c,
 			continue;
 		if(nb && bsame && ab_same_key(bkey, r))
 			continue;
-		level = (r->flags & R_ALLOW) ?
-			((r->flags & R_IMPORTANT) ? 0 : 2) :
-			((r->flags & R_IMPORTANT) ? 1 : 3);
+		level = ab_level(r);
 		if(!best[level])
 			best[level] = &hits[i];
 	}
+	for(i = 0; i < 4; i++)
+		if(!best[i] && hits[ADB_MAX_MATCHED + i].r)
+			best[i] = &hits[ADB_MAX_MATCHED + i];
 	for(i = 0; i < 4; i++) {
 		if(best[i]) {
 			enum adblock_verdict v = (i == 0 || i == 2) ?
@@ -1863,6 +2179,20 @@ ab_eval(struct adb_list** lists, size_t num, struct adb_ctx* c,
 	return m->verdict;
 }
 
+/** is a wire name in a local zone of the daemon */
+static int
+ab_in_local_zone(struct adblock* ab, uint8_t* qname, size_t qname_len)
+{
+	struct local_zone* z;
+	if(!ab->lz || !qname)
+		return 0;
+	lock_rw_rdlock(&ab->lz->lock);
+	z = local_zones_lookup(ab->lz, qname, qname_len,
+		dname_count_labels(qname), LDNS_RR_CLASS_IN, 0, 0);
+	lock_rw_unlock(&ab->lz->lock);
+	return z != NULL;
+}
+
 /** is the name protected (equal to or under a protected name) */
 static int
 ab_protected(struct adblock* ab, const char* h, size_t hlen)
@@ -1893,7 +2223,12 @@ ab_ctx(struct adb_ctx* c, const char* h, size_t hlen, char* url,
 	url[7 + hlen] = 0;
 	c->url = url;
 	c->urllen = 7 + hlen;
-	c->is_ip = is_ip;
+	{
+		uint8_t a[16];
+		/* $denyallow never matches an address text, whether it is an
+		 * answer address or a query name that looks like one */
+		c->is_ip = is_ip || ab_parse_ip(h, hlen, a) != 0;
+	}
 	c->type = type;
 	c->client = client;
 	c->clientlen = clientlen;
@@ -1931,7 +2266,8 @@ adblock_check_query(struct adblock* ab, struct query_info* qinfo,
 	if(hlen == 0)
 		return adblock_none;
 	lock_rw_rdlock(&ab->lock);
-	if(ab->num == 0) {
+	if(ab->num == 0 || ab_in_local_zone(ab, qinfo->qname,
+		qinfo->qname_len)) {
 		lock_rw_unlock(&ab->lock);
 		return adblock_none;
 	}
@@ -1995,7 +2331,9 @@ adblock_check_reply(struct adblock* ab, struct query_info* qinfo,
 	if(hlen == 0)
 		return 0;
 	lock_rw_rdlock(&ab->lock);
-	if(ab->num == 0) {
+	if(ab->num == 0 || ab_protected(ab, h, hlen) ||
+		ab_in_local_zone(ab, qinfo->qname, qinfo->qname_len)) {
+		/* a protected name is not blocked by its answer either */
 		lock_rw_unlock(&ab->lock);
 		return 0;
 	}
@@ -2031,6 +2369,7 @@ adblock_check_reply(struct adblock* ab, struct query_info* qinfo,
 				if(ab_check_https(ab, rd, rl, client,
 					clientlen, sc, m)) {
 					lock_rw_unlock(&ab->lock);
+					m->nv4 = m->nv6 = 0;
 					return 1;
 				}
 				continue;
@@ -2040,6 +2379,7 @@ adblock_check_reply(struct adblock* ab, struct query_info* qinfo,
 			if(ab_check_name(ab, s, sl, is_ip, t, client,
 				clientlen, sc, m) == adblock_block) {
 				lock_rw_unlock(&ab->lock);
+				m->nv4 = m->nv6 = 0;
 				return 1;
 			}
 		}
@@ -2051,18 +2391,19 @@ adblock_check_reply(struct adblock* ab, struct query_info* qinfo,
 
 /* --------------------------------------------------------- validation */
 
-/** a random label of 12 [a-z0-9] */
+/** a random label of len [a-z0-9] (len < 64) */
 static void
-ab_random_label(char* out)
+ab_random_label(char* out, int len)
 {
 	static const char cs[] = "abcdefghijklmnopqrstuvwxyz0123456789";
 	int i;
-	for(i = 0; i < 12; i++)
+	for(i = 0; i < len; i++)
 		out[i] = cs[arc4random_uniform(sizeof(cs) - 1)];
-	out[12] = 0;
+	out[len] = 0;
 }
 
-/** check a canary name against a list; @return 1 if blocked (and why) */
+/** check a canary name against a list; @return 1 if the list blocks it
+ * or lets it through with an exception (and why) */
 static int
 ab_canary(struct adb_list* l, const char* name, int is_ip,
 	const uint16_t* types, size_t ntypes, struct adb_regex_scratch** sc,
@@ -2073,40 +2414,98 @@ ab_canary(struct adb_list* l, const char* name, int is_ip,
 	struct adblock_match m;
 	size_t i;
 	for(i = 0; i < ntypes; i++) {
+		enum adblock_verdict v;
 		ab_ctx(&c, name, strlen(name), url, is_ip, types[i], NULL, 0,
 			sc);
-		if(ab_eval(&l, 1, &c, &m) == adblock_block) {
+		v = ab_eval(&l, 1, &c, &m);
+		if(v != adblock_none) {
 			char tp[16];
 			sldns_wire2str_type_buf(types[i], tp, sizeof(tp));
-			snprintf(why, whylen, "it blocks %s (as %s) that no "
-				"real blocklist blocks, by rule: %s", name, tp,
-				m.rule);
+			snprintf(why, whylen, "it %s %s (as %s), which no real "
+				"blocklist does, by rule: %s",
+				v == adblock_block ? "blocks" :
+				"has an exception for", name, tp, m.rule);
 			return 1;
 		}
 	}
 	return 0;
 }
 
+/**
+ * Check that no regex rule backtracks to its limit on names made to be
+ * slow (long runs of one character, of digits, of short labels). This
+ * counts PCRE2 steps, not time, so the outcome does not depend on the
+ * machine or its load.
+ */
+static int
+ab_regex_cost(struct adb_list* l, struct adb_regex_scratch** sc, char* why,
+	size_t whylen)
+{
+	char subj[8][300];
+	size_t i, k;
+	int ns = 0;
+	memset(subj, 0, sizeof(subj));
+	memset(subj[ns++], 'a', 250);
+	memset(subj[ns++], '1', 250);
+	memset(subj[ns], 'a', 240);
+	memcpy(subj[ns++] + 240, ".cx.com", 7);
+	for(k = 0; k < 125; k++)
+		memcpy(subj[ns] + 2*k, "a.", 2);
+	subj[ns++][249] = 0;
+	for(k = 0; k < 62; k++)
+		memcpy(subj[ns] + 4*k, "1.2.", 4);
+	ns++;
+	for(k = 0; k < 250; k++)
+		subj[ns][k] = (k % 2) ? '-' : 'x';
+	ns++;
+	if(!*sc && !(*sc = adb_regex_scratch_create()))
+		return 1;
+	for(i = 0; i < l->nscan; i++) {
+		struct adb_rule* r = l->scan[i];
+		if(!(r->flags & R_REGEX))
+			continue;
+		for(k = 0; k < (size_t)ns; k++) {
+			if(adb_regex_match(r->re, *sc, subj[k],
+				strlen(subj[k])) < 0) {
+				snprintf(why, whylen, "its regex rule %s "
+					"backtracks too long on a crafted name "
+					"(a client could slow every query)",
+					r->pattern);
+				return 0;
+			}
+		}
+	}
+	return 1;
+}
+
 int
 adblock_validate_list(struct adblock* ab, struct adb_list* l, char* why,
 	size_t whylen)
 {
+	/* the top-level domains the canaries are under: a list cannot
+	 * block names under them as a whole */
 	static const char* tlds[] = {"com", "net", "org", "io", "de", "ru",
-		"co.uk", "xyz", "info", "cn", "app", "dev", NULL};
+		"co.uk", "xyz", "info", "cn", "app", "dev", "fr", "uk", "jp",
+		"br", "in", "it", "nl", "au", "es", "pl", "ca", "eu", "ch",
+		"se", "us", "me", "tv", "co", "ae", "sa", "tr", "kr", "mx",
+		"edu", "gov", "arpa", "local", "cloud", NULL};
 	static const char* fixed[] = {"example.com", "example.net",
-		"example.org", "www.example.com", NULL};
+		"example.org", "www.example.com", "1.0.0.127.in-addr.arpa",
+		"8.8.8.8.in-addr.arpa", NULL};
 	static const char* ips[] = {"192.0.2.1", "192.0.2.254",
 		"198.51.100.7", "203.0.113.9", "2001:db8::1",
 		"2001:db8:1234::42", NULL};
 	static const uint16_t ntypes[] = {LDNS_RR_TYPE_A, LDNS_RR_TYPE_AAAA,
-		LDNS_RR_TYPE_HTTPS, LDNS_RR_TYPE_TXT, LDNS_RR_TYPE_CNAME};
+		LDNS_RR_TYPE_HTTPS, LDNS_RR_TYPE_TXT, LDNS_RR_TYPE_CNAME,
+		LDNS_RR_TYPE_MX, LDNS_RR_TYPE_PTR};
 	static const uint16_t itypes[] = {LDNS_RR_TYPE_A, LDNS_RR_TYPE_AAAA,
 		LDNS_RR_TYPE_HTTPS};
 	struct adb_regex_scratch* sc = NULL;
-	size_t i, count = adb_list_count(l), nonrule, nregex = 0, old = 0;
-	int found = 0, ok = 0;
-	char name[300], lab[16];
+	size_t i, count = adb_list_count(l), nonrule, nregex = 0;
+	int ok = 0;
+	char name[300], lab[64], lab2[64];
 
+	(void)ab;
 	why[0] = 0;
 	if(l->nomem) {
 		snprintf(why, whylen, "out of memory");
@@ -2116,21 +2515,21 @@ adblock_validate_list(struct adblock* ab, struct adb_list* l, char* why,
 		snprintf(why, whylen, "it %s", l->refused);
 		return 0;
 	}
-	if(count == 0) {
-		snprintf(why, whylen, "it has no usable rule");
-		return 0;
-	}
 	nonrule = l->garbage + count;
-	if(l->garbage > ADB_MAX_GARBAGE * (double)nonrule) {
+	if(l->garbage > 0 && l->garbage > ADB_MAX_GARBAGE * (double)nonrule) {
 		snprintf(why, whylen, "%u of its %u rule lines cannot be "
 			"parsed, it does not look like a filter list",
 			(unsigned)l->garbage, (unsigned)nonrule);
 		return 0;
 	}
+	if(count == 0) {
+		snprintf(why, whylen, "it has no usable rule");
+		return 0;
+	}
 	for(i = 0; i < l->nscan; i++)
 		if(l->scan[i]->flags & R_REGEX)
 			nregex++;
-	if(l->nscan > ADB_MAX_SCAN || nregex > ADB_MAX_REGEX) {
+	if(l->nscan - nregex > ADB_MAX_SCAN || nregex > ADB_MAX_REGEX) {
 		snprintf(why, whylen, "it has %u pattern and %u regex rules, "
 			"more than the %u and %u that are checked on every "
 			"query", (unsigned)(l->nscan - nregex),
@@ -2138,35 +2537,27 @@ adblock_validate_list(struct adblock* ab, struct adb_list* l, char* why,
 			(unsigned)ADB_MAX_REGEX);
 		return 0;
 	}
-	if(ab) {
-		lock_rw_rdlock(&ab->lock);
-		for(i = 0; i < ab->num; i++)
-			if(strcmp(ab->lists[i]->name, l->name) == 0) {
-				old = adb_list_count(ab->lists[i]);
-				found = 1;
-			}
-		lock_rw_unlock(&ab->lock);
-	}
-	if(found && old > 0 && ((double)count < ADB_MIN_RATIO * (double)old
-		|| (double)count > ADB_MAX_RATIO * (double)old)) {
-		snprintf(why, whylen, "it has %u rules where the loaded list "
-			"has %u (to take it anyway, delete the zonefile and "
-			"reload)", (unsigned)count, (unsigned)old);
-		return 0;
-	}
-	/* canaries */
+	if(!ab_regex_cost(l, &sc, why, whylen))
+		goto done;
+	/* canaries: names no real blocklist blocks, of several shapes */
 	for(i = 0; tlds[i]; i++) {
-		ab_random_label(lab);
-		snprintf(name, sizeof(name), "%s.%s", lab, tlds[i]);
-		if(ab_canary(l, name, 0, ntypes, 5, &sc, why, whylen))
-			goto done;
-		ab_random_label(lab);
-		snprintf(name, sizeof(name), "www.%s.%s", lab, tlds[i]);
-		if(ab_canary(l, name, 0, ntypes, 5, &sc, why, whylen))
+		int shape = (int)(i % 4);
+		ab_random_label(lab, 3 + (int)arc4random_uniform(20));
+		ab_random_label(lab2, 1 + (int)arc4random_uniform(8));
+		if(shape == 0)
+			snprintf(name, sizeof(name), "%s.%s", lab, tlds[i]);
+		else if(shape == 1)
+			snprintf(name, sizeof(name), "www.%s.%s", lab, tlds[i]);
+		else if(shape == 2)
+			snprintf(name, sizeof(name), "%s.%s.%s", lab2, lab,
+				tlds[i]);
+		else	snprintf(name, sizeof(name), "%s-%s.%s", lab, lab2,
+				tlds[i]);
+		if(ab_canary(l, name, 0, ntypes, 7, &sc, why, whylen))
 			goto done;
 	}
 	for(i = 0; fixed[i]; i++)
-		if(ab_canary(l, fixed[i], 0, ntypes, 5, &sc, why, whylen))
+		if(ab_canary(l, fixed[i], 0, ntypes, 7, &sc, why, whylen))
 			goto done;
 	for(i = 0; ips[i]; i++)
 		if(ab_canary(l, ips[i], 1, itypes, 3, &sc, why, whylen))

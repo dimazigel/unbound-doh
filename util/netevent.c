@@ -5267,6 +5267,7 @@ http_process_initial_header(struct comm_point* c)
 				return 0; /* reject */
 			}
 			c->tcp_byte_count = (size_t)cl;
+			c->http_doh_cl_seen = 1;
 		}
 	} else if(strncasecmp(line, "Transfer-Encoding: chunked", 19+7) == 0) {
 		c->tcp_byte_count = 0;
@@ -5276,7 +5277,15 @@ http_process_initial_header(struct comm_point* c)
 			strlcpy(c->etag, line + 6, sizeof(c->etag));
 		}
 	} else if(line[0] == 0) {
-		/* end of initial headers */
+		/* end of initial headers. A body with neither Content-Length
+		 * nor chunked encoding ends when the connection closes, which
+		 * is not read here: it would be cut after the first buffer
+		 * and taken as complete */
+		if(!c->http_is_chunked && !c->http_doh_cl_seen) {
+			verbose(VERB_ALGO, "http response has no Content-Length "
+				"and is not chunked, refused");
+			return 0;
+		}
 		c->http_in_headers = 0;
 		if(c->http_is_chunked)
 			c->http_in_chunk_headers = 1;

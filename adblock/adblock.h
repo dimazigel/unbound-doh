@@ -72,9 +72,12 @@ struct reply_info;
 struct regional;
 struct config_file;
 struct adb_regex_scratch;
+struct local_zones;
 
 /** longest line taken; a longer line is skipped (and counted) */
 #define ADBLOCK_MAX_LINE 4096
+/** largest list taken, bytes; also the download limit of a url: list */
+#define ADBLOCK_MAX_BYTES (32*1024*1024)
 /** most addresses of hosts rules kept for one name */
 #define ADBLOCK_MAX_HOSTS_IP 8
 
@@ -106,6 +109,16 @@ struct adblock_stats {
 	size_t skip_modifier;
 	/** not taken: unsupported here ($dnsrewrite, $denyallow x.*) */
 	size_t skip_unsupported;
+	/** not taken: a downloaded list may not restrict a rule to clients
+	 * or types ($client, $dnstype, $ctag, $denyallow) */
+	size_t skip_untrusted;
+	/** hosts entries of a downloaded list that would answer with an
+	 * address other than 0.0.0.0, ::, 127.0.0.1 or ::1; they block with
+	 * 0.0.0.0 / :: instead */
+	size_t hosts_rewritten;
+	/** not taken from a downloaded list: rules on a whole top-level
+	 * domain (one label) */
+	size_t skip_tld;
 	/** not taken: regex that does not compile (or no PCRE2) */
 	size_t skip_regex;
 	/** not taken: malformed, unknown modifier, too wide */
@@ -141,6 +154,10 @@ struct adblock {
 	int ede;
 	/** names never blocked; array of nprotect */
 	struct adb_protect* protect;
+	/** the local zones of the daemon: names in them are never blocked
+	 * (the config copy of the local-zone names is freed after the local
+	 * zones are made); NULL if not set */
+	struct local_zones* lz;
 	/** number of protected names */
 	size_t nprotect;
 };
@@ -200,9 +217,14 @@ int adblock_apply_cfg(struct adblock* ab, struct config_file* cfg);
 /**
  * Start parsing a list.
  * @param name: the list's name (its adblock: clause), for the log.
+ * @param untrusted: the list is downloaded (url:). Its rules cannot be
+ *	restricted to clients or types, its hosts lines answer 0.0.0.0 /
+ *	:: only, and its rules on a whole top-level domain are not taken.
+ *	A zonefile-only list is the operator's own and keeps all of
+ *	AdGuard's semantics.
  * @return NULL on malloc failure.
  */
-struct adb_list* adb_list_create(const char* name);
+struct adb_list* adb_list_create(const char* name, int untrusted);
 
 /**
  * Feed list content, in pieces of any size; lines may span pieces.

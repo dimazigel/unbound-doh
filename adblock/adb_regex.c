@@ -40,19 +40,44 @@
  */
 #include "config.h"
 #include "adblock/adb_regex.h"
+#include <ctype.h>
+#include <string.h>
 #ifdef HAVE_PCRE2
 #define PCRE2_CODE_UNIT_WIDTH 8
 #include <pcre2.h>
 #endif
 
 /** most backtracking steps of one match (pcre2_set_match_limit) */
-#define ADB_REGEX_MATCH_LIMIT 100000
+#define ADB_REGEX_MATCH_LIMIT 10000
 /** deepest backtracking of one match (pcre2_set_depth_limit) */
 #define ADB_REGEX_DEPTH_LIMIT 1000
 /** most heap for one match, KiB (pcre2_set_heap_limit) */
 #define ADB_REGEX_HEAP_LIMIT 1024
 /** longest pattern taken */
 #define ADB_REGEX_MAX_PATTERN 1024
+
+/** skip a \\Q...\\E quote at p[i] ('\\' 'Q'); @return index after it */
+static size_t
+skip_quote(const char* p, size_t len, size_t i)
+{
+	for(i += 2; i + 1 < len; i++)
+		if(p[i] == '\\' && p[i+1] == 'E')
+			return i + 2;
+	return len;
+}
+
+/** skip a [:name:] at p[i] inside a class, @return index after it, or i */
+static size_t
+skip_posix(const char* p, size_t len, size_t i)
+{
+	size_t j;
+	if(i + 1 >= len || p[i] != '[' || p[i+1] != ':')
+		return i;
+	for(j = i + 2; j + 1 < len; j++)
+		if(p[j] == ':' && p[j+1] == ']')
+			return j + 2;
+	return i;
+}
 
 /**
  * Refuse the constructs PCRE2 has and RE2 (Go regexp, which AdGuard uses)
@@ -71,6 +96,12 @@ re2_only(const char* p, size_t len)
 			if(i + 1 >= len)
 				return "trailing backslash";
 			e = p[i+1];
+			if(e == 'Q') {
+				if(inclass)
+					return "escape not in RE2";
+				i = skip_quote(p, len, i);
+				continue;
+			}
 			if(!inclass && e >= '1' && e <= '9')
 				return "backreferences not supported";
 			if(e == 'g' || e == 'k' || e == 'K' || e == 'R' ||
@@ -83,6 +114,11 @@ re2_only(const char* p, size_t len)
 			continue;
 		}
 		if(inclass) {
+			size_t j = skip_posix(p, len, i);
+			if(j != i) {
+				i = j;
+				continue;
+			}
 			if(c == ']')
 				inclass = 0;
 			i++;
@@ -100,15 +136,35 @@ re2_only(const char* p, size_t len)
 		}
 		if(c == '(' && i + 1 < len && p[i+1] == '*')
 			return "verbs not supported";
-		if(c == '(' && i + 2 < len && p[i+1] == '?') {
-			char g = p[i+2];
-			if(g == '=' || g == '!' || g == '>' || g == '|' ||
-				g == '(' || g == 'R' || g == '&' || g == '+' ||
-				g == '#' || (g >= '0' && g <= '9') ||
-				(g == '<' && i + 3 < len && (p[i+3] == '=' ||
-				p[i+3] == '!')) || (g == 'P' && i + 3 < len &&
-				(p[i+3] == '=' || p[i+3] == '>')))
-				return "group syntax not in RE2";
+		if(c == '(' && i + 1 < len && p[i+1] == '?') {
+			/* RE2 has only (?flags) (?flags:re) (?P<name>re)
+			 * (?<name>re), flags [imsU]*(-[imsU]+)? */
+			size_t j = i + 2;
+			if(j < len && (p[j] == '<' || (p[j] == 'P' &&
+				j + 1 < len && p[j+1] == '<'))) {
+				size_t n;
+				j += (p[j] == 'P') ? 2 : 1;
+				n = j;
+				while(j < len && (isalnum((unsigned char)p[j]) ||
+					p[j] == '_'))
+					j++;
+				if(j == n || j >= len || p[j] != '>')
+					return "group syntax not in RE2";
+			} else {
+				int neg = 0, saw = 0;
+				for(; j < len; j++) {
+					if(p[j] == 'i' || p[j] == 'm' ||
+						p[j] == 's' || p[j] == 'U')
+						saw = 1;
+					else if(p[j] == '-' && !neg) {
+						neg = 1;
+						saw = 0;
+					} else	break;
+				}
+				if(j >= len || (p[j] != ':' && p[j] != ')') ||
+					(neg && !saw))
+					return "group syntax not in RE2";
+			}
 		}
 		if((c == '*' || c == '+' || c == '?' || c == '}') &&
 			i + 1 < len && p[i+1] == '+')
@@ -121,6 +177,95 @@ re2_only(const char* p, size_t len)
 }
 
 #ifdef HAVE_PCRE2
+
+/**
+ * Rewrite an RE2 pattern (that passed re2_only) into the same regex in
+ * PCRE2 syntax: a named group becomes (?: (names are unused, and PCRE2
+ * refuses a leading digit or a repeated name), and a quantified
+ * empty-width assertion (\\b* ^? \\A{2}), which RE2 takes and PCRE2
+ * refuses, is wrapped in (?:...).
+ * @return the new pattern (malloced, *olen set) or NULL on malloc failure.
+ */
+static char*
+re2_to_pcre2(const char* p, size_t len, size_t* olen)
+{
+	char* o = malloc(len * 5 + 1);
+	size_t i = 0, k = 0;
+	int inclass = 0;
+	if(!o)
+		return NULL;
+	while(i < len) {
+		char c = p[i];
+		size_t w = 0; /* width of an assertion at i, 0 if none */
+		if(c == '\\' && i + 1 < len) {
+			char e = p[i+1];
+			if(!inclass && e == 'Q') {
+				size_t j = skip_quote(p, len, i);
+				memcpy(o+k, p+i, j-i);
+				k += j-i;
+				i = j;
+				continue;
+			}
+			if(!inclass && (e == 'b' || e == 'B' || e == 'A' ||
+				e == 'z'))
+				w = 2;
+			else {
+				o[k++] = c;
+				o[k++] = e;
+				i += 2;
+				continue;
+			}
+		} else if(inclass) {
+			size_t j = skip_posix(p, len, i);
+			if(j != i) {
+				memcpy(o+k, p+i, j-i);
+				k += j-i;
+				i = j;
+				continue;
+			}
+			if(c == ']')
+				inclass = 0;
+			o[k++] = c;
+			i++;
+			continue;
+		} else if(c == '[') {
+			o[k++] = c;
+			i++;
+			inclass = 1;
+			if(i < len && p[i] == '^')
+				o[k++] = p[i++];
+			if(i < len && p[i] == ']')
+				o[k++] = p[i++];
+			continue;
+		} else if(c == '^' || c == '$') {
+			w = 1;
+		} else if(c == '(' && i + 2 < len && p[i+1] == '?' &&
+			(p[i+2] == '<' || p[i+2] == 'P')) {
+			/* named group, checked by re2_only */
+			while(i < len && p[i] != '>')
+				i++;
+			i++;
+			memcpy(o+k, "(?:", 3);
+			k += 3;
+			continue;
+		}
+		if(w) {
+			int q = (i + w < len && (p[i+w] == '*' || p[i+w] == '+' ||
+				p[i+w] == '?' || p[i+w] == '{'));
+			if(q) { memcpy(o+k, "(?:", 3); k += 3; }
+			memcpy(o+k, p+i, w);
+			k += w;
+			if(q) o[k++] = ')';
+			i += w;
+			continue;
+		}
+		o[k++] = c;
+		i++;
+	}
+	o[k] = 0;
+	*olen = k;
+	return o;
+}
 
 /** compiled expression */
 struct adb_regex {
@@ -170,8 +315,18 @@ adb_regex_compile(const char* pattern, size_t len, int icase,
 		*err = "out of memory";
 		return NULL;
 	}
-	re->code = pcre2_compile((PCRE2_SPTR)pattern, len, opts, &errcode,
-		&erroff, NULL);
+	{
+		size_t plen = 0;
+		char* pp = re2_to_pcre2(pattern, len, &plen);
+		if(!pp) {
+			*err = "out of memory";
+			free(re);
+			return NULL;
+		}
+		re->code = pcre2_compile((PCRE2_SPTR)pp, plen, opts, &errcode,
+			&erroff, NULL);
+		free(pp);
+	}
 	if(!re->code) {
 		*err = "syntax error";
 		free(re);

@@ -604,6 +604,7 @@ adblockstart: VAR_ADBLOCK
 			s->for_upstream = 0;
 			s->fallback_enabled = 0;
 			s->isadblock = 1;
+			/* capped to ADBLOCK_MAX_BYTES when the zone is made */
 			s->max_transfer_size = 0;
 			s->max_transfer_time = 0;
 		} else {

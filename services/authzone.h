@@ -413,6 +413,10 @@ struct auth_transfer {
 	struct auth_chunk* chunks_last;
 	/** running total of bytes held in chunks_first..chunks_last */
 	size_t chunks_total;
+	/** the transferred content was refused (an adblock list that
+	 * failed its checks); the other addresses of the master are not
+	 * tried, the next try is after the retry time */
+	int content_refused;
 	/** start time of the transfer */
 	struct timeval start_time;
 

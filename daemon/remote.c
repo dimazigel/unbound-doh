@@ -73,6 +73,7 @@
 #include "services/mesh.h"
 #include "services/localzone.h"
 #include "services/authzone.h"
+#include "adblock/adblock.h"
 #include "services/rpz.h"
 #include "util/storage/slabhash.h"
 #include "util/fptr_wlist.h"
@@ -6905,6 +6906,8 @@ fr_reload_config(struct fast_reload_thread* fr, struct config_file* newcfg,
 	daemon->use_response_ip = ct->use_response_ip;
 	daemon->use_rpz = ct->use_rpz;
 	auth_zones_swap(env->auth_zones, ct->auth_zones);
+	if(env->auth_zones->adblock)
+		env->auth_zones->adblock->lz = daemon->local_zones;
 	edns_strings_swap_tree(env->edns_strings, ct->edns_strings);
 	anchors_swap_tree(env->anchors, ct->anchors);
 #ifdef USE_CACHEDB

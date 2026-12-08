@@ -100,7 +100,7 @@ parse_list(const char* name, const char* text, size_t len,
 	struct adblock_stats* st)
 {
 	struct adblock_stats s;
-	struct adb_list* l = adb_list_create(name);
+	struct adb_list* l = adb_list_create(name, 0);
 	unit_assert(l);
 	unit_assert(adb_list_feed(l, (const uint8_t*)text, len));
 	unit_assert(adb_list_finish(l, st ? st : &s));
@@ -113,6 +113,19 @@ static void
 add_list(struct adblock* ab, const char* name, const char* text)
 {
 	struct adb_list* l = parse_list(name, text, strlen(text), NULL);
+	unit_assert(adblock_set_list(ab, l, name));
+}
+
+/** add a downloaded (untrusted) list to an engine, without validation */
+static void
+add_list_dl(struct adblock* ab, const char* name, const char* text,
+	struct adblock_stats* st)
+{
+	struct adb_list* l = adb_list_create(name, 1);
+	struct adblock_stats s;
+	unit_assert(l);
+	unit_assert(adb_list_feed(l, (const uint8_t*)text, strlen(text)));
+	unit_assert(adb_list_finish(l, st ? st : &s));
 	unit_assert(adblock_set_list(ab, l, name));
 }
 
@@ -1045,8 +1058,11 @@ reply_check_test(void)
 	rep = rb_done(&b);
 	x = reply_blocked(ab, "ip.test", T_A, rep, &m);
 	CHK(x == 0, "denyallow rule on an IP answer must not match: %d", x);
-	CHK(qry(ab, "1.2.3.4", T_A, NULL, &m) == adblock_block,
-		"denyallow rule on the name 1.2.3.4 must match");
+	/* urlfilter matchRequestDomain: an address text never matches,
+	 * a query name that looks like an address too (network.go
+	 * L652-668, netutil.IsValidIPString on the hostname) */
+	CHK(qry(ab, "1.2.3.4", T_A, NULL, &m) == adblock_none,
+		"denyallow rule on the name 1.2.3.4 must not match");
 	adblock_delete(ab);
 
 	/* HTTPS address hints, with the HTTPS type */
@@ -1282,10 +1298,8 @@ reply_hosts_ip_test(void)
 	mkq(&q, "www.x.test", T_A);
 	br = adblock_blocked_reply(ab, &q.qi, &m, region, 0);
 	unit_assert(br);
-#if 0 /* BUG adblock: a hosts rule that matches a CNAME target fills
-	 * m->v4, and adblock_blocked_reply answers the A query with the
-	 * hosts rule's 127.0.0.1; spec 2.4 / 2.2 (AGH matchHost with
-	 * rrtype CNAME: no IPs) answers 0.0.0.0 */
+	/* a hosts rule on a CNAME target answers 0.0.0.0, not its
+	 * address (spec 2.4 / 2.2: AGH matchHost with rrtype CNAME) */
 	{
 		uint8_t* a = rdata_of(br->rrsets[0])->rr_data[0]+2;
 		CHK(rdata_of(br->rrsets[0])->count == 1 &&
@@ -1294,9 +1308,6 @@ reply_hosts_ip_test(void)
 			"records), want 0.0.0.0", a[0], a[1], a[2], a[3],
 			(unsigned)rdata_of(br->rrsets[0])->count);
 	}
-#else
-	(void)zero4;
-#endif
 	adblock_delete(ab);
 	regional_destroy(region);
 	GROUP_DONE();
@@ -1355,7 +1366,7 @@ engine_test(void)
 		adblock_none, "NULL engine");
 	adblock_delete(ab);
 	/* a list fed one byte at a time equals the whole */
-	l = adb_list_create("p");
+	l = adb_list_create("p", 0);
 	for(i = 0; i < strlen(t); i++)
 		unit_assert(adb_list_feed(l, (const uint8_t*)t + i, 1));
 	unit_assert(adb_list_finish(l, &st));
@@ -1388,7 +1399,8 @@ static int
 validate_text(struct adblock* ab, const char* name, const char* text,
 	size_t len, char* why, size_t whylen)
 {
-	struct adb_list* l = adb_list_create(name);
+	/* validation is for downloaded (untrusted) lists */
+	struct adb_list* l = adb_list_create(name, 1);
 	int ok;
 	unit_assert(l);
 	(void)adb_list_feed(l, (const uint8_t*)text, len);
@@ -1461,21 +1473,16 @@ validate_test(void)
 		"cannot be parsed");
 	ACCEPTED(NULL, "||a1.test^\n||a2.test^\n||a3.test^\n||a4.test^\n"
 		"||a5.test^\n||x1.test^$nonsense\n");
-	/* the size of the list it replaces */
+	/* the size of the list it replaces does not matter (a hostile list
+	 * could otherwise pin itself, and a truncated download is refused
+	 * by its framing) */
 	s = gen_rules(100, "||r%u.tracker.test^\n");
 	add_list(ab, "t", s);
 	free(s);
-	s = gen_rules(49, "||n%u.tracker.test^\n");
-	REFUSED(ab, s, "loaded list");
-	free(s);
-	s = gen_rules(301, "||n%u.tracker.test^\n");
-	REFUSED(ab, s, "loaded list");
-	free(s);
-	s = gen_rules(50, "||n%u.tracker.test^\n");
+	s = gen_rules(10, "||n%u.tracker.test^\n");
 	ACCEPTED(ab, s);
 	free(s);
 	s = gen_rules(300, "||n%u.tracker.test^\n");
-	ACCEPTED(ab, s);
 	/* another name has no old list to compare with */
 	ok = validate_text(ab, "other", s, strlen(s), why, sizeof(why));
 	CHK(ok, "other list name: %s", why);
@@ -1486,23 +1493,25 @@ validate_test(void)
 	free(s);
 	/* scanned rules cost time on every query: capped */
 	if(adb_regex_available()) {
-		s = gen_rules(1001, "/^rx%u\\.tracker\\.test$/\n");
-		REFUSED(NULL, s, "1001 regex");
+		s = gen_rules(65, "/^rx%u\\.tracker\\.test$/\n");
+		REFUSED(NULL, s, "65 regex");
 		free(s);
-		s = gen_rules(1000, "/^rx%u\\.tracker\\.test$/\n");
+		s = gen_rules(64, "/^rx%u\\.tracker\\.test$/\n");
 		ACCEPTED(NULL, s);
 		free(s);
 	}
-	s = gen_rules(10001, "|pt%u.tracker*.test^\n");
-	REFUSED(NULL, s, "10001 pattern");
+	s = gen_rules(5001, "|pt%u.tracker*.test^\n");
+	REFUSED(NULL, s, "5001 pattern");
 	free(s);
-	s = gen_rules(10000, "|pt%u.tracker*.test^\n");
+	s = gen_rules(5000, "|pt%u.tracker*.test^\n");
 	ACCEPTED(NULL, s);
 	free(s);
 	/* canaries: rules that block what no real blocklist blocks */
-	REFUSED(NULL, "||a.tracker.test^\n*$dnstype=A\n", "it blocks");
-	REFUSED(NULL, "||a.tracker.test^\n*$dnstype=TXT\n", "it blocks");
-	REFUSED(NULL, "||a.tracker.test^\n||com^\n", "it blocks");
+	/* restricted rules and whole-TLD rules are dropped from a
+	 * downloaded list (see the gaps group), so the list is accepted */
+	ACCEPTED(NULL, "||a.tracker.test^\n*$dnstype=A\n");
+	ACCEPTED(NULL, "||a.tracker.test^\n*$dnstype=TXT\n");
+	ACCEPTED(NULL, "||a.tracker.test^\n||com^\n");
 	REFUSED(NULL, "||a.tracker.test^\n||co.uk^\n", "it blocks");
 	REFUSED(NULL, "||a.tracker.test^\n.com^\n", "it blocks");
 	REFUSED(NULL, "||a.tracker.test^\n0.0.0.0 example.com\n",
@@ -1510,10 +1519,9 @@ validate_test(void)
 	REFUSED(NULL, "||a.tracker.test^\nexample.org\n", "it blocks");
 	REFUSED(NULL, "||a.tracker.test^\n||192.0.2.1^\n", "it blocks");
 	REFUSED(NULL, "||a.tracker.test^\n|2001:db8::1|\n", "it blocks");
-	REFUSED(NULL, "||a.tracker.test^\n$client=~192.0.2.1\n", "it blocks");
-	REFUSED(NULL, "||a.tracker.test^\n*$denyallow=tracker.test\n",
-		"it blocks");
-	REFUSED(NULL, "||a.tracker.test^\n*$ctag=~dev\n", "it blocks");
+	ACCEPTED(NULL, "||a.tracker.test^\n$client=~192.0.2.1\n");
+	ACCEPTED(NULL, "||a.tracker.test^\n*$denyallow=tracker.test\n");
+	ACCEPTED(NULL, "||a.tracker.test^\n*$ctag=~dev\n");
 	REFUSED(NULL, "||a.tracker.test^\n||www.*.com^\n", "it blocks");
 	if(adb_regex_available()) {
 		REFUSED(NULL, "||a.tracker.test^\n/./\n", "it blocks");
@@ -1528,7 +1536,7 @@ validate_test(void)
 		char* nl = malloc(n);
 		unit_assert(nl);
 		memset(nl, '\n', n);
-		l = adb_list_create("t");
+		l = adb_list_create("t", 1);
 		(void)adb_list_feed(l, (uint8_t*)"||a.tracker.test^\n", 18);
 		(void)adb_list_feed(l, (uint8_t*)nl, n);
 		(void)adb_list_finish(l, NULL);
@@ -1545,7 +1553,7 @@ validate_test(void)
 		memset(big, ' ', piece);
 		for(i = 1023; i < piece; i += 1024)
 			big[i] = '\n';
-		l = adb_list_create("t");
+		l = adb_list_create("t", 1);
 		(void)adb_list_feed(l, (uint8_t*)"||a.tracker.test^\n", 18);
 		while(fed <= (size_t)64*1024*1024) {
 			(void)adb_list_feed(l, (uint8_t*)big, piece);
@@ -1600,47 +1608,78 @@ validate_gaps_test(void)
 	CHK(st.rules + st.hosts > 0, "an HTML page after a comment parses "
 		"to %u rules", (unsigned)(st.rules + st.hosts));
 	adb_list_delete(l);
-#if 0 /* BUG adblock validation: a permitted $client rule never applies
-	 * to the canaries (they are checked without a client), yet blocks
-	 * every name for every real IPv4 / IPv6 client */
-	REFUSED(NULL, "||a.tracker.test^\n*$client=0.0.0.0/0|::/0\n",
-		"it blocks");
-	REFUSED(NULL, "||a.tracker.test^\n||com^$client=0.0.0.0/0\n",
-		"it blocks");
-#endif
-#if 0 /* BUG adblock validation: canaries are probed only as A, AAAA,
-	 * HTTPS, TXT and CNAME; a rule that blocks every MX (or PTR, SRV,
-	 * NS, SOA...) query passes */
-	REFUSED(NULL, "||a.tracker.test^\n*$dnstype=MX\n", "it blocks");
-	REFUSED(NULL, "||a.tracker.test^\n*$dnstype=~A|~AAAA|~HTTPS|~TXT|"
-		"~CNAME\n", "it blocks");
-#endif
-#if 0 /* BUG adblock validation: $denyallow that exempts exactly the
-	 * canary TLDs blocks every other TLD (and never applies to the IP
-	 * canaries) */
-	REFUSED(NULL, "||a.tracker.test^\n*$denyallow=com|net|org|io|de|ru|"
-		"co.uk|xyz|info|cn|app|dev|example.com|example.net|"
-		"example.org\n", "it blocks");
-#endif
-#if 0 /* BUG adblock validation: TLD-wide rules for TLDs outside the
-	 * canary set (all reverse lookups, a country TLD) pass */
-	REFUSED(NULL, "||a.tracker.test^\n||arpa^\n", "it blocks");
-	REFUSED(NULL, "||a.tracker.test^\n||me^\n", "it blocks");
-#endif
-#if 0 /* BUG adblock validation: only the first non-blank byte is checked
-	 * for HTML / JSON; an HTML page after a BOM or a comment line is
-	 * parsed, its lines become pattern rules (not garbage) */
+	/* a downloaded list cannot restrict a rule to clients or types:
+	 * such a rule is how a hacked list would block everything for some
+	 * clients or types while passing the canaries; it is dropped */
+	{
+		struct adblock_stats dst;
+		static const char* restricted[] = {
+			"||a.tracker.test^\n*$client=0.0.0.0/0|::/0\n",
+			"||a.tracker.test^\n||com^$client=0.0.0.0/0\n",
+			"||a.tracker.test^\n*$dnstype=MX\n",
+			"||a.tracker.test^\n*$dnstype=~A|~AAAA|~HTTPS|~TXT|"
+				"~CNAME\n",
+			"||a.tracker.test^\n*$denyallow=com|net|org|io|de|"
+				"ru|co.uk|xyz|info|cn|app|dev\n",
+			NULL};
+		int k;
+		for(k = 0; restricted[k]; k++) {
+			ACCEPTED(NULL, restricted[k]);
+			ab = adblock_create();
+			add_list_dl(ab, "dl", restricted[k], &dst);
+			CHK(dst.skip_untrusted == 1, "restricted rule dropped "
+				"from a download: %s (%u)", restricted[k],
+				(unsigned)dst.skip_untrusted);
+			CHK(qry(ab, "www.example.net", T_MX, "10.1.2.3", &m) ==
+				adblock_none, "not blocked: %s", restricted[k]);
+			CHK(qry(ab, "a.tracker.test", T_A, "10.1.2.3", &m) ==
+				adblock_block, "the plain rule still blocks");
+			adblock_delete(ab);
+		}
+	}
+	/* a downloaded list cannot block a whole top-level domain (also
+	 * one outside the canaries); the rule is dropped */
+	{
+		struct adblock_stats dst;
+		ACCEPTED(NULL, "||a.tracker.test^\n||arpa^\n||me^\n");
+		ab = adblock_create();
+		add_list_dl(ab, "dl", "||a.tracker.test^\n||arpa^\n||me^\n"
+			"0.0.0.0 localhost\n", &dst);
+		CHK(dst.skip_tld == 3, "TLD rules dropped: %u",
+			(unsigned)dst.skip_tld);
+		CHK(qry(ab, "4.3.2.1.in-addr.arpa", LDNS_RR_TYPE_PTR, NULL, &m) ==
+			adblock_none, "arpa not blocked");
+		CHK(qry(ab, "about.me", T_A, NULL, &m) == adblock_none,
+			"me not blocked");
+		adblock_delete(ab);
+	}
+	/* a downloaded hosts line blocks, it does not redirect */
+	{
+		struct adblock_stats dst;
+		ab = adblock_create();
+		add_list_dl(ab, "dl", "1.2.3.4 www.bank.test\n"
+			"127.0.0.1 ads.tracker.test\n", &dst);
+		CHK(dst.hosts_rewritten == 1, "hosts address rewritten: %u",
+			(unsigned)dst.hosts_rewritten);
+		CHK(qry(ab, "www.bank.test", T_A, NULL, &m) == adblock_block &&
+			m.nv4 == 1 && memcmp(m.v4[0], "\0\0\0\0", 4) == 0,
+			"answer 0.0.0.0, not the list's address");
+		CHK(qry(ab, "ads.tracker.test", T_A, NULL, &m) ==
+			adblock_block && m.nv4 == 1 && m.v4[0][0] == 127,
+			"127.0.0.1 is kept");
+		adblock_delete(ab);
+	}
+	/* an HTML page is refused, also after a BOM or a comment line */
 	REFUSED(NULL, "\xef\xbb\xbf<!DOCTYPE html>\n<html>\n<body>\n<p>login"
 		"</p>\n</body>\n</html>\n", "HTML");
 	REFUSED(NULL, "! comment\n<html>\n<head><title>Error</title></head>"
-		"\n<body>blocked</body>\n</html>\n", "HTML");
-#endif
-#if 0 /* BUG adblock validation: a list of only (important) exceptions
-	 * blocks nothing, so no canary trips, yet it turns off the blocks
-	 * of every other list (exceptions apply across lists) */
-	REFUSED(NULL, "@@||com^$important\n@@||net^$important\n"
-		"@@/./$important\n", "");
-#endif
+		"\n<body>blocked</body>\n</html>\n", "cannot be parsed");
+	/* exceptions for everything: the TLD ones are dropped, and one
+	 * that lets random names through is refused */
+	REFUSED(NULL, "@@||com^$important\n@@||net^$important\n",
+		"no usable rule");
+	REFUSED(NULL, "||a.tracker.test^\n@@/./$important\n",
+		"exception");
 	GROUP_DONE();
 }
 
@@ -1660,7 +1699,7 @@ time_query(struct adblock* ab, const char* name, int n)
 }
 
 /** rules measured for the cost; the result is scaled to the caps of the
- * validation (10000 scanned patterns, 1000 regex rules) */
+ * validation (5000 scanned patterns, 64 regex rules) */
 #define COST_N 200
 
 /** a list at the caps of the validation must not make a query slow */
@@ -1678,52 +1717,48 @@ cost_test(void)
 	memset(name, 'a', 251);
 	name[62] = name[125] = name[188] = '.';
 	name[251] = 0;
-	/* star-heavy patterns: validation takes 10000 of them */
-	s = gen_rules(10000, "a*a*a*a*a*a*a*a*aaaaaaaaaaaaaaaaaab%u\n");
+	/* star-heavy patterns: validation takes 5000 of them */
+	s = gen_rules(5000, "a*a*a*a*a*a*a*a*aaaaaaaaaaaaaaaaaab%u\n");
 	ok = validate_text(NULL, "t", s, strlen(s), why, sizeof(why));
-	CHK(ok, "10000 star patterns are within the caps: %s", why);
+	CHK(ok, "5000 star patterns are within the caps: %s", why);
 	free(s);
 	s = gen_rules(COST_N, "a*a*a*a*a*a*a*a*aaaaaaaaaaaaaaaaaab%u\n");
 	ab = mk(s);
 	free(s);
 	ms = time_query(ab, name, 3);
-	cap = ms * 10000.0 / COST_N;
+	cap = ms * 5000.0 / COST_N;
 	printf("adblock cost: %d star patterns, %d-char name: %.2f ms per "
-		"query, %.0f ms at the cap of 10000 (accepted %d)\n", COST_N,
+		"query, %.0f ms at the cap of 5000 (accepted %d)\n", COST_N,
 		(int)strlen(name), ms, cap, ok);
 	ms = time_query(ab, "ads.aaaaaaaaaaaa.example.com", 3);
 	printf("adblock cost: %d star patterns, short name: %.3f ms per "
 		"query, %.1f ms at the cap\n", COST_N, ms,
-		ms * 10000.0 / COST_N);
-#if 0 /* BUG adblock: scanned (glob) patterns have no shortcut
-	 * pre-check and cost O(n^2) per rule in the name length, so a
-	 * list of 10000 such patterns, which validation accepts, makes
-	 * one query with a 251-char name take seconds of CPU (measured
-	 * 4373 ms, 10000 rules); urlfilter skips a rule whose shortcut
-	 * (its longest literal) is not in the name */
+		ms * 5000.0 / COST_N);
 	CHK(cap < 50.0, "star patterns at the cap: %.1f ms per query", cap);
-#endif
 	adblock_delete(ab);
 	if(adb_regex_available()) {
 		/* "?" means no shortcut, so every regex runs */
+		/* too many, and they backtrack to the limit on a crafted
+		 * name: refused either way */
 		s = gen_rules(1000, "/^(a|aa)+(a|aa)+x?%u$/\n");
 		ok = validate_text(NULL, "t", s, strlen(s), why, sizeof(why));
-		CHK(ok, "1000 regexes are within the caps: %s", why);
+		CHK(!ok, "1000 backtracking regexes are refused: %s", why);
+		free(s);
+		s = gen_rules(10, "/^(a|aa)+(a|aa)+x?%u$/\n");
+		ok = validate_text(NULL, "t", s, strlen(s), why, sizeof(why));
+		CHK(!ok && strstr(why, "backtracks"), "a backtracking regex "
+			"is refused: %s", why);
 		free(s);
 		s = gen_rules(COST_N, "/^(a|aa)+(a|aa)+x?%u$/\n");
 		ab = mk(s);
 		free(s);
 		ms = time_query(ab, name, 3);
-		cap = ms * 1000.0 / COST_N;
+		cap = ms * 64.0 / COST_N;
 		printf("adblock cost: %d backtracking regexes, %d-char name: "
-			"%.2f ms per query, %.0f ms at the cap of 1000 "
-			"(accepted %d)\n", COST_N, (int)strlen(name), ms, cap,
-			ok);
-#if 0 /* BUG adblock: each regex match may take up to the PCRE2 match
-	 * limit (100000 steps), and validation accepts 1000 regex rules
-	 * without a shortcut, so one query can cost the sum */
+			"%.2f ms per query, %.1f ms at the cap of 64 (such a "
+			"list is refused)\n", COST_N, (int)strlen(name), ms,
+			cap);
 		CHK(cap < 50.0, "regexes at the cap: %.1f ms per query", cap);
-#endif
 		adblock_delete(ab);
 	}
 	GROUP_DONE();
@@ -1758,7 +1793,7 @@ fuzz_test(void)
 	buf = malloc(200000);
 	unit_assert(buf);
 	for(k = 0; k < 20; k++) {
-		struct adb_list* l = adb_list_create("f");
+		struct adb_list* l = adb_list_create("f", (int)(k % 2));
 		struct adblock* ab = adblock_create();
 		struct adblock_match m;
 		size_t piece = 1 + (k * 7) % 13, p;
@@ -1848,7 +1883,7 @@ real_list_test(void)
 		GROUP_DONE();
 		return;
 	}
-	l = adb_list_create("real");
+	l = adb_list_create("real", 1);
 	while((n = fread(buf, 1, sizeof(buf), f)) > 0)
 		unit_assert(adb_list_feed(l, buf, n));
 	fclose(f);
