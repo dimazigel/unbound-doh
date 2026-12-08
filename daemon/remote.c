@@ -3532,6 +3532,7 @@ do_list_auth_zones(RES* ssl, struct auth_zones* az)
 	RBTREE_FOR(z, struct auth_zone*, &az->ztree) {
 		lock_rw_rdlock(&z->lock);
 		dname_str(z->name, buf);
+		buf3[0] = 0;
 		if(z->zone_expired)
 			snprintf(buf2, sizeof(buf2), "expired");
 		else {
@@ -5697,6 +5698,8 @@ xfr_config_equal(struct auth_xfer* xfr1, struct auth_xfer* xfr2)
 	if(xfr1->max_transfer_size != xfr2->max_transfer_size)
 		return 0;
 	if(xfr1->max_transfer_time != xfr2->max_transfer_time)
+		return 0;
+	if(xfr1->isadblock != xfr2->isadblock)
 		return 0;
 	return 1;
 }
@@ -7998,6 +8001,7 @@ auth_xfr_pickup_config(struct auth_xfer* loadxfr, struct auth_xfer* xfr)
 
 	xfr->max_transfer_size = loadxfr->max_transfer_size;
 	xfr->max_transfer_time =  loadxfr->max_transfer_time;
+	xfr->isadblock = loadxfr->isadblock;
 
 	/* The lists can be swapped in, the other xfr struct will be deleted
 	 * afterwards. */

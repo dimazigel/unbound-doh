@@ -314,6 +314,19 @@ struct comm_point {
 	long long http_doh_cl;
 	/** DoH: value of the Age header, or -1 if absent */
 	long long http_doh_age;
+	/** http client (not DoH): the body has neither Content-Length nor
+	 * chunked encoding and ends when the server closes the connection
+	 * (RFC 9112 section 6.3); for TLS only a close_notify ends it */
+	int http_close_delim;
+	/** http client (not DoH): part of the body was handed to the
+	 * callback already */
+	int http_body_seen;
+	/** http client (not DoH): the request carried If-None-Match, so a
+	 * 304 Not Modified answer is accepted */
+	int http_etag_sent;
+	/** http client (not DoH): the answer was 304 Not Modified, the
+	 * NETEVENT_DONE callback has no body */
+	int http_not_modified;
 	/* -------- HTTP/2 ------- */
 	/** http2 session */
 	struct http2_session* h2_session;

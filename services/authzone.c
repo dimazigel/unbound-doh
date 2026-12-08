@@ -1812,6 +1812,9 @@ auth_zone_read_zonefile(struct auth_zone* z, struct config_file* cfg)
 		free(n);
 		return 0;
 	}
+	/* the content now comes from the file, the ETag of an earlier
+	 * download no longer describes it */
+	z->etag[0] = 0;
 
 	if(z->isadblock) {
 		/* the last good copy of an adblock list */
@@ -2332,6 +2335,27 @@ auth_zones_setup_zones(struct auth_zones* az)
 	return 1;
 }
 
+static void auth_free_masters(struct auth_master* list);
+
+/** forget the masters of an xfr whose tasks are not running */
+static void
+xfr_reset_masters(struct auth_xfer* x)
+{
+	auth_free_masters(x->task_probe->masters);
+	x->task_probe->masters = NULL;
+	x->task_probe->lookup_target = NULL;
+	x->task_probe->scan_specific = NULL;
+	x->task_probe->scan_target = NULL;
+	auth_free_masters(x->task_transfer->masters);
+	x->task_transfer->masters = NULL;
+	x->task_transfer->lookup_target = NULL;
+	x->task_transfer->scan_specific = NULL;
+	x->task_transfer->scan_target = NULL;
+	x->task_transfer->master = NULL;
+	auth_free_masters(x->allow_notify_list);
+	x->allow_notify_list = NULL;
+}
+
 /** set config items and create zones */
 static int
 auth_zones_cfg(struct auth_zones* az, struct config_auth* c)
@@ -2359,7 +2383,7 @@ auth_zones_cfg(struct auth_zones* az, struct config_auth* c)
 	if(c->isadblock && (z->max_transfer_size == 0 ||
 		z->max_transfer_size > ADBLOCK_MAX_BYTES))
 		z->max_transfer_size = ADBLOCK_MAX_BYTES;
-	if(c->isadblock && (z->max_transfer_time == 0 ||
+	if(c->isadblock && (z->max_transfer_time <= 0 ||
 		z->max_transfer_time > ADBLOCK_MAX_TRANSFER_TIME))
 		z->max_transfer_time = ADBLOCK_MAX_TRANSFER_TIME;
 	if(c->masters || c->urls) {
@@ -2371,6 +2395,21 @@ auth_zones_cfg(struct auth_zones* az, struct config_auth* c)
 			}
 			return 0;
 		}
+		/* an xfr kept from before a reload has the old limits */
+		x->max_transfer_size = z->max_transfer_size;
+		x->max_transfer_time = z->max_transfer_time;
+		x->isadblock = c->isadblock;
+	} else {
+		/* no longer transferred: a reload keeps the zone, drop the
+		 * xfr with the old masters and limits (its tasks are
+		 * stopped, by auth_zones_cleanup) */
+		struct auth_xfer* old = auth_xfer_find(az, z->name,
+			z->namelen, z->dclass);
+		if(old) {
+			(void)rbtree_delete(&az->xtree, &old->node);
+			auth_xfer_delete(old);
+		}
+		z->zone_is_slave = 0;
 	}
 	if(c->for_downstream)
 		az->have_downstream = 1;
@@ -2435,6 +2474,10 @@ auth_zones_cfg(struct auth_zones* az, struct config_auth* c)
 	/* xfer zone */
 	if(x) {
 		z->zone_is_slave = 1;
+		/* an xfr kept from before a reload has the old masters; its
+		 * tasks are stopped (auth_zones_cleanup), take the configured
+		 * masters instead of adding them after the old ones */
+		xfr_reset_masters(x);
 		/* set options on xfer zone */
 		if(!xfer_set_masters(&x->task_probe->masters, c, 0)) {
 			lock_basic_unlock(&x->lock);
@@ -5551,7 +5594,7 @@ apply_http_adblock(struct auth_xfer* xfr, struct auth_zone* z, char* etag)
 	if(etag) {
 		verbose(VERB_ALGO, "etag %s stored", etag);
 		strlcpy(z->etag, etag, sizeof(z->etag));
-	}
+	} else	z->etag[0] = 0; /* this content has no ETag */
 	return 1;
 }
 
@@ -5662,7 +5705,7 @@ apply_http(struct auth_xfer* xfr, struct auth_zone* z,
 	if (etag) {
 		verbose(VERB_ALGO, "etag %s stored", etag);
 		strlcpy(z->etag, etag, sizeof(z->etag));
-  	}
+  	} else	z->etag[0] = 0; /* this content has no ETag */
 	return 1;
 }
 
@@ -5840,9 +5883,13 @@ xfr_process_chunk_list(struct auth_xfer* xfr, struct module_env* env,
 		if(r != 1) {
 			/* 2: an adblock list was refused, the zone (and the
 			 * list in use) are as they were */
-			if(r != 2)
+			if(r != 2) {
 				auth_zone_clear_data(z);
-			else	xfr->task_transfer->content_refused = 1;
+				/* the content is gone: a 304 for its ETag
+				 * must not keep the empty zone */
+				z->etag[0] = 0;
+				xfr->have_zone = 0;
+			} else	xfr->task_transfer->content_refused = 1;
 			lock_rw_unlock(&z->lock);
 			verbose(VERB_ALGO, "http from %s: could not store data",
 				xfr->task_transfer->master->host);
@@ -5866,6 +5913,11 @@ xfr_process_chunk_list(struct auth_xfer* xfr, struct module_env* env,
 				" data", xfr->task_transfer->master->host);
 			return 0;
 		}
+	}
+	if(!xfr->task_transfer->master->http) {
+		/* the content came from a primary, an ETag of an earlier
+		 * http download does not name it */
+		z->etag[0] = 0;
 	}
 	xfr->zone_expired = 0;
 	z->zone_expired = 0;
@@ -5897,6 +5949,7 @@ xfr_process_chunk_list(struct auth_xfer* xfr, struct module_env* env,
 		dname_str(xfr->name, zname);
 		verbose(VERB_ALGO, "xfr from %s: ZONEMD failed for %s, transfer is failed", xfr->task_transfer->master->host, zname);
 		xfr->zone_expired = 1;
+		z->etag[0] = 0; /* a 304 must not confirm this content */
 		lock_rw_unlock(&z->lock);
 		return 0;
 	}
@@ -6735,6 +6788,141 @@ xfer_link_data(sldns_buffer* pkt, struct auth_xfer* xfr)
 	return 1;
 }
 
+/** the content itself was refused: another address would serve the same,
+ * end the transfer and wait for the retry time */
+static void
+xfr_transfer_refused(struct auth_xfer* xfr)
+{
+	xfr->task_transfer->content_refused = 0;
+	xfr->task_nextprobe->refused_wait = 1;
+	xfr->task_transfer->scan_specific = NULL;
+	xfr->task_transfer->scan_target = NULL;
+	xfr->task_transfer->scan_addr = NULL;
+	xfr->task_transfer->lookup_target = NULL;
+}
+
+/** task transfer ended well (new content, or a 304 for the content in
+ * use): move to the wait task, or probe again if a notify came in
+ * meanwhile. Called with xfr locked, returns with it unlocked (or
+ * handed to the probe task). */
+static void
+xfr_transfer_succeeded(struct auth_xfer* xfr, struct module_env* env)
+{
+	/* we fetched the zone, move to wait task */
+	xfr_transfer_disown(xfr);
+
+	if(xfr->notify_received && (!xfr->notify_has_serial ||
+		(xfr->notify_has_serial && 
+		xfr_serial_means_update(xfr, xfr->notify_serial)))) {
+		uint32_t sr = xfr->notify_serial;
+		int has_sr = xfr->notify_has_serial;
+		/* we received a notify while probe/transfer was
+		 * in progress.  start a new probe and transfer */
+		xfr->notify_received = 0;
+		xfr->notify_has_serial = 0;
+		xfr->notify_serial = 0;
+		if(!xfr_start_probe(xfr, env, NULL)) {
+			/* if we couldn't start it, already in
+			 * progress; restore notify serial,
+			 * while xfr still locked */
+			xfr->notify_received = 1;
+			xfr->notify_has_serial = has_sr;
+			xfr->notify_serial = sr;
+			lock_basic_unlock(&xfr->lock);
+		}
+		return;
+	} else {
+		/* pick up the nextprobe task and wait (normail wait time) */
+		if(xfr->task_nextprobe->worker == NULL)
+			xfr_set_timeout(xfr, env, 0, 0);
+	}
+	lock_basic_unlock(&xfr->lock);
+}
+
+/** allocation block for http data */
+#define XFER_HTTP_BLOCK 65536
+
+/** Link http data into the worklist of transferred data. The data is a
+ * byte stream, so it is appended to the last block while it fits: a
+ * server that sends the body in many tiny chunks does not cost a list
+ * entry per chunk, the memory stays near the counted size */
+static int
+xfer_link_http_data(sldns_buffer* pkt, struct auth_xfer* xfr)
+{
+	struct auth_chunk* e = xfr->task_transfer->chunks_last;
+	size_t n = sldns_buffer_limit(pkt);
+	if(e && e->cap > e->len && e->cap - e->len >= n) {
+		memcpy(e->data + e->len, sldns_buffer_begin(pkt), n);
+		e->len += n;
+		xfr->task_transfer->chunks_total += n;
+		return 1;
+	}
+	e = (struct auth_chunk*)calloc(1, sizeof(*e));
+	if(!e) return 0;
+	e->next = NULL;
+	e->cap = (n > XFER_HTTP_BLOCK ? n : XFER_HTTP_BLOCK);
+	e->data = (uint8_t*)malloc(e->cap);
+	if(!e->data) {
+		free(e);
+		return 0;
+	}
+	memcpy(e->data, sldns_buffer_begin(pkt), n);
+	e->len = n;
+	if(!xfr->task_transfer->chunks_first)
+		xfr->task_transfer->chunks_first = e;
+	if(xfr->task_transfer->chunks_last)
+		xfr->task_transfer->chunks_last->next = e;
+	xfr->task_transfer->chunks_last = e;
+	xfr->task_transfer->chunks_total += n;
+	return 1;
+}
+
+/** task transfer. The http server answered 304 Not Modified to our
+ * If-None-Match: the content we have is current. If the zone has no
+ * current content (expired, or the ETag is stale), forget the ETag and
+ * treat it as a failed transfer, so the next one fetches the content.
+ * Called with xfr locked, returns with it unlocked. */
+static void
+process_not_modified(struct auth_xfer* xfr, struct module_env* env)
+{
+	struct auth_zone* z;
+	char zname[LDNS_MAX_DOMAINLEN];
+	int current;
+	auth_chunks_delete(xfr->task_transfer);
+	dname_str(xfr->name, zname);
+	lock_basic_unlock(&xfr->lock);
+	if(!xfr_process_reacquire_locks(xfr, env, &z)) {
+		/* the zone is gone; holding xfr lock */
+		xfr_transfer_nextmaster(xfr);
+		xfr_transfer_nexttarget_or_end(xfr, env);
+		return;
+	}
+	/* the ETag is cleared when the content it names is gone or
+	 * failed a check (ZONEMD, a failed download, a zonefile read) */
+	current = (xfr->have_zone && z->data.count > 0 && z->etag[0] != 0);
+	if(current && (xfr->zone_expired || z->zone_expired)) {
+		/* the lease ran out, the server confirms the content */
+		verbose(VERB_ALGO, "auth zone %s http: not modified, the "
+			"expired content is current again", zname);
+		xfr->zone_expired = 0;
+		z->zone_expired = 0;
+	}
+	if(!current)
+		z->etag[0] = 0;
+	lock_rw_unlock(&z->lock);
+	if(current) {
+		verbose(VERB_ALGO, "auth zone %s http: not modified, the "
+			"content is current", zname);
+		xfr->lease_time = *env->now;
+		xfr_transfer_succeeded(xfr, env);
+		return;
+	}
+	verbose(VERB_ALGO, "auth zone %s http: not modified, but there is no "
+		"current content; fetch it again without the ETag", zname);
+	xfr_transfer_nextmaster(xfr);
+	xfr_transfer_nexttarget_or_end(xfr, env);
+}
+
 /** task transfer.  the list of data is complete. process it and if failed
  * move to next master, if succeeded, end the task transfer */
 static void
@@ -6744,50 +6932,14 @@ process_list_end_transfer(struct auth_xfer* xfr, struct module_env* env, char* e
 	if(xfr_process_chunk_list(xfr, env, &ixfr_fail, etag)) {
 		/* it worked! */
 		auth_chunks_delete(xfr->task_transfer);
-
-		/* we fetched the zone, move to wait task */
-		xfr_transfer_disown(xfr);
-
-		if(xfr->notify_received && (!xfr->notify_has_serial ||
-			(xfr->notify_has_serial && 
-			xfr_serial_means_update(xfr, xfr->notify_serial)))) {
-			uint32_t sr = xfr->notify_serial;
-			int has_sr = xfr->notify_has_serial;
-			/* we received a notify while probe/transfer was
-			 * in progress.  start a new probe and transfer */
-			xfr->notify_received = 0;
-			xfr->notify_has_serial = 0;
-			xfr->notify_serial = 0;
-			if(!xfr_start_probe(xfr, env, NULL)) {
-				/* if we couldn't start it, already in
-				 * progress; restore notify serial,
-				 * while xfr still locked */
-				xfr->notify_received = 1;
-				xfr->notify_has_serial = has_sr;
-				xfr->notify_serial = sr;
-				lock_basic_unlock(&xfr->lock);
-			}
-			return;
-		} else {
-			/* pick up the nextprobe task and wait (normail wait time) */
-			if(xfr->task_nextprobe->worker == NULL)
-				xfr_set_timeout(xfr, env, 0, 0);
-		}
-		lock_basic_unlock(&xfr->lock);
+		xfr_transfer_succeeded(xfr, env);
 		return;
 	}
 	/* processing failed */
 	/* when done, delete data from list */
 	auth_chunks_delete(xfr->task_transfer);
 	if(xfr->task_transfer->content_refused) {
-		/* the content itself was refused: another address would
-		 * serve the same, wait for the retry time */
-		xfr->task_transfer->content_refused = 0;
-		xfr->task_nextprobe->refused_wait = 1;
-		xfr->task_transfer->scan_specific = NULL;
-		xfr->task_transfer->scan_target = NULL;
-		xfr->task_transfer->scan_addr = NULL;
-		xfr->task_transfer->lookup_target = NULL;
+		xfr_transfer_refused(xfr);
 	} else if(ixfr_fail) {
 		xfr->task_transfer->ixfr_fail = 1;
 	} else {
@@ -6795,6 +6947,9 @@ process_list_end_transfer(struct auth_xfer* xfr, struct module_env* env, char* e
 	}
 	xfr_transfer_nexttarget_or_end(xfr, env);
 }
+
+static int auth_xfer_transfer_time_taken(struct auth_xfer* xfr,
+	struct module_env* env);
 
 /** callback for the task_transfer timer */
 void
@@ -6813,6 +6968,17 @@ auth_xfer_transfer_timer_callback(void* arg)
 
 	verbose(VERB_ALGO, "xfr stopped, connection timeout to %s",
 		xfr->task_transfer->master->host);
+	if(xfr->task_transfer->master->http && xfr->max_transfer_time > 0 &&
+		auth_xfer_transfer_time_taken(xfr, env) >=
+		xfr->max_transfer_time) {
+		char zname[LDNS_MAX_DOMAINLEN];
+		dname_str(xfr->name, zname);
+		log_err("auth zone %s transfer http %s/%s exceeded %u msec "
+			"total running time, aborting", zname,
+			xfr->task_transfer->master->host,
+			xfr->task_transfer->master->file,
+			(unsigned)xfr->max_transfer_time);
+	}
 
 	/* see if IXFR caused the failure, if so, try AXFR */
 	if(xfr->task_transfer->on_ixfr) {
@@ -6994,7 +7160,7 @@ auth_xfer_transfer_http_callback(struct comm_point* c, void* arg, int err,
 	if(sldns_buffer_limit(c->buffer) > 0) {
 		verbose(VERB_ALGO, "auth zone http queued up %d bytes",
 			(int)sldns_buffer_limit(c->buffer));
-		if(!xfer_link_data(c->buffer, xfr)) {
+		if(!xfer_link_http_data(c->buffer, xfr)) {
 			verbose(VERB_ALGO, "http stopped to %s, malloc failed",
 				xfr->task_transfer->master->host);
 			goto failed;
@@ -7007,6 +7173,17 @@ auth_xfer_transfer_http_callback(struct comm_point* c, void* arg, int err,
 				zname, xfr->task_transfer->master->host,
 				xfr->task_transfer->master->file,
 				(unsigned)xfr->max_transfer_size);
+			if(xfr->isadblock) {
+				/* a list over the size limit is refused
+				 * content; asking again soon gets it again */
+				auth_chunks_delete(xfr->task_transfer);
+				if(repinfo) repinfo->c = NULL;
+				comm_point_delete(xfr->task_transfer->cp);
+				xfr->task_transfer->cp = NULL;
+				xfr_transfer_refused(xfr);
+				xfr_transfer_nexttarget_or_end(xfr, env);
+				return 0;
+			}
 			goto failed;
 		}
 	}
@@ -7019,7 +7196,9 @@ auth_xfer_transfer_http_callback(struct comm_point* c, void* arg, int err,
 				the routine calling this callback */
 		cp = xfr->task_transfer->cp;
 		xfr->task_transfer->cp = NULL;
-		process_list_end_transfer(xfr, env,
+		if(cp->http_not_modified)
+			process_not_modified(xfr, env);
+		else process_list_end_transfer(xfr, env,
 			(  xfr->task_transfer->master->http && cp->etag[0]
 			?  cp->etag : NULL));
 		comm_point_delete(cp);
@@ -7071,6 +7250,8 @@ xfr_start_transfer(struct auth_xfer* xfr, struct module_env* env,
 	log_assert(xfr->task_transfer->chunks_last == NULL);
 	xfr->task_transfer->worker = env->worker;
 	xfr->task_transfer->env = env;
+	/* a refusal of an earlier (forced) transfer is not about this one */
+	xfr->task_nextprobe->refused_wait = 0;
 
 	/* init transfer process */
 	/* find that master in the transfer's list of masters? */
@@ -7872,6 +8053,7 @@ auth_xfer_new(struct auth_zone* z)
 	xfr->dclass = z->dclass;
 	xfr->max_transfer_size = z->max_transfer_size;
 	xfr->max_transfer_time = z->max_transfer_time;
+	xfr->isadblock = z->isadblock;
 
 	xfr->task_nextprobe = (struct auth_nextprobe*)calloc(1,
 		sizeof(struct auth_nextprobe));
@@ -8834,6 +9016,7 @@ static void auth_zone_zonemd_fail(struct auth_zone* z, struct module_env* env,
 	/* expired means the zone gives servfail and is not used by
 	 * lookup if fallback_enabled*/
 	z->zone_expired = 1;
+	z->etag[0] = 0; /* a 304 must not confirm this content */
 }
 
 /**

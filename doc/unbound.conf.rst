@@ -5358,11 +5358,19 @@ Example:
     address (``127.0.0.1``, ``[::1]``, a local mirror), not a host name.
     A :ref:`zonefile<unbound.conf.adblock.zonefile>` is needed with a url.
 
-    The list is downloaded again every 24 hours (after a refused or failed
-    download, after an hour); ``unbound-control auth_zone_transfer <name>``
-    downloads it now.
-    A response must be ``HTTP/1.0`` or ``HTTP/1.1`` with a 2xx status, and
-    have a Content-Length or be chunked.
+    The list is downloaded again every 24 hours. After a refused download
+    (also one over the size limit) the next try is an hour or more later;
+    after a failed one (no answer, an error status, too slow) it is an hour
+    or more later while a list is in use, and a few seconds later, then
+    twice as long each time (up to a day), while none is.
+    ``unbound-control auth_zone_transfer <name>`` downloads it now; that
+    does not move the next scheduled download.
+    A response must be ``HTTP/1.0`` or ``HTTP/1.1`` with a 2xx status
+    (interim 1xx responses are skipped; a 304 answers the ETag of the list
+    in use and keeps it).
+    A body without Content-Length or chunked encoding ends when the server
+    closes the connection; over https only a TLS close_notify ends it, a
+    connection that just drops is a failed download.
 
 
 @@UAHL@unbound.conf.adblock@zonefile@@: *<filename>*

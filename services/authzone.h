@@ -311,6 +311,8 @@ struct auth_xfer {
 	int max_transfer_time;
 	/** the zone is an rpz zone */
 	int is_rpz;
+	/** the zone carries an adblock list (copy of auth_zone isadblock) */
+	int isadblock;
 	/** the number of IXFRs since the last full transfer. */
 	int num_ixfrs;
 };
@@ -520,6 +522,9 @@ struct auth_chunk {
 	uint8_t* data;
 	/** length of allocated data */
 	size_t len;
+	/** for http data: allocated size of data, len of it is in use;
+	 * 0 when the data is exactly len */
+	size_t cap;
 };
 
 /**
