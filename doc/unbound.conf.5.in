@@ -160,6 +160,9 @@ structured binary log format for DNS software.
 .B \fI\%rpz:\fP
 Configuration for Response Policy Zones that allows for DNS filtering.
 Requires the \fBrespip\fP module.
+.TP
+.B \fI\%adblock:\fP
+DNS filtering with AdGuard / Adblock filter lists, built in.
 .UNINDENT
 .UNINDENT
 .UNINDENT
@@ -4129,6 +4132,23 @@ Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
+.B adblock\-log: \fI<yes or no>\fP 
+Log the queries that an \fBadblock:\fP list blocks, with the client, the
+list and the rule.
+.sp
+Default: \fBno\fP
+.UNINDENT
+.INDENT 0.0
+.TP
+.B adblock\-ttl: \fI<seconds>\fP 
+The TTL of the answers to queries that an \fBadblock:\fP list blocks.
+With \fBede: yes\fP they also carry the Extended DNS Error \fICode 15 \-
+Blocked\fP.
+.sp
+Default: \fB10\fP
+.UNINDENT
+.INDENT 0.0
+.TP
 .B ede\-serve\-expired: \fI<yes or no>\fP 
 If enabled, Unbound will attach an Extended DNS Error (\fI\%RFC 8914\fP) \fICode 3
 \- Stale Answer\fP as EDNS0 option to the expired response.
@@ -5947,6 +5967,126 @@ Default: \fBno\fP
 Enable to log forwarder response messages.
 .sp
 Default: \fBno\fP
+.UNINDENT
+.SH ADBLOCK LIST OPTIONS
+.sp
+These options are part of the \fBadblock:\fP section.
+.sp
+Each \fBadblock:\fP clause loads a DNS filter list in AdGuard / Adblock
+syntax, for example the AdGuard DNS filter, and Unbound checks every client
+query against all the lists together, the way AdGuard DNS does (the
+semantics of urlfilter v0.23.4 with AdGuard Home v1.0.2).
+No module is needed in the \fBmodule\-config\fP.
+.sp
+A query is checked by its name.
+When a block rule decides, the query is answered with \fB0.0.0.0\fP (type
+A), \fB::\fP (type AAAA), an empty answer (type HTTPS) or NODATA with an SOA
+(other types), with the TTL of \fBadblock\-ttl\fP.
+When no rule decides, the answer is checked: every CNAME target, A and AAAA
+address and HTTPS address hint in the answer section; one that is blocked
+blocks the query.
+An exception (\fB@@\fP) that matches the query name lets it through without
+the answer check.
+The checks are made after \fBlocal\-zone\fP and before the cache, for every
+client query, also for answers from the cache.
+.sp
+Supported: hosts\-file lines and plain domain names (an exact match), network
+rules with \fB||\fP, \fB|\fP, \fB^\fP, \fB*\fP and \fB@@\fP, regular
+expression rules \fB/.../\fP (RE2 syntax, needs \fBconfigure
+\-\-with\-libpcre2\fP), and the modifiers \fB$important\fP,
+\fB$badfilter\fP, \fB$dnstype\fP, \fB$denyallow\fP, \fB$client\fP
+(addresses and netblocks) and \fB$ctag\fP.
+Not supported (the rule is not used): \fB$dnsrewrite\fP, and
+\fB$denyallow\fP with \fBname.*\fP entries.
+Rules for browsers (cosmetic rules, content types, \fB$third\-party\fP and
+the like) are not used for DNS, as in AdGuard DNS.
+.sp
+A list with a \fBurl\fP is downloaded, and it is not trusted: from such a
+list, rules restricted to clients or types (\fB$client\fP, \fB$dnstype\fP,
+\fB$ctag\fP, \fB$denyallow\fP) and rules on a whole top\-level domain are not
+used, and hosts lines answer \fB0.0.0.0\fP or \fB::\fP (\fB127.0.0.1\fP and
+\fB::1\fP are kept), never another address.
+A list with only a zonefile is the operator\(aqs own and keeps all of the
+semantics.
+.sp
+Every list is checked before it is used, and a list that fails a check is
+refused while the list loaded before stays in use (the reason is logged).
+Refused are: lists larger than 32 MB, 2 million lines or 1 million rules;
+content that is HTML, JSON or has NUL bytes; lists where more than a quarter
+of the rule lines cannot be parsed; lists without a rule; lists with more
+than 5000 pattern rules or 64 regular expression rules (they are checked on
+every query); a regular expression that backtracks to its limit on a crafted
+name; and lists that block, or have an exception for, names and addresses no
+real blocklist blocks (random names under 40 top\-level domains,
+\fBexample.com\fP and documentation addresses).
+After a refused download, the next download is after the retry time.
+.sp
+Names in local zones, forward zones, stub zones, auth zones,
+\fBprivate\-domain\fP and \fBdomain\-insecure\fP, the TLS names of
+forwarders and the hosts of the adblock urls are never blocked, also not
+through their answers.
+.sp
+Example:
+.INDENT 0.0
+.INDENT 3.5
+.sp
+.nf
+.ft C
+server:
+    tls\-system\-cert: yes
+    adblock\-log: yes
+adblock:
+    name: "adguard"
+    url: "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt"
+    zonefile: "/var/lib/unbound/adguard.txt"
+.ft P
+.fi
+.UNINDENT
+.UNINDENT
+.INDENT 0.0
+.TP
+.B name: \fI<name>\fP 
+Name of the list, in the log and in \fBunbound\-control\fP commands such as
+\fBauth_zone_transfer\fP and \fBauth_zone_reload\fP.
+It is a domain name, and it may not be the name of another
+\fBauth\-zone:\fP, \fBrpz:\fP or \fBadblock:\fP clause.
+The list is carried by an auth zone of that name, which is never served or
+consulted.
+.UNINDENT
+.INDENT 0.0
+.TP
+.B url: \fI<url>\fP 
+Where to download the list.
+With an \fBhttps\fP url, \fBtls\-system\-cert\fP or \fBtls\-cert\-bundle\fP
+must be set, so that the certificate and the host name are verified.
+A plain \fBhttp\fP url is only taken for a loopback address (a local mirror).
+A \fBzonefile\fP is needed with a url.
+.sp
+The list is downloaded again every 24 hours (after a refused or failed
+download, after an hour); \fBunbound\-control auth_zone_transfer <name>\fP
+downloads it now.
+A response must have a Content\-Length or be chunked.
+.UNINDENT
+.INDENT 0.0
+.TP
+.B zonefile: \fI<filename>\fP 
+The file with the list.
+With a url, the last good download is written to it and read at start, so
+that the list is in use before the first download.
+Replace the file and run \fBunbound\-control auth_zone_reload <name>\fP to
+load another copy.
+.UNINDENT
+.INDENT 0.0
+.TP
+.B max\-transfer\-size: \fI<bytes>\fP 
+The download is stopped at this size; at most and by default 32 MB.
+.UNINDENT
+.INDENT 0.0
+.TP
+.B max\-transfer\-time: \fI<milliseconds>\fP 
+The download is stopped after this time.
+.sp
+Default: \fB0\fP (no limit)
 .UNINDENT
 .SH RESPONSE POLICY ZONE OPTIONS
 .sp
