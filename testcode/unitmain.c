@@ -1558,6 +1558,7 @@ main(int argc, char* argv[])
 	localzone_test();
 	mesh_test();
 	doh_test();
+	adblock_test();
 #ifdef CLIENT_SUBNET
 	ecs_test();
 #endif /* CLIENT_SUBNET */

@@ -493,52 +493,33 @@ ab_name_str(const uint8_t* d, size_t dlen, char* out, size_t outlen)
 	return o;
 }
 
-/** an address as Go's net.IP.String prints it: dotted IPv4 (also for
- * an IPv4-mapped IPv6 address), else RFC 5952 compressed lowercase */
+/**
+ * An address as Go's net.IP.String prints it: dotted IPv4, also for an
+ * IPv4-mapped IPv6 address, else RFC 5952 (as inet_ntop). Some inet_ntop
+ * (macOS, glibc) print an address in ::/96 as ::a.b.c.d where Go prints
+ * hex groups, so that range is written here; checked against Go on macOS,
+ * glibc and musl.
+ * @return length, 0 on failure.
+ */
 static size_t
 ab_ip_str(int af, const uint8_t* a, char* out, size_t outlen)
 {
 	static const uint8_t mapped[12] = {0,0,0,0,0,0,0,0,0,0,0xff,0xff};
-	int i, best = -1, bestlen = 0, run = -1, runlen = 0;
-	size_t o = 0;
+	static const uint8_t zero[12] = {0,0,0,0,0,0,0,0,0,0,0,0};
+	int r;
 	if(af == AF_INET6 && memcmp(a, mapped, 12) == 0) {
 		af = AF_INET;
 		a += 12;
+	} else if(af == AF_INET6 && memcmp(a, zero, 12) == 0 &&
+		(a[12] | a[13]) != 0) {
+		r = snprintf(out, outlen, "::%x:%x",
+			(unsigned)((a[12]<<8) | a[13]),
+			(unsigned)((a[14]<<8) | a[15]));
+		return (r > 0 && (size_t)r < outlen) ? (size_t)r : 0;
 	}
-	if(af == AF_INET)
-		return (size_t)snprintf(out, outlen, "%u.%u.%u.%u",
-			(unsigned)a[0], (unsigned)a[1], (unsigned)a[2],
-			(unsigned)a[3]);
-	/* longest run of zero groups, at least two, the first on a tie */
-	for(i = 0; i < 8; i++) {
-		if(a[2*i] == 0 && a[2*i+1] == 0) {
-			if(run < 0) {
-				run = i;
-				runlen = 0;
-			}
-			runlen++;
-			if(runlen > bestlen) {
-				best = run;
-				bestlen = runlen;
-			}
-		} else run = -1;
-	}
-	if(bestlen < 2)
-		best = -1;
-	for(i = 0; i < 8; i++) {
-		if(i == best) {
-			o += (size_t)snprintf(out + o, outlen - o, "::");
-			i += bestlen - 1;
-			continue;
-		}
-		if(o > 0 && out[o-1] != ':')
-			o += (size_t)snprintf(out + o, outlen - o, ":");
-		o += (size_t)snprintf(out + o, outlen - o, "%x",
-			(unsigned)((a[2*i]<<8) | a[2*i+1]));
-		if(o >= outlen)
-			return 0;
-	}
-	return o;
+	if(!inet_ntop(af, a, out, (socklen_t)outlen))
+		return 0;
+	return strlen(out);
 }
 
 /* --------------------------------------------------------- list parse */

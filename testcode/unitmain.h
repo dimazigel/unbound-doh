@@ -90,5 +90,7 @@ void doq_test(void);
 void doh_test(void);
 /** unit test for infra cache functions */
 void infra_test(void);
+/** unit test for the adblock filter engine */
+void adblock_test(void);
 
 #endif /* TESTCODE_UNITMAIN_H */
