@@ -16,8 +16,8 @@ TEMPFILE_NAME adblock_refused_good.list
 TEMPFILE_CONTENTS adblock_refused_good.list
 ! a list that passes the checks
 ||good.blocked.adtest^
-! a regex that backtracks a lot in PCRE2: bounded by the match limits
-/(a|aa)+$/
+! a regex that is cheap on any name
+/^good-rx[0-9]+\.adtest$/
 TEMPFILE_END
 ; refused: a rule that blocks a whole top-level domain
 adblock:
@@ -104,6 +104,16 @@ TEMPFILE_CONTENTS adblock_refused_bad-garbage.list
 ||junk2.adtest^$no-such-modifier
 ||junk3.adtest^$no-such-modifier
 TEMPFILE_END
+; refused: a regex that backtracks to its limit on a crafted name (a
+; client could make every query slow)
+adblock:
+	name: "bad-backtrack.adblock."
+	zonefile:
+TEMPFILE_NAME adblock_refused_bad-backtrack.list
+TEMPFILE_CONTENTS adblock_refused_bad-backtrack.list
+||probe9.blocked.adtest^
+/(a|aa)+$/
+TEMPFILE_END
 forward-zone:
 	name: "."
 	forward-addr: 216.0.0.1
@@ -113,6 +123,15 @@ SCENARIO_BEGIN Test adblock: lists that fail the checks are refused, the good on
 
 RANGE_BEGIN 0 1000
 	ADDRESS 216.0.0.1
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+probe9.blocked.adtest. IN A
+SECTION ANSWER
+probe9.blocked.adtest. 3600 IN A 10.0.0.9
+ENTRY_END
 ENTRY_BEGIN
 MATCH opcode qtype qname
 ADJUST copy_id
@@ -392,6 +411,24 @@ SECTION QUESTION
 probe8.blocked.adtest. IN A
 SECTION ANSWER
 probe8.blocked.adtest. 3600 IN A 10.0.0.8
+ENTRY_END
+
+; list bad-regex (a backtracking regex) is refused: its probe rule does
+; nothing
+STEP 86 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+probe9.blocked.adtest. IN A
+ENTRY_END
+STEP 87 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+probe9.blocked.adtest. IN A
+SECTION ANSWER
+probe9.blocked.adtest. 3600 IN A 10.0.0.9
 ENTRY_END
 
 ; names under .com are not blocked (||com^ refused)

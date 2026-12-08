@@ -904,9 +904,16 @@ ab_opt_client(char* val, struct ab_optstate* st)
 	int n, j;
 	st->n_cl_perm = st->n_cl_rest = st->n_name_perm = 0;
 	st->nclient = 0;
-	n = val ? ab_split_bar_noempty(val, v, 32) : 0;
-	if(n <= 0)
+	st->has_client = 0;
+	/* urlfilter parseClients: an empty value is an error, a value of
+	 * only separators ("|") gives no clients: no restriction */
+	if(!val || !*val)
 		return ab_opt_invalid;
+	n = ab_split_bar_noempty(val, v, 32);
+	if(n < 0)
+		return ab_opt_invalid;
+	if(n == 0)
+		return ab_opt_ok;
 	for(j = 0; j < n; j++) {
 		int cneg = (v[j][0] == '~');
 		char* c = v[j] + cneg;
@@ -1053,8 +1060,8 @@ ab_parse_opts(char* opts, int untrusted, uint32_t* flags,
 			for(j = 0; j < n && res == ab_opt_ok; j++) {
 				int tneg = (v[j][0] == '~');
 				char* t = v[j] + tneg;
-				if(!*t)
-					res = ab_opt_invalid;
+				/* urlfilter isValidCTag: an empty tag is valid
+				 * (it never matches, a client has no tags) */
 				for(w = t; *w && res == ab_opt_ok; w++)
 					if(!((*w >= 'a' && *w <= 'z') ||
 						(*w >= '0' && *w <= '9') ||
