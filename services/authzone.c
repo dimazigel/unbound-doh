@@ -2430,6 +2430,17 @@ auth_zones_cfg(struct auth_zones* az, struct config_auth* c)
 	z->for_downstream = c->for_downstream;
 	z->for_upstream = c->for_upstream;
 	z->fallback_enabled = c->fallback_enabled;
+	if(z->isadblock && !c->isadblock) {
+		/* a reload made the adblock: zone an ordinary one (same
+		 * name, so the zone is kept): its list goes, and the carrier
+		 * content is not zone data */
+		char nm[LDNS_MAX_DOMAINLEN];
+		dname_str(z->name, nm);
+		if(az->adblock)
+			(void)adblock_set_list(az->adblock, NULL, nm);
+		auth_zone_clear_data(z);
+		z->etag[0] = 0;
+	}
 	z->isadblock = c->isadblock;
 	z->adblock_engine = c->isadblock ? az->adblock : NULL;
 	if(z->isadblock) {
@@ -5574,13 +5585,16 @@ apply_http_adblock(struct auth_xfer* xfr, struct auth_zone* z, char* etag)
 		xfr->task_transfer->master->file);
 	if(!(l = adb_list_create(zname, 1))) {
 		log_err("out of memory");
-		return 2;
+		return 0;
 	}
 	for(chunk = xfr->task_transfer->chunks_first; chunk;
 		chunk = chunk->next) {
 		if(!adb_list_feed(l, chunk->data, chunk->len)) {
+			/* out of memory: a failure, not a refusal */
+			log_err("adblock list %s from %s: out of memory", zname,
+				src);
 			adb_list_delete(l);
-			return 2;
+			return 0;
 		}
 	}
 	r = az_adblock_install(z->adblock_engine, z, l, src,
@@ -5883,13 +5897,19 @@ xfr_process_chunk_list(struct auth_xfer* xfr, struct module_env* env,
 		if(r != 1) {
 			/* 2: an adblock list was refused, the zone (and the
 			 * list in use) are as they were */
-			if(r != 2) {
+			if(r == 2) {
+				xfr->task_transfer->content_refused = 1;
+			} else if(!z->isadblock) {
 				auth_zone_clear_data(z);
 				/* the content is gone: a 304 for its ETag
 				 * must not keep the empty zone */
 				z->etag[0] = 0;
 				xfr->have_zone = 0;
-			} else	xfr->task_transfer->content_refused = 1;
+			}
+			/* an adblock list that could not be built (out of
+			 * memory) leaves the list in use and its zone as
+			 * they were, it is tried again like a failed
+			 * download */
 			lock_rw_unlock(&z->lock);
 			verbose(VERB_ALGO, "http from %s: could not store data",
 				xfr->task_transfer->master->host);
