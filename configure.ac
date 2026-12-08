@@ -1647,6 +1647,34 @@ if test x_$withval = x_yes -o x_$withval != x_no; then
     ])
 fi
 
+# pcre2, for the regex rules of adblock: lists
+AC_ARG_WITH(libpcre2, AS_HELP_STRING([--with-libpcre2=path],[use libpcre2-8 for the regex rules of adblock: lists, optionally with its path.]),
+    [ ],[ withval="no" ])
+found_libpcre2="no"
+if test x_$withval = x_yes -o x_$withval != x_no; then
+   AC_MSG_CHECKING(for libpcre2-8)
+   if test x_$withval = x_ -o x_$withval = x_yes; then
+            withval="/usr/local /opt/local /usr/lib /usr/pkg /usr/sfw /usr /opt/homebrew"
+   fi
+   for dir in $withval ; do
+            if test -f "$dir/include/pcre2.h"; then
+		found_libpcre2="yes"
+		dnl assume /usr is in default path.
+		if test "$dir" != "/usr"; then
+                    CPPFLAGS="$CPPFLAGS -I$dir/include"
+		    LDFLAGS="$LDFLAGS -L$dir/lib"
+		fi
+		AC_MSG_RESULT(found in $dir)
+		AC_DEFINE([HAVE_PCRE2], [1], [Define this to use libpcre2-8 for the regex rules of adblock lists.])
+		LIBS="$LIBS -lpcre2-8"
+                break;
+            fi
+    done
+    if test x_$found_libpcre2 != x_yes; then
+	AC_MSG_ERROR([Could not find libpcre2-8, pcre2.h])
+    fi
+fi
+
 # nghttp2
 AC_ARG_WITH(libnghttp2, AS_HELP_STRING([--with-libnghttp2=path],[specify explicit path for libnghttp2.]),
     [ ],[ withval="no" ])

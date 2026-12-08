@@ -63,6 +63,8 @@
 #include "services/localzone.h"
 #include "util/data/dname.h"
 #include "respip/respip.h"
+#include "services/authzone.h"
+#include "adblock/adblock.h"
 #include "services/listen_dnsport.h"
 #include "util/timeval_func.h"
 
@@ -1535,6 +1537,34 @@ mesh_send_reply(struct mesh_state* m, int rcode, struct reply_info* rep,
 		rcode = LDNS_RCODE_SERVFAIL;
 		if(m->s.env->cfg->stat_extended)
 			m->s.env->mesh->ans_bogus++;
+	}
+	/* adblock lists: check the answer (CNAME targets, addresses) */
+	if(rep && rcode == LDNS_RCODE_NOERROR && m->s.env->auth_zones &&
+		m->s.env->auth_zones->adblock &&
+		m->s.env->auth_zones->adblock->num > 0) {
+		struct adblock* ab = m->s.env->auth_zones->adblock;
+		struct adblock_match am;
+		struct query_info qi = m->s.qinfo;
+		qi.qname = r->qname;
+		if(adblock_check_reply(ab, &qi, rep,
+			&r->query_reply.client_addr,
+			r->query_reply.client_addrlen,
+			&m->s.env->adblock_scratch, &am)) {
+			struct reply_info* b;
+			adblock_log_block(ab, &am, &qi,
+				&r->query_reply.client_addr,
+				r->query_reply.client_addrlen);
+			b = adblock_blocked_reply(ab, &qi, &am, m->s.region,
+				0);
+			if(b) {
+				rep = b;
+				if(ab->ede)
+					EDNS_OPT_LIST_APPEND_EDE(
+						&r->edns.opt_list_out,
+						m->s.region, LDNS_EDE_BLOCKED,
+						"");
+			} else rcode = LDNS_RCODE_SERVFAIL;
+		}
 	}
 	if(rep && rep->security == sec_status_secure)
 		secure = 1;

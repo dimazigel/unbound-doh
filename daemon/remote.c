@@ -6240,6 +6240,13 @@ auth_zones_swap(struct auth_zones* az, struct auth_zones* data)
 	az->rpz_first = data->rpz_first;
 	data->rpz_first = old_rpz_first;
 
+	/* the adblock engine holds the lists of the new adblock zones */
+	{
+		struct adblock* old_adblock = az->adblock;
+		az->adblock = data->adblock;
+		data->adblock = old_adblock;
+	}
+
 	/* The xtree is not swapped. This contains the auth_xfer elements
 	 * that contain tasks in progress, like zone transfers.
 	 * The unchanged zones can keep their tasks in the tree, and thus

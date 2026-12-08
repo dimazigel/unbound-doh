@@ -60,6 +60,7 @@
 #include "services/outside_network.h"
 #include "services/listen_dnsport.h"
 #include "services/mesh.h"
+#include "adblock/adblock.h"
 #include "sldns/rrdef.h"
 #include "sldns/pkthdr.h"
 #include "sldns/sbuffer.h"
@@ -74,6 +75,7 @@
 #include "validator/val_anchor.h"
 #include "validator/val_utils.h"
 #include <ctype.h>
+#include <sys/stat.h>
 
 /** bytes to use for NSEC3 hash buffer. 20 for sha1 */
 #define N3HASHBUFLEN 32
@@ -1638,6 +1640,136 @@ void auth_zone_clear_data(struct auth_zone* z)
 		rpz_clear(z->rpz);
 }
 
+/** SOA timers of the zone that carries an adblock list: a url: list is
+ * downloaded again every refresh, and retried after a failure */
+#define ADBLOCK_SOA_REFRESH 86400
+#define ADBLOCK_SOA_RETRY 3600
+#define ADBLOCK_SOA_EXPIRE 2592000
+
+/**
+ * Give the zone that carries an adblock list its only record, an SOA,
+ * which the transfer code needs for its timers.
+ * @param z: zone, locked, data cleared.
+ * @param refresh: SOA refresh, seconds.
+ * @return 0 on failure.
+ */
+static int
+az_adblock_soa(struct auth_zone* z, uint32_t refresh)
+{
+	char zname[LDNS_MAX_DOMAINLEN];
+	char line[LDNS_MAX_DOMAINLEN+128];
+	uint8_t rr[LDNS_MAX_DOMAINLEN+128];
+	size_t rr_len = sizeof(rr), dname_len = 0;
+	dname_str(z->name, zname);
+	snprintf(line, sizeof(line), "%s 3600 IN SOA localhost. "
+		"nobody.invalid. %u %u %u %u 3600", zname,
+		(unsigned)time(NULL), (unsigned)refresh,
+		(unsigned)ADBLOCK_SOA_RETRY, (unsigned)ADBLOCK_SOA_EXPIRE);
+	if(sldns_str2wire_rr_buf(line, rr, &rr_len, &dname_len, 3600,
+		NULL, 0, NULL, 0) != 0 ||
+		!az_insert_rr(z, rr, rr_len, dname_len, NULL)) {
+		log_err("adblock: cannot make SOA %s", line);
+		return 0;
+	}
+	return 1;
+}
+
+/**
+ * Finish a parsed adblock list and put it in the engine; the zone's data
+ * becomes just an SOA. A list without a single rule is refused and the
+ * loaded one stays.
+ * @param ab: the engine.
+ * @param z: the carrier zone, locked.
+ * @param l: parsed list, consumed.
+ * @param src: where it came from, for the log.
+ * @param refresh: SOA refresh to use.
+ * @return 1 on success, 2 when refused (nothing changed), 0 on failure.
+ */
+static int
+az_adblock_install(struct adblock* ab, struct auth_zone* z,
+	struct adb_list* l, const char* src, uint32_t refresh)
+{
+	struct adblock_stats stats;
+	char zname[LDNS_MAX_DOMAINLEN];
+	char why[512];
+	dname_str(z->name, zname);
+	if(!ab) {
+		adb_list_delete(l);
+		return 0;
+	}
+	if(!adb_list_finish(l, &stats)) {
+		adb_list_delete(l);
+		return 0;
+	}
+	adblock_log_stats(zname, src, &stats);
+	if(!adblock_validate_list(ab, l, why, sizeof(why))) {
+		log_err("adblock list %s from %s refused: %s; the list loaded "
+			"before stays in use", zname, src, why);
+		adb_list_delete(l);
+		return 2;
+	}
+	auth_zone_clear_data(z);
+	if(!az_adblock_soa(z, refresh)) {
+		adb_list_delete(l);
+		return 0;
+	}
+	if(!adblock_set_list(ab, l, zname))
+		return 0;
+	return 1;
+}
+
+/**
+ * Read the zonefile of a zone that carries an adblock list: the last good
+ * copy of the list, in Adblock syntax.
+ * @param z: zone, locked.
+ * @param in: open file.
+ * @param fname: its name.
+ * @return 0 on failure.
+ */
+static int
+az_adblock_read_file(struct auth_zone* z, FILE* in, const char* fname)
+{
+	struct adb_list* l;
+	uint8_t buf[16384];
+	size_t n;
+	uint32_t refresh = ADBLOCK_SOA_REFRESH;
+	struct stat st;
+	char zname[LDNS_MAX_DOMAINLEN];
+	int r;
+	dname_str(z->name, zname);
+	if(!(l = adb_list_create(zname))) {
+		log_err("out of memory");
+		return 0;
+	}
+	while((n = fread(buf, 1, sizeof(buf), in)) > 0) {
+		if(!adb_list_feed(l, buf, n)) {
+			adb_list_delete(l);
+			return 0;
+		}
+	}
+	if(ferror(in)) {
+		log_err("cannot read adblock list %s: %s", fname,
+			strerror(errno));
+		adb_list_delete(l);
+		return 0;
+	}
+	/* download again when the copy is a refresh old, counted from when
+	 * it was written, not from now */
+	if(fstat(fileno(in), &st) == 0) {
+		time_t age = time(NULL) - st.st_mtime;
+		if(age >= (time_t)ADBLOCK_SOA_REFRESH)
+			refresh = 60;
+		else if(age > 0)
+			refresh = ADBLOCK_SOA_REFRESH - (uint32_t)age;
+		if(refresh < 60)
+			refresh = 60;
+	}
+	r = az_adblock_install(z->adblock_engine, z, l, fname, refresh);
+	/* a copy without a usable rule is not an error at start: the
+	 * download replaces it */
+	return r != 0;
+}
+
 int
 auth_zone_read_zonefile(struct auth_zone* z, struct config_file* cfg)
 {
@@ -1677,6 +1809,13 @@ auth_zone_read_zonefile(struct auth_zone* z, struct config_file* cfg)
 			zfilename, n?n:"error", strerror(errno));
 		free(n);
 		return 0;
+	}
+
+	if(z->isadblock) {
+		/* the last good copy of an adblock list */
+		int r = az_adblock_read_file(z, in, zfilename);
+		fclose(in);
+		return r;
 	}
 
 	/* clear the data tree */
@@ -2244,6 +2383,14 @@ auth_zones_cfg(struct auth_zones* az, struct config_auth* c)
 	z->for_downstream = c->for_downstream;
 	z->for_upstream = c->for_upstream;
 	z->fallback_enabled = c->fallback_enabled;
+	z->isadblock = c->isadblock;
+	z->adblock_engine = c->isadblock ? az->adblock : NULL;
+	if(z->isadblock) {
+		/* never served, never consulted */
+		z->for_downstream = 0;
+		z->for_upstream = 0;
+		z->fallback_enabled = 0;
+	}
 	z->zonemd_check = c->zonemd_check;
 	z->zonemd_reject_absence = c->zonemd_reject_absence;
 	if(c->isrpz && !z->rpz){
@@ -2350,6 +2497,11 @@ az_delete_deleted_zones(struct auth_zones* az)
 			auth_xfer_delete(xfr);
 		}
 		(void)rbtree_delete(&az->ztree, &z->node);
+		if(z->isadblock && az->adblock) {
+			char nm[LDNS_MAX_DOMAINLEN];
+			dname_str(z->name, nm);
+			(void)adblock_set_list(az->adblock, NULL, nm);
+		}
 		auth_zone_delete(z, az);
 		z = next;
 	}
@@ -2367,6 +2519,12 @@ int auth_zones_apply_cfg(struct auth_zones* az, struct config_file* cfg,
 			log_warn("auth-zone without a name, skipped");
 			continue;
 		}
+		if(p->isadblock && !az->adblock) {
+			if(!(az->adblock = adblock_create())) {
+				log_err("out of memory");
+				return 0;
+			}
+		}
 		*is_rpz = (*is_rpz || p->isrpz);
 		if(!auth_zones_cfg(az, p)) {
 			log_err("cannot config auth zone %s", p->name);
@@ -2374,6 +2532,8 @@ int auth_zones_apply_cfg(struct auth_zones* az, struct config_file* cfg,
 		}
 	}
 	az_delete_deleted_zones(az);
+	if(az->adblock && !adblock_apply_cfg(az->adblock, cfg))
+		return 0;
 	if(readauth) {
 		if(!auth_zones_read_zones(az, cfg, env, mods))
 			return 0;
@@ -2475,6 +2635,7 @@ auth_xfer_del(rbnode_type* n, void* ATTR_UNUSED(arg))
 void auth_zones_delete(struct auth_zones* az)
 {
 	if(!az) return;
+	adblock_delete(az->adblock);
 	lock_rw_destroy(&az->lock);
 	lock_rw_destroy(&az->rpz_lock);
 	traverse_postorder(&az->ztree, auth_zone_del, NULL);
@@ -5251,7 +5412,48 @@ apply_axfr(struct auth_xfer* xfr, struct auth_zone* z,
 	return 1;
 }
 
-/** apply HTTP to zone in memory. z is locked. false on failure(mallocfail) */
+/** apply an HTTP download of an adblock list. z is locked.
+ * @return 1 on success, 0 on failure (malloc), 2 when the list is refused
+ *	and the zone and the list in use are as they were. */
+static int
+apply_http_adblock(struct auth_xfer* xfr, struct auth_zone* z, char* etag)
+{
+	struct adb_list* l;
+	struct auth_chunk* chunk;
+	char src[512];
+	char zname[LDNS_MAX_DOMAINLEN];
+	int r;
+	dname_str(z->name, zname);
+	snprintf(src, sizeof(src), "%s/%s", xfr->task_transfer->master->host,
+		xfr->task_transfer->master->file);
+	if(!(l = adb_list_create(zname))) {
+		log_err("out of memory");
+		return 2;
+	}
+	for(chunk = xfr->task_transfer->chunks_first; chunk;
+		chunk = chunk->next) {
+		if(!adb_list_feed(l, chunk->data, chunk->len)) {
+			adb_list_delete(l);
+			return 2;
+		}
+	}
+	r = az_adblock_install(z->adblock_engine, z, l, src,
+		ADBLOCK_SOA_REFRESH);
+	if(r != 1)
+		return r;
+	xfr->have_zone = 0;
+	xfr->serial = 0;
+	xfr->soa_zone_acquired = 0;
+	xfr->num_ixfrs = 0;
+	if(etag) {
+		verbose(VERB_ALGO, "etag %s stored", etag);
+		strlcpy(z->etag, etag, sizeof(z->etag));
+	}
+	return 1;
+}
+
+/** apply HTTP to zone in memory. z is locked. false on failure(mallocfail),
+ * 2 when an adblock list is refused and the zone is as it was. */
 static int
 apply_http(struct auth_xfer* xfr, struct auth_zone* z,
 	struct sldns_buffer* scratch_buffer, char* etag)
@@ -5288,6 +5490,9 @@ apply_http(struct auth_xfer* xfr, struct auth_zone* z,
 		log_info("auth zone http downloaded content preview: %s",
 			preview);
 	}
+
+	if(z->isadblock)
+		return apply_http_adblock(xfr, z, etag);
 
 	/* perhaps a little syntax check before we try to apply the data? */
 	if(!http_zonefile_syntax_check(xfr, scratch_buffer)) {
@@ -5528,8 +5733,12 @@ xfr_process_chunk_list(struct auth_xfer* xfr, struct module_env* env,
 
 	/* apply data */
 	if(xfr->task_transfer->master->http) {
-		if(!apply_http(xfr, z, env->scratch_buffer, etag)) {
-			auth_zone_clear_data(z);
+		int r = apply_http(xfr, z, env->scratch_buffer, etag);
+		if(r != 1) {
+			/* 2: an adblock list was refused, the zone (and the
+			 * list in use) are as they were */
+			if(r != 2)
+				auth_zone_clear_data(z);
 			lock_rw_unlock(&z->lock);
 			verbose(VERB_ALGO, "http from %s: could not store data",
 				xfr->task_transfer->master->host);

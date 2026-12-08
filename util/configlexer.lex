@@ -357,6 +357,9 @@ forward-https-upstream{COLON}	{ YDVAR(1, VAR_FORWARD_HTTPS_UPSTREAM) }
 forward-https-path{COLON}	{ YDVAR(1, VAR_FORWARD_HTTPS_PATH) }
 auth-zone{COLON}		{ YDVAR(0, VAR_AUTH_ZONE) }
 rpz{COLON}			{ YDVAR(0, VAR_RPZ) }
+adblock{COLON}			{ YDVAR(0, VAR_ADBLOCK) }
+adblock-log{COLON}		{ YDVAR(1, VAR_ADBLOCK_LOG) }
+adblock-ttl{COLON}		{ YDVAR(1, VAR_ADBLOCK_TTL) }
 tags{COLON}			{ YDVAR(1, VAR_TAGS) }
 rpz-action-override{COLON}	{ YDVAR(1, VAR_RPZ_ACTION_OVERRIDE) }
 rpz-cname-override{COLON}	{ YDVAR(1, VAR_RPZ_CNAME_OVERRIDE) }

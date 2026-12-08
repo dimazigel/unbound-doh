@@ -84,6 +84,9 @@ struct auth_zones {
 	/** rw lock for rpz linked list, needed when iterating or editing linked
 	 * list. */
 	lock_rw_type rpz_lock;
+	/** the adblock engine, with the lists of the adblock: zones, or
+	 * NULL when there are none. It has its own lock. */
+	struct adblock* adblock;
 };
 
 /**
@@ -127,6 +130,12 @@ struct auth_zone {
 	int zone_is_slave;
 	/** store etag */
 	char etag[128];
+	/** the zone carries an adblock filter list (adblock: clause); it is
+	 * never served or consulted, its content goes to az->adblock */
+	int isadblock;
+	/** for an adblock zone: the engine its list goes to (that of the
+	 * auth_zones it is in) */
+	struct adblock* adblock_engine;
 	/** for downstream: this zone answers queries towards the downstream
 	 * clients */
 	int for_downstream;
