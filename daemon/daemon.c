@@ -1097,8 +1097,12 @@ daemon_fork(struct daemon* daemon)
 		&daemon->use_rpz, daemon->env, &daemon->mods))
 		fatal_exit("auth_zones could not be setup");
 	/* names in local zones are never blocked by adblock lists */
-	if(daemon->env->auth_zones->adblock)
+	if(daemon->env->auth_zones->adblock) {
 		daemon->env->auth_zones->adblock->lz = daemon->local_zones;
+		daemon->env->auth_zones->adblock->views = daemon->env->views;
+		daemon->env->auth_zones->adblock->fwds = daemon->env->fwds;
+		daemon->env->auth_zones->adblock->hints = daemon->env->hints;
+	}
 
 	/* Set-up EDNS strings */
 	if(!edns_strings_apply_cfg(daemon->env->edns_strings, daemon->cfg))

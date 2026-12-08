@@ -91,6 +91,11 @@
 #include "util/log.h"
 #include "util/regional.h"
 #include "services/localzone.h"
+#include "services/view.h"
+#include "iterator/iter_fwd.h"
+#include "iterator/iter_hints.h"
+#include "iterator/iter_delegpt.h"
+#include "util/storage/dnstree.h"
 #include "util/config_file.h"
 #include "util/net_help.h"
 #include "util/data/msgreply.h"
@@ -299,6 +304,10 @@ struct adb_ctx {
 	socklen_t clientlen;
 	/** regex scratch */
 	struct adb_regex_scratch** sc;
+	/** validation: $badfilter cancels nothing, so that a list cannot
+	 * hide a rule from the checks with a $badfilter that another
+	 * matching $badfilter undoes at query time */
+	int nobadfilter;
 };
 
 /** a matching rule */
@@ -621,6 +630,95 @@ ab_cosmetic(const char* s)
 	return 0;
 }
 
+/** public suffixes of more than one label (a subset of the Public Suffix
+ * List: the common country second levels and large hosting suffixes): a
+ * downloaded list may not block or except one of them as a whole */
+static const char* ab_suffixes[] = {
+	"ac.ae", "ac.at", "ac.cn", "ac.id", "ac.il", "ac.in", "ac.jp",
+	"ac.kr", "ac.nz", "ac.th", "ac.uk", "ac.za", "akamaized.net",
+	"amazonaws.com", "appspot.com", "art.br", "asn.au", "azureedge.net",
+	"azurewebsites.net", "blogspot.com", "br.com", "cloudapp.net",
+	"cloudfront.net", "cn.com", "co.ae", "co.at", "co.id", "co.il",
+	"co.in", "co.jp", "co.ke", "co.kr", "co.nz", "co.th", "co.uk",
+	"co.za", "com.ar", "com.au", "com.bd", "com.br", "com.by", "com.cn",
+	"com.co", "com.ec", "com.eg", "com.es", "com.gr", "com.hk", "com.kw",
+	"com.kz", "com.lk", "com.mx", "com.my", "com.ng", "com.np", "com.pe",
+	"com.ph", "com.pk", "com.pl", "com.pt", "com.qa", "com.ru", "com.sa",
+	"com.sg", "com.tr", "com.tw", "com.ua", "com.ve", "com.vn", "de.com",
+	"ed.jp", "edu.au", "edu.br", "edu.cn", "edu.eg", "edu.es", "edu.gr",
+	"edu.hk", "edu.mx", "edu.my", "edu.ng", "edu.ph", "edu.pk", "edu.sa",
+	"edu.sg", "edu.tr", "edu.tw", "edu.vn", "eu.com", "eu.org",
+	"fastly.net", "firebaseapp.com", "firm.in", "gen.in", "gen.tr",
+	"github.io", "gitlab.io", "go.id", "go.jp", "go.kr", "go.th",
+	"gob.ar", "gob.es", "gob.mx", "gob.pe", "googleusercontent.com",
+	"gov.ae", "gov.au", "gov.br", "gov.cn", "gov.co", "gov.eg", "gov.gr",
+	"gov.hk", "gov.il", "gov.in", "gov.my", "gov.ng", "gov.ph", "gov.pk",
+	"gov.pt", "gov.sa", "gov.sg", "gov.tr", "gov.tw", "gov.ua", "gov.uk",
+	"gov.vn", "gov.za", "govt.nz", "gr.jp", "gv.at", "herokuapp.com",
+	"id.au", "idv.tw", "in.th", "in.ua", "ind.in", "jpn.com", "ltd.uk",
+	"me.uk", "msk.ru", "my.id", "ne.jp", "ne.kr", "net.ae", "net.ar",
+	"net.au", "net.br", "net.cn", "net.co", "net.hk", "net.il", "net.in",
+	"net.mx", "net.my", "net.nz", "net.pe", "net.ph", "net.pl", "net.ru",
+	"net.sa", "net.sg", "net.tr", "net.tw", "net.ua", "net.uk", "net.vn",
+	"net.za", "netlify.app", "nhs.uk", "nom.es", "or.at", "or.id",
+	"or.jp", "or.ke", "or.kr", "or.th", "org.ar", "org.au", "org.br",
+	"org.cn", "org.co", "org.es", "org.hk", "org.il", "org.in", "org.kz",
+	"org.mx", "org.my", "org.ng", "org.nz", "org.pe", "org.ph", "org.pk",
+	"org.pl", "org.pt", "org.ru", "org.sa", "org.sg", "org.tr", "org.tw",
+	"org.ua", "org.uk", "org.vn", "org.za", "pages.dev", "plc.uk",
+	"re.kr", "ru.com", "sa.com", "sch.uk", "spb.ru", "uk.com", "us.com",
+	"vercel.app", "web.app", "web.id", "web.za", "workers.dev", "za.com"
+};
+
+/** compare for bsearch of ab_suffixes */
+static int
+ab_suffix_cmp(const void* key, const void* elem)
+{
+	return strcmp((const char*)key, *(const char* const*)elem);
+}
+
+/**
+ * Is a name too wide for a downloaded list to block or except as a whole:
+ * a single label (a top-level domain), a public suffix of more labels, or
+ * a name with a numeric last label that is not an IPv4 address (||3.4^
+ * would match every answer address ending in .3.4).
+ * @param name: the name (any case), len long.
+ */
+static int
+ab_wide_name(const char* name, size_t len)
+{
+	char low[ADBLOCK_MAX_LINE+1];
+	const char* last;
+	size_t i, labels = 1, lastlen;
+	int lastnum = 1, allnum = 1;
+	if(len == 0 || len > ADBLOCK_MAX_LINE)
+		return 1;
+	ab_lower(low, name, len);
+	if(len > 0 && low[len-1] == '.')
+		low[--len] = 0;
+	if(len == 0)
+		return 1;
+	for(i = 0; i < len; i++)
+		if(low[i] == '.')
+			labels++;
+	if(labels == 1)
+		return 1;
+	if(bsearch(low, ab_suffixes, sizeof(ab_suffixes)/sizeof(ab_suffixes[0]),
+		sizeof(ab_suffixes[0]), ab_suffix_cmp))
+		return 1;
+	last = strrchr(low, '.') + 1;
+	lastlen = strlen(last);
+	for(i = 0; i < lastlen; i++)
+		if(last[i] < '0' || last[i] > '9')
+			lastnum = 0;
+	for(i = 0; i < len; i++)
+		if(low[i] != '.' && (low[i] < '0' || low[i] > '9'))
+			allnum = 0;
+	if(lastnum && !(allnum && labels == 4))
+		return 1;
+	return 0;
+}
+
 /** add a hosts entry */
 static int
 ab_add_host(struct adb_list* l, int af, const uint8_t* ip, const char* name,
@@ -633,7 +731,7 @@ ab_add_host(struct adb_list* l, int af, const uint8_t* ip, const char* name,
 	if(l->untrusted) {
 		/* a downloaded list blocks, it does not point names at
 		 * addresses of its choosing */
-		if(!memchr(name, '.', len)) {
+		if(ab_wide_name(name, len)) {
 			l->st.skip_tld++;
 			return 1;
 		}
@@ -1295,6 +1393,20 @@ ab_rule_new(struct adb_list* l, const char* line, size_t linelen,
 	return r;
 }
 
+/** collapse runs of '*' in a glob body (same match, fewer segments) */
+static void
+ab_collapse_stars(struct adb_rule* r)
+{
+	size_t i, o = 0;
+	for(i = 0; i < r->bodylen; i++) {
+		if(r->body[i] == '*' && o > 0 && r->body[o-1] == '*')
+			continue;
+		r->body[o++] = r->body[i];
+	}
+	r->body[o] = 0;
+	r->bodylen = o;
+}
+
 /** set the longest literal of a glob body (no '*', no '^') */
 static void
 ab_set_literal(struct adb_rule* r)
@@ -1406,10 +1518,24 @@ ab_network_line(struct adb_list* l, char* s, size_t len)
 			return;
 		}
 		r->flags = flags | R_MATCHALL;
+		if(l->untrusted) {
+			/* a downloaded list blocks and allows domains only */
+			ab_rule_free(r);
+			ab_opts_free(o);
+			l->st.skip_pattern++;
+			return;
+		}
 	} else if(plen > 1 && pat[0] == '/' && pat[plen-1] == '/') {
 		const char* err = NULL;
-		struct adb_regex* re = adb_regex_compile(pat + 1, plen - 2, 1,
-			&err);
+		struct adb_regex* re;
+		if(l->untrusted) {
+			/* a regex from a download could cover any set of names
+			 * while missing every check */
+			ab_opts_free(o);
+			l->st.skip_pattern++;
+			return;
+		}
+		re = adb_regex_compile(pat + 1, plen - 2, 1, &err);
 		if(!re) {
 			/* AdGuard keeps it, and it never matches */
 			verbose(VERB_ALGO, "adblock list %s: regex %s not "
@@ -1453,8 +1579,9 @@ ab_network_line(struct adb_list* l, char* s, size_t len)
 		if((f & R_DOUBLE) && blen >= 2 && b[blen-1] == '^' &&
 			!memchr(b, '*', blen-1) && !memchr(b, '^', blen-1) &&
 			!memchr(b, '|', blen-1)) {
-			if(l->untrusted && !memchr(b, '.', blen-1)) {
-				/* a whole top-level domain, from a download */
+			if(l->untrusted && ab_wide_name(b, blen-1)) {
+				/* a whole top-level domain or public suffix,
+				 * from a download */
 				ab_opts_free(o);
 				l->st.skip_tld++;
 				return;
@@ -1473,11 +1600,20 @@ ab_network_line(struct adb_list* l, char* s, size_t len)
 			l->st.domain++;
 			goto taken;
 		}
+		if(l->untrusted) {
+			/* a downloaded list blocks and allows domains only: a
+			 * pattern could cover any set of names (a top-level
+			 * domain, names of a shape) while missing every check */
+			ab_opts_free(o);
+			l->st.skip_pattern++;
+			return;
+		}
 		if(!(r = ab_rule_new(l, s, len, pat, plen, b, blen))) {
 			ab_opts_free(o);
 			return;
 		}
 		r->flags = f;
+		ab_collapse_stars(r);
 		ab_set_literal(r);
 		l->st.patterns++;
 	}
@@ -1544,9 +1680,9 @@ ab_line_end(struct adb_list* l)
 	l->linelen = 0;
 	l->toolong = 0;
 	if(l->st.lines > ADB_MAX_LINES)
-		ab_refuse(l, "too many lines");
+		ab_refuse(l, "has too many lines");
 	if(l->st.rules + l->st.hosts > ADB_MAX_RULES)
-		ab_refuse(l, "too many rules");
+		ab_refuse(l, "has too many rules");
 }
 
 int
@@ -1559,7 +1695,7 @@ adb_list_feed(struct adb_list* l, const uint8_t* data, size_t len)
 		return 1; /* the rest does not matter */
 	l->st.bytes += len;
 	if(l->st.bytes > ADB_MAX_BYTES) {
-		ab_refuse(l, "larger than the size limit");
+		ab_refuse(l, "is larger than the size limit");
 		return 1;
 	}
 	for(i = 0; i < len && !l->nomem && !l->refused[0]; i++) {
@@ -1913,7 +2049,7 @@ ab_glob_rule(struct adb_rule* r, struct adb_ctx* c)
 		c->urllen : c->hlen;
 	/* the pattern's longest literal must be in the subject (as
 	 * urlfilter's shortcut; it is required, so this changes nothing) */
-	if(r->litlen > 1 && !ab_contains(subj, n, r->lit, r->litlen))
+	if(r->litlen > 0 && !ab_contains(subj, n, r->lit, r->litlen))
 		return 0;
 	if(r->flags & R_DOUBLE) {
 		/* on H: at 0, or after a '.' that only [a-z0-9_.-] precede,
@@ -2124,7 +2260,7 @@ ab_eval(struct adb_list** lists, size_t num, struct adb_ctx* c,
 		int level;
 		if(r->flags & R_BADFILTER)
 			continue;
-		if(nb && bsame && ab_same_key(bkey, r))
+		if(nb && bsame && !c->nobadfilter && ab_same_key(bkey, r))
 			continue;
 		level = ab_level(r);
 		if(!best[level])
@@ -2186,18 +2322,67 @@ ab_eval(struct adb_list** lists, size_t num, struct adb_ctx* c,
 	return m->verdict;
 }
 
-/** is a wire name in a local zone of the daemon */
+/** is a wire name in a local zone of the daemon or of one of its views,
+ * or in a forward or stub zone other than the root; these are looked up
+ * live, so zones added with unbound-control count too */
 static int
 ab_in_local_zone(struct adblock* ab, uint8_t* qname, size_t qname_len)
 {
-	struct local_zone* z;
-	if(!ab->lz || !qname)
+	struct local_zone* z = NULL;
+	int labs, in = 0;
+	if(!qname)
 		return 0;
-	lock_rw_rdlock(&ab->lz->lock);
-	z = local_zones_lookup(ab->lz, qname, qname_len,
-		dname_count_labels(qname), LDNS_RR_CLASS_IN, 0, 0);
-	lock_rw_unlock(&ab->lz->lock);
-	return z != NULL;
+	labs = dname_count_labels(qname);
+	if(ab->lz) {
+		lock_rw_rdlock(&ab->lz->lock);
+		z = local_zones_lookup(ab->lz, qname, qname_len, labs,
+			LDNS_RR_CLASS_IN, 0, 0);
+		lock_rw_unlock(&ab->lz->lock);
+		if(z)
+			return 1;
+	}
+	if(ab->views) {
+		struct view* v;
+		/* lock order: views, view, local zones */
+		lock_rw_rdlock(&ab->views->lock);
+		RBTREE_FOR(v, struct view*, &ab->views->vtree) {
+			lock_rw_rdlock(&v->lock);
+			if(v->local_zones) {
+				lock_rw_rdlock(&v->local_zones->lock);
+				z = local_zones_lookup(v->local_zones, qname,
+					qname_len, labs, LDNS_RR_CLASS_IN, 0, 0);
+				lock_rw_unlock(&v->local_zones->lock);
+				if(z)
+					in = 1;
+			}
+			lock_rw_unlock(&v->lock);
+			if(in)
+				break;
+		}
+		lock_rw_unlock(&ab->views->lock);
+		if(in)
+			return 1;
+	}
+	if(ab->fwds) {
+		struct delegpt* dp;
+		lock_rw_rdlock(&ab->fwds->lock);
+		dp = forwards_lookup(ab->fwds, qname, LDNS_RR_CLASS_IN, 1);
+		in = dp && dp->namelabs > 1;
+		lock_rw_unlock(&ab->fwds->lock);
+		if(in)
+			return 1;
+	}
+	if(ab->hints) {
+		struct iter_hints_stub* st;
+		lock_rw_rdlock(&ab->hints->lock);
+		st = (struct iter_hints_stub*)name_tree_lookup(&ab->hints->tree,
+			qname, qname_len, labs, LDNS_RR_CLASS_IN);
+		in = st && st->dp && st->dp->namelabs > 1;
+		lock_rw_unlock(&ab->hints->lock);
+		if(in)
+			return 1;
+	}
+	return 0;
 }
 
 /** is the name protected (equal to or under a protected name) */
@@ -2240,6 +2425,7 @@ ab_ctx(struct adb_ctx* c, const char* h, size_t hlen, char* url,
 	c->client = client;
 	c->clientlen = clientlen;
 	c->sc = sc;
+	c->nobadfilter = 0;
 }
 
 /** check a name with the engine (lock held), not if protected */
@@ -2424,6 +2610,7 @@ ab_canary(struct adb_list* l, const char* name, int is_ip,
 		enum adblock_verdict v;
 		ab_ctx(&c, name, strlen(name), url, is_ip, types[i], NULL, 0,
 			sc);
+		c.nobadfilter = 1;
 		v = ab_eval(&l, 1, &c, &m);
 		if(v != adblock_none) {
 			char tp[16];
@@ -2773,13 +2960,18 @@ adblock_log_stats(const char* name, const char* src,
 		"%u rules (%u by domain, %u patterns, %u regex; %u "
 		"exceptions, %u $badfilter); not used: %u for a modifier, "
 		"%u unsupported, %u regex not compilable, %u invalid, %u too "
-		"long, %u cosmetic", name, src, (unsigned)s->lines,
+		"long, %u cosmetic; from a download: %u patterns and regex, "
+		"%u restricted to clients or types, %u on a whole top-level "
+		"domain or public suffix, %u hosts addresses made 0.0.0.0 / ::",
+		name, src, (unsigned)s->lines,
 		(unsigned)s->hosts, (unsigned)s->rules, (unsigned)s->domain,
 		(unsigned)s->patterns, (unsigned)s->regex,
 		(unsigned)s->exceptions, (unsigned)s->badfilter,
 		(unsigned)s->skip_modifier, (unsigned)s->skip_unsupported,
 		(unsigned)s->skip_regex, (unsigned)s->skip_invalid,
-		(unsigned)s->skip_long, (unsigned)s->cosmetic);
+		(unsigned)s->skip_long, (unsigned)s->cosmetic,
+		(unsigned)s->skip_pattern, (unsigned)s->skip_untrusted,
+		(unsigned)s->skip_tld, (unsigned)s->hosts_rewritten);
 }
 
 void

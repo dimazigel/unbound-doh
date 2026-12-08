@@ -6001,13 +6001,19 @@ Not supported (the rule is not used): \fB$dnsrewrite\fP, and
 Rules for browsers (cosmetic rules, content types, \fB$third\-party\fP and
 the like) are not used for DNS, as in AdGuard DNS.
 .sp
-A list with a \fBurl\fP is downloaded, and it is not trusted: from such a
-list, rules restricted to clients or types (\fB$client\fP, \fB$dnstype\fP,
-\fB$ctag\fP, \fB$denyallow\fP) and rules on a whole top\-level domain are not
-used, and hosts lines answer \fB0.0.0.0\fP or \fB::\fP (\fB127.0.0.1\fP and
-\fB::1\fP are kept), never another address.
+A list with a \fBurl\fP is downloaded, and it is not trusted: it blocks and
+allows domains only.
+From such a list, pattern and regular expression rules, rules restricted to
+clients or types (\fB$client\fP, \fB$dnstype\fP, \fB$ctag\fP,
+\fB$denyallow\fP), and rules on a whole top\-level domain, a public suffix
+(such as \fBco.uk\fP or \fBgithub.io\fP) or a partial address
+(\fB||3.4^\fP) are not used, and hosts lines answer \fB0.0.0.0\fP or
+\fB::\fP (\fB127.0.0.1\fP and \fB::1\fP are kept), never another address.
+Then a hacked list source can block specific names, but not a whole
+top\-level domain, names of a shape, or names for some clients or types.
+In the AdGuard DNS filter this leaves out 702 of about 202000 rules.
 A list with only a zonefile is the operator\(aqs own and keeps all of the
-semantics.
+semantics, pattern and regular expression rules included.
 .sp
 Every list is checked before it is used, and a list that fails a check is
 refused while the list loaded before stays in use (the reason is logged).
@@ -6059,13 +6065,15 @@ consulted.
 Where to download the list.
 With an \fBhttps\fP url, \fBtls\-system\-cert\fP or \fBtls\-cert\-bundle\fP
 must be set, so that the certificate and the host name are verified.
-A plain \fBhttp\fP url is only taken for a loopback address (a local mirror).
+A plain \fBhttp\fP url is only taken for a loopback address written as an
+address (\fB127.0.0.1\fP, \fB[::1]\fP, a local mirror), not a host name.
 A \fBzonefile\fP is needed with a url.
 .sp
 The list is downloaded again every 24 hours (after a refused or failed
 download, after an hour); \fBunbound\-control auth_zone_transfer <name>\fP
 downloads it now.
-A response must have a Content\-Length or be chunked.
+A response must be \fBHTTP/1.0\fP or \fBHTTP/1.1\fP with a 2xx status, and
+have a Content\-Length or be chunked.
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -6084,9 +6092,8 @@ The download is stopped at this size; at most and by default 32 MB.
 .INDENT 0.0
 .TP
 .B max\-transfer\-time: \fI<milliseconds>\fP 
-The download is stopped after this time.
-.sp
-Default: \fB0\fP (no limit)
+The download is stopped after this time; at most and by default 300000 (5
+minutes), also when the data keeps coming slowly.
 .UNINDENT
 .SH RESPONSE POLICY ZONE OPTIONS
 .sp

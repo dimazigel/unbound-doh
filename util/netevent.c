@@ -5250,22 +5250,42 @@ http_process_initial_header(struct comm_point* c)
 	verbose(VERB_ALGO, "http header: %s", line);
 	if(c->http_doh)
 		return http_process_initial_header_doh(c, line);
-	if(strncasecmp(line, "HTTP/1.1 ", 9) == 0) {
-		/* check returncode */
-		if(line[9] != '2') {
-			verbose(VERB_ALGO, "http bad status %s", line+9);
+	if(!c->http_doh_status_ok) {
+		/* the first line is the status line: HTTP/1.0 or HTTP/1.1
+		 * and a 2xx code; anything else (an error page, a redirect,
+		 * an unknown protocol) is not the content */
+		if(strncasecmp(line, "HTTP/1.", 7) != 0 ||
+			(line[7] != '0' && line[7] != '1') || line[8] != ' ' ||
+			line[9] != '2' || !HTTP_IS_DIGIT(line[10]) ||
+			!HTTP_IS_DIGIT(line[11]) ||
+			(line[12] != 0 && line[12] != ' ')) {
+			verbose(VERB_ALGO, "http bad status line %s", line);
 			return 0;
 		}
-	} else if(strncasecmp(line, "Content-Length: ", 16) == 0) {
+		c->http_doh_status_ok = 1;
+		return 1;
+	}
+	if(strncasecmp(line, "Content-Length: ", 16) == 0) {
 		if(!c->http_is_chunked) {
 			char* end = NULL;
 			long long cl;
 			errno = 0;
-			cl = strtoll(line+16, &end, 10);
-			if(end == line+16 || errno != 0 || cl < 0) {
-				verbose(VERB_ALGO, "http invalid Content-Length: " ARG_LL "d", cl);
+			cl = HTTP_IS_DIGIT(line[16]) ?
+				strtoll(line+16, &end, 10) : -1;
+			if(end == NULL || end == line+16 || errno != 0 ||
+				cl < 0 || !http_only_ws(end)) {
+				verbose(VERB_ALGO, "http invalid Content-Length: "
+					"%s", line+16);
 				return 0; /* reject */
 			}
+			/* RFC 9112 section 6.3: differing values are an
+			 * error */
+			if(c->http_doh_cl_seen && c->http_doh_cl != cl) {
+				verbose(VERB_ALGO, "http conflicting "
+					"Content-Length headers");
+				return 0;
+			}
+			c->http_doh_cl = cl;
 			c->tcp_byte_count = (size_t)cl;
 			c->http_doh_cl_seen = 1;
 		}
@@ -5370,8 +5390,10 @@ http_nonchunk_segment(struct comm_point* c)
 	size_t remainbufferlen;
 	size_t got_now = sldns_buffer_limit(c->buffer);
 	if(c->tcp_byte_count <= got_now) {
-		/* done, this is the last data fragment */
+		/* done, this is the last data fragment; bytes after the
+		 * Content-Length are not part of the body */
 		c->http_stored = 0;
+		sldns_buffer_set_limit(c->buffer, c->tcp_byte_count);
 		sldns_buffer_set_position(c->buffer, 0);
 		fptr_ok(fptr_whitelist_comm_point(c->callback));
 		(void)(*c->callback)(c, c->cb_arg, NETEVENT_DONE, NULL);

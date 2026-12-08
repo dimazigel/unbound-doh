@@ -6906,8 +6906,12 @@ fr_reload_config(struct fast_reload_thread* fr, struct config_file* newcfg,
 	daemon->use_response_ip = ct->use_response_ip;
 	daemon->use_rpz = ct->use_rpz;
 	auth_zones_swap(env->auth_zones, ct->auth_zones);
-	if(env->auth_zones->adblock)
+	if(env->auth_zones->adblock) {
 		env->auth_zones->adblock->lz = daemon->local_zones;
+		env->auth_zones->adblock->views = env->views;
+		env->auth_zones->adblock->fwds = env->fwds;
+		env->auth_zones->adblock->hints = env->hints;
+	}
 	edns_strings_swap_tree(env->edns_strings, ct->edns_strings);
 	anchors_swap_tree(env->anchors, ct->anchors);
 #ifdef USE_CACHEDB

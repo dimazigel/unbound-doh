@@ -332,6 +332,9 @@ struct auth_nextprobe {
 
 	/** increasing backoff for failures */
 	time_t backoff;
+	/** the last transfer's content was refused (an adblock list that
+	 * failed its checks): wait the retry time, also without a zone */
+	int refused_wait;
 	/** Timeout for next probe (for SOA) */
 	time_t next_probe;
 	/** timeout callback for next_probe or expiry(if that is sooner).

@@ -1488,8 +1488,9 @@ remote-control:
 # A url: list is downloaded every 24 hours (https needs tls-system-cert or
 # tls-cert-bundle; plain http only from loopback), checked, and refused if
 # it fails a check; zonefile: keeps the last good copy. A downloaded list
-# cannot restrict rules to clients or types, block a whole top-level domain
-# or answer with addresses of its own.
+# blocks and allows domains only: no pattern or regex rules, no rules for
+# some clients or types, none on a whole top-level domain or public suffix,
+# no addresses of its own. A zonefile-only list keeps all the semantics.
 # adblock:
 #     name: "adguard"
 #     url: "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt"

@@ -5295,12 +5295,18 @@ Rules for browsers (cosmetic rules, content types, ``$third-party`` and the
 like) are not used for DNS, as in AdGuard DNS.
 
 A list with a :ref:`url<unbound.conf.adblock.url>` is downloaded, and it is
-not trusted: from such a list, rules restricted to clients or types
-(``$client``, ``$dnstype``, ``$ctag``, ``$denyallow``) and rules on a whole
-top-level domain are not used, and hosts lines answer ``0.0.0.0`` or ``::``
-(``127.0.0.1`` and ``::1`` are kept), never another address.
+not trusted: it blocks and allows domains only.
+From such a list, pattern and regular expression rules, rules restricted to
+clients or types (``$client``, ``$dnstype``, ``$ctag``, ``$denyallow``), and
+rules on a whole top-level domain, a public suffix (such as ``co.uk`` or
+``github.io``) or a partial address (``||3.4^``) are not used, and hosts lines
+answer ``0.0.0.0`` or ``::`` (``127.0.0.1`` and ``::1`` are kept), never
+another address.
+Then a hacked list source can block specific names, but not a whole
+top-level domain, names of a shape, or names for some clients or types.
+In the AdGuard DNS filter this leaves out 702 of about 202000 rules.
 A list with only a zonefile is the operator's own and keeps all of the
-semantics.
+semantics, pattern and regular expression rules included.
 
 Every list is checked before it is used, and a list that fails a check is
 refused while the list loaded before stays in use (the reason is logged).
@@ -5348,13 +5354,15 @@ Example:
     With an ``https`` url, :ref:`tls-system-cert<unbound.conf.tls-system-cert>`
     or :ref:`tls-cert-bundle<unbound.conf.tls-cert-bundle>` must be set, so
     that the certificate and the host name are verified.
-    A plain ``http`` url is only taken for a loopback address (a local mirror).
+    A plain ``http`` url is only taken for a loopback address written as an
+    address (``127.0.0.1``, ``[::1]``, a local mirror), not a host name.
     A :ref:`zonefile<unbound.conf.adblock.zonefile>` is needed with a url.
 
     The list is downloaded again every 24 hours (after a refused or failed
     download, after an hour); ``unbound-control auth_zone_transfer <name>``
     downloads it now.
-    A response must have a Content-Length or be chunked.
+    A response must be ``HTTP/1.0`` or ``HTTP/1.1`` with a 2xx status, and
+    have a Content-Length or be chunked.
 
 
 @@UAHL@unbound.conf.adblock@zonefile@@: *<filename>*
@@ -5370,9 +5378,8 @@ Example:
 
 
 @@UAHL@unbound.conf.adblock@max-transfer-time@@: *<milliseconds>*
-    The download is stopped after this time.
-
-    Default: ``0`` (no limit)
+    The download is stopped after this time; at most and by default 300000
+    (5 minutes), also when the data keeps coming slowly.
 
 
 .. _unbound.conf.rpz:

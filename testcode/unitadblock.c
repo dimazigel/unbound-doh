@@ -1394,13 +1394,16 @@ engine_test(void)
 	GROUP_DONE();
 }
 
+/** validate as a local (trusted) list instead of a downloaded one */
+static int validate_trusted = 0;
+
 /** validate a list text against an engine; @return 1 if accepted */
 static int
 validate_text(struct adblock* ab, const char* name, const char* text,
 	size_t len, char* why, size_t whylen)
 {
-	/* validation is for downloaded (untrusted) lists */
-	struct adb_list* l = adb_list_create(name, 1);
+	/* a downloaded (untrusted) list, unless validate_trusted */
+	struct adb_list* l = adb_list_create(name, !validate_trusted);
 	int ok;
 	unit_assert(l);
 	(void)adb_list_feed(l, (const uint8_t*)text, len);
@@ -1491,6 +1494,9 @@ validate_test(void)
 	ok = validate_text(ab, "other", s, strlen(s), why, sizeof(why));
 	CHK(ok, "other list name, small: %s", why);
 	free(s);
+	/* the checks below are for a local (trusted) list, which keeps
+	 * pattern and regex rules; a downloaded list drops those */
+	validate_trusted = 1;
 	/* scanned rules cost time on every query: capped */
 	if(adb_regex_available()) {
 		s = gen_rules(65, "/^rx%u\\.tracker\\.test$/\n");
@@ -1507,11 +1513,8 @@ validate_test(void)
 	ACCEPTED(NULL, s);
 	free(s);
 	/* canaries: rules that block what no real blocklist blocks */
-	/* restricted rules and whole-TLD rules are dropped from a
-	 * downloaded list (see the gaps group), so the list is accepted */
-	ACCEPTED(NULL, "||a.tracker.test^\n*$dnstype=A\n");
-	ACCEPTED(NULL, "||a.tracker.test^\n*$dnstype=TXT\n");
-	ACCEPTED(NULL, "||a.tracker.test^\n||com^\n");
+	REFUSED(NULL, "||a.tracker.test^\n*$dnstype=A\n", "it blocks");
+	REFUSED(NULL, "||a.tracker.test^\n||com^\n", "it blocks");
 	REFUSED(NULL, "||a.tracker.test^\n||co.uk^\n", "it blocks");
 	REFUSED(NULL, "||a.tracker.test^\n.com^\n", "it blocks");
 	REFUSED(NULL, "||a.tracker.test^\n0.0.0.0 example.com\n",
@@ -1519,16 +1522,70 @@ validate_test(void)
 	REFUSED(NULL, "||a.tracker.test^\nexample.org\n", "it blocks");
 	REFUSED(NULL, "||a.tracker.test^\n||192.0.2.1^\n", "it blocks");
 	REFUSED(NULL, "||a.tracker.test^\n|2001:db8::1|\n", "it blocks");
-	ACCEPTED(NULL, "||a.tracker.test^\n$client=~192.0.2.1\n");
-	ACCEPTED(NULL, "||a.tracker.test^\n*$denyallow=tracker.test\n");
-	ACCEPTED(NULL, "||a.tracker.test^\n*$ctag=~dev\n");
 	REFUSED(NULL, "||a.tracker.test^\n||www.*.com^\n", "it blocks");
+	/* a $badfilter cannot hide a rule from the checks */
+	REFUSED(NULL, "||a.tracker.test^\n.com^\n.com^$badfilter\n",
+		"it blocks");
 	if(adb_regex_available()) {
 		REFUSED(NULL, "||a.tracker.test^\n/./\n", "it blocks");
 		REFUSED(NULL, "||a.tracker.test^\n/^[a-z0-9]/\n", "it blocks");
 		REFUSED(NULL, "||a.tracker.test^\n/\\.com$/\n", "it blocks");
 		REFUSED(NULL, "||a.tracker.test^\n/^\\d+\\.\\d+/\n",
 			"it blocks");
+	}
+	validate_trusted = 0;
+	/* a downloaded list blocks and allows domains only: patterns,
+	 * regex, restricted rules, whole top-level domains, public
+	 * suffixes and partial addresses are dropped, so these lists are
+	 * accepted and the dropped rules do nothing */
+	{
+		static const char* dropped[] = {
+			"||a.tracker.test^\n*$dnstype=A\n",
+			"||a.tracker.test^\n||com^\n",
+			"||a.tracker.test^\n||co.uk^\n",
+			"||a.tracker.test^\n||github.io^\n",
+			"||a.tracker.test^\n||3.4^\n",
+			"||a.tracker.test^\n.com^\n",
+			"||a.tracker.test^\n.fi^\n",
+			"||a.tracker.test^\n||www.*.com^\n",
+			"||a.tracker.test^\n|2001:db8::1|\n",
+			"||a.tracker.test^\n@@.top^\n",
+			"||a.tracker.test^\n/./\n",
+			"||a.tracker.test^\n/\\.[a-z]{6,}$/\n",
+			"||a.tracker.test^\n$client=~192.0.2.1\n",
+			"||a.tracker.test^\n*$denyallow=tracker.test\n",
+			"||a.tracker.test^\n*$ctag=~dev\n",
+			NULL};
+		static const char* names[] = {"www.example.com", "yle.fi",
+			"x.top", "bbc.co.uk", "user.github.io", "sub.3.4",
+			"www.example.online", NULL};
+		struct adblock_match m;
+		struct adblock* dab;
+		int k, j;
+		for(k = 0; dropped[k]; k++) {
+			struct adblock_stats dst;
+			ACCEPTED(NULL, dropped[k]);
+			dab = adblock_create();
+			add_list_dl(dab, "dl", dropped[k], &dst);
+			for(j = 0; names[j]; j++)
+				CHK(qry(dab, names[j], T_A, "10.1.2.3", &m) ==
+					adblock_none, "%s: %s not blocked",
+					dropped[k], names[j]);
+			CHK(qry(dab, "a.tracker.test", T_A, NULL, &m) ==
+				adblock_block, "the domain rule still blocks");
+			CHK(dst.skip_pattern + dst.skip_untrusted +
+				dst.skip_tld == 1, "%s: one rule dropped (%u %u "
+				"%u)", dropped[k], (unsigned)dst.skip_pattern,
+				(unsigned)dst.skip_untrusted,
+				(unsigned)dst.skip_tld);
+			adblock_delete(dab);
+		}
+		/* an IPv4 address rule is kept */
+		dab = adblock_create();
+		add_list_dl(dab, "dl", "||192.0.2.77^\n", NULL);
+		CHK(qry(dab, "192.0.2.77", T_A, NULL, &m) == adblock_block,
+			"an IPv4 address rule from a download is kept");
+		adblock_delete(dab);
 	}
 	/* refused before anything else: too many lines, too large */
 	{
@@ -1678,8 +1735,14 @@ validate_gaps_test(void)
 	 * that lets random names through is refused */
 	REFUSED(NULL, "@@||com^$important\n@@||net^$important\n",
 		"no usable rule");
+	/* a regex exception from a download is dropped (domains only);
+	 * from a local list, one that lets random names through is
+	 * refused */
+	ACCEPTED(NULL, "||a.tracker.test^\n@@/./$important\n");
+	validate_trusted = 1;
 	REFUSED(NULL, "||a.tracker.test^\n@@/./$important\n",
 		"exception");
+	validate_trusted = 0;
 	GROUP_DONE();
 }
 
@@ -1713,6 +1776,8 @@ cost_test(void)
 	double ms, cap;
 	int ok;
 	unit_show_feature("adblock cost of a query at the caps");
+	/* pattern and regex rules are in local lists only */
+	validate_trusted = 1;
 	/* a long name: four labels of 62 'a' */
 	memset(name, 'a', 251);
 	name[62] = name[125] = name[188] = '.';
@@ -1761,6 +1826,7 @@ cost_test(void)
 		CHK(cap < 50.0, "regexes at the cap: %.1f ms per query", cap);
 		adblock_delete(ab);
 	}
+	validate_trusted = 0;
 	GROUP_DONE();
 }
 

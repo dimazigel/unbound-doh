@@ -2357,6 +2357,9 @@ auth_zones_cfg(struct auth_zones* az, struct config_auth* c)
 	if(c->isadblock && (z->max_transfer_size == 0 ||
 		z->max_transfer_size > ADBLOCK_MAX_BYTES))
 		z->max_transfer_size = ADBLOCK_MAX_BYTES;
+	if(c->isadblock && (z->max_transfer_time == 0 ||
+		z->max_transfer_time > ADBLOCK_MAX_TRANSFER_TIME))
+		z->max_transfer_time = ADBLOCK_MAX_TRANSFER_TIME;
 	if(c->masters || c->urls) {
 		if(!(x=auth_zones_find_or_add_xfer(az, z))) {
 			lock_rw_unlock(&az->lock);
@@ -2534,8 +2537,19 @@ az_url_host_loopback(const char* url)
 		return 0;
 	memcpy(host, h, len);
 	host[len] = 0;
-	return strcasecmp(host, "localhost") == 0 ||
-		strncmp(host, "127.", 4) == 0 || strcmp(host, "::1") == 0;
+	/* only a literal address: a name (also "localhost") is looked up
+	 * over DNS, and whoever answers that picks the server */
+	{
+		uint8_t a[16];
+		if(inet_pton(AF_INET, host, a) == 1)
+			return a[0] == 127;
+		if(inet_pton(AF_INET6, host, a) == 1) {
+			static const uint8_t lo[16] = {0,0,0,0,0,0,0,0,
+				0,0,0,0,0,0,0,1};
+			return memcmp(a, lo, 16) == 0;
+		}
+	}
+	return 0;
 }
 
 /**
@@ -6767,6 +6781,7 @@ process_list_end_transfer(struct auth_xfer* xfr, struct module_env* env, char* e
 		/* the content itself was refused: another address would
 		 * serve the same, wait for the retry time */
 		xfr->task_transfer->content_refused = 0;
+		xfr->task_nextprobe->refused_wait = 1;
 		xfr->task_transfer->scan_specific = NULL;
 		xfr->task_transfer->scan_target = NULL;
 		xfr->task_transfer->scan_addr = NULL;
@@ -7018,6 +7033,19 @@ auth_xfer_transfer_http_callback(struct comm_point* c, void* arg, int err,
 			xfr->task_transfer->master->file,
 			(unsigned)xfr->max_transfer_time);
 		goto failed;
+	}
+
+	/* the time limit holds for the whole transfer, also while the
+	 * data comes too slowly to call back: keep its timer running */
+	if(xfr->max_transfer_time > 0) {
+		struct timeval t;
+		int left = (int)xfr->max_transfer_time -
+			auth_xfer_transfer_time_taken(xfr, env);
+		if(left < 1)
+			left = 1;
+		t.tv_sec = left/1000;
+		t.tv_usec = (left%1000)*1000;
+		comm_timer_set(xfr->task_transfer->timer, &t);
 	}
 
 	/* if we want to read more messages, setup the commpoint to read
@@ -7716,7 +7744,11 @@ xfr_set_timeout(struct auth_xfer* xfr, struct module_env* env,
 	} else {
 		xfr->task_nextprobe->next_probe +=
 			xfr->task_nextprobe->backoff;
+		/* refused content is not fixed by asking again soon */
+		if(failure && xfr->task_nextprobe->refused_wait)
+			xfr->task_nextprobe->next_probe += ADBLOCK_SOA_RETRY;
 	}
+	xfr->task_nextprobe->refused_wait = 0;
 
 	if(!xfr->task_nextprobe->timer) {
 		xfr->task_nextprobe->timer = comm_timer_create(

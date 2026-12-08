@@ -73,11 +73,16 @@ struct regional;
 struct config_file;
 struct adb_regex_scratch;
 struct local_zones;
+struct views;
+struct iter_forwards;
+struct iter_hints;
 
 /** longest line taken; a longer line is skipped (and counted) */
 #define ADBLOCK_MAX_LINE 4096
 /** largest list taken, bytes; also the download limit of a url: list */
 #define ADBLOCK_MAX_BYTES (32*1024*1024)
+/** longest time a download of a list may take, msec */
+#define ADBLOCK_MAX_TRANSFER_TIME 300000
 /** most addresses of hosts rules kept for one name */
 #define ADBLOCK_MAX_HOSTS_IP 8
 
@@ -117,8 +122,11 @@ struct adblock_stats {
 	 * 0.0.0.0 / :: instead */
 	size_t hosts_rewritten;
 	/** not taken from a downloaded list: rules on a whole top-level
-	 * domain (one label) */
+	 * domain, a public suffix, or a partial address */
 	size_t skip_tld;
+	/** not taken from a downloaded list: pattern and regex rules (a
+	 * downloaded list blocks and allows domains only) */
+	size_t skip_pattern;
 	/** not taken: regex that does not compile (or no PCRE2) */
 	size_t skip_regex;
 	/** not taken: malformed, unknown modifier, too wide */
@@ -158,6 +166,15 @@ struct adblock {
 	 * (the config copy of the local-zone names is freed after the local
 	 * zones are made); NULL if not set */
 	struct local_zones* lz;
+	/** the views of the daemon: names in their local zones are never
+	 * blocked either; NULL if not set */
+	struct views* views;
+	/** the forward and stub zones of the daemon (they change at run
+	 * time with unbound-control): names in them, except the root, are
+	 * never blocked; NULL if not set */
+	struct iter_forwards* fwds;
+	/** stub zones, see fwds */
+	struct iter_hints* hints;
 	/** number of protected names */
 	size_t nprotect;
 };
