@@ -5246,6 +5246,7 @@ static int
 http_process_initial_header(struct comm_point* c)
 {
 	char* line = http_header_line(c->buffer);
+	char* v;
 	if(!line) return 1;
 	verbose(VERB_ALGO, "http header: %s", line);
 	if(c->http_doh)
@@ -5265,17 +5266,16 @@ http_process_initial_header(struct comm_point* c)
 		c->http_doh_status_ok = 1;
 		return 1;
 	}
-	if(strncasecmp(line, "Content-Length: ", 16) == 0) {
+	if((v = http_header_value(line, "Content-Length")) != NULL) {
 		if(!c->http_is_chunked) {
 			char* end = NULL;
 			long long cl;
 			errno = 0;
-			cl = HTTP_IS_DIGIT(line[16]) ?
-				strtoll(line+16, &end, 10) : -1;
-			if(end == NULL || end == line+16 || errno != 0 ||
+			cl = HTTP_IS_DIGIT(v[0]) ? strtoll(v, &end, 10) : -1;
+			if(end == NULL || end == v || errno != 0 ||
 				cl < 0 || !http_only_ws(end)) {
 				verbose(VERB_ALGO, "http invalid Content-Length: "
-					"%s", line+16);
+					"%s", v);
 				return 0; /* reject */
 			}
 			/* RFC 9112 section 6.3: differing values are an
@@ -5289,12 +5289,19 @@ http_process_initial_header(struct comm_point* c)
 			c->tcp_byte_count = (size_t)cl;
 			c->http_doh_cl_seen = 1;
 		}
-	} else if(strncasecmp(line, "Transfer-Encoding: chunked", 19+7) == 0) {
+	} else if((v = http_header_value(line, "Transfer-Encoding")) != NULL) {
+		/* only chunked is decoded; another coding (gzip, chunked)
+		 * would be taken as the content */
+		if(strncasecmp(v, "chunked", 7) != 0 || !http_only_ws(v+7)) {
+			verbose(VERB_ALGO, "http Transfer-Encoding %s is not "
+				"supported, refused", v);
+			return 0;
+		}
 		c->tcp_byte_count = 0;
 		c->http_is_chunked = 1;
-	} else if(strncasecmp(line, "ETag: ", 6) == 0) {
-		if (strlen(line + 6) < sizeof(c->etag)) {
-			strlcpy(c->etag, line + 6, sizeof(c->etag));
+	} else if((v = http_header_value(line, "ETag")) != NULL) {
+		if (strlen(v) < sizeof(c->etag)) {
+			strlcpy(c->etag, v, sizeof(c->etag));
 		}
 	} else if(line[0] == 0) {
 		/* end of initial headers. A body with neither Content-Length

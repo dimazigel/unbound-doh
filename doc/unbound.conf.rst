@@ -5380,6 +5380,9 @@ Example:
 @@UAHL@unbound.conf.adblock@max-transfer-time@@: *<milliseconds>*
     The download is stopped after this time; at most and by default 300000
     (5 minutes), also when the data keeps coming slowly.
+    Independently of it, a download that has not delivered its first msg-buffer-size
+    bytes (64 kilobytes by default; or all of it, when smaller) within 10
+    seconds is stopped.
 
 
 .. _unbound.conf.rpz:
