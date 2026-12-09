@@ -1592,11 +1592,14 @@ validate_test(void)
 					dropped[k], names[j]);
 			CHK(qry(dab, "a.tracker.test", T_A, NULL, &m) ==
 				adblock_block, "the domain rule still blocks");
+			/* without PCRE2 a regex rule is not compilable
+			 * instead */
 			CHK(dst.skip_pattern + dst.skip_untrusted +
-				dst.skip_tld == 1, "%s: one rule dropped (%u %u "
-				"%u)", dropped[k], (unsigned)dst.skip_pattern,
+				dst.skip_tld + dst.skip_regex == 1, "%s: one rule "
+				"dropped (%u %u %u %u)", dropped[k],
+				(unsigned)dst.skip_pattern,
 				(unsigned)dst.skip_untrusted,
-				(unsigned)dst.skip_tld);
+				(unsigned)dst.skip_tld, (unsigned)dst.skip_regex);
 			adblock_delete(dab);
 		}
 		/* trust: partial keeps narrow patterns and regex, drops the
@@ -1640,8 +1643,10 @@ validate_test(void)
 			add_list_trust(dab, "d", narrow, ADB_TRUST_DOMAINS, &dst);
 			CHK(qry(dab, "ad7.tracker.test", T_A, NULL, &m) ==
 				adblock_none, "domains: patterns dropped");
-			CHK(dst.skip_pattern == (size_t)(rx ? 7 : 5), "domains: "
-				"all dropped (%u)", (unsigned)dst.skip_pattern);
+			/* domains drops a regex before it is compiled, with or
+			 * without PCRE2 */
+			CHK(dst.skip_pattern == 7, "domains: all dropped (%u)",
+				(unsigned)dst.skip_pattern);
 			adblock_delete(dab);
 
 			dab = adblock_create();
