@@ -23455,9 +23455,9 @@ printf %s "checking for libpcre2-8... " >&6; }
    for dir in $withval ; do
             if test -f "$dir/include/pcre2.h"; then
 		found_libpcre2="yes"
-				if test "$dir" != "/usr"; then
-                    CPPFLAGS="$CPPFLAGS -I$dir/include"
-		    LDFLAGS="$LDFLAGS -L$dir/lib"
+												if test "$dir" != "/usr"; then
+                    CPPFLAGS="-I$dir/include $CPPFLAGS"
+		    LDFLAGS="-L$dir/lib $LDFLAGS"
 		fi
 		{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: found in $dir" >&5
 printf '%s\n' "found in $dir" >&6; }
