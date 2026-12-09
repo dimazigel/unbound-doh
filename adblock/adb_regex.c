@@ -47,8 +47,6 @@
 #include <pcre2.h>
 #endif
 
-/** most backtracking steps of one match (pcre2_set_match_limit) */
-#define ADB_REGEX_MATCH_LIMIT 10000
 /** deepest backtracking of one match (pcre2_set_depth_limit) */
 #define ADB_REGEX_DEPTH_LIMIT 1000
 /** most heap for one match, KiB (pcre2_set_heap_limit) */

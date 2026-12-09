@@ -1814,9 +1814,18 @@ auth_zone_read_zonefile(struct auth_zone* z, struct config_file* cfg)
 		free(n);
 		return 0;
 	}
-	/* the content now comes from the file, the ETag of an earlier
-	 * download no longer describes it */
-	z->etag[0] = 0;
+	/* the content now comes from the file: the ETag of an earlier
+	 * download still describes it only if the file is what was written
+	 * after that download (a reload); an edited or other file it does not
+	 * describe */
+	{
+		struct stat st;
+		if(!(z->etag[0] && z->etag_size >= 0 &&
+			fstat(fileno(in), &st) == 0 &&
+			st.st_size == z->etag_size &&
+			st.st_mtime == z->etag_mtime))
+			z->etag[0] = 0;
+	}
 
 	if(z->isadblock) {
 		/* the last good copy of an adblock list */
@@ -5633,6 +5642,7 @@ apply_http_adblock(struct auth_xfer* xfr, struct auth_zone* z, char* etag)
 	if(etag) {
 		verbose(VERB_ALGO, "etag %s stored", etag);
 		strlcpy(z->etag, etag, sizeof(z->etag));
+		z->etag_size = -1; /* until the zonefile is written */
 	} else	z->etag[0] = 0; /* this content has no ETag */
 	return 1;
 }
@@ -5744,6 +5754,7 @@ apply_http(struct auth_xfer* xfr, struct auth_zone* z,
 	if (etag) {
 		verbose(VERB_ALGO, "etag %s stored", etag);
 		strlcpy(z->etag, etag, sizeof(z->etag));
+		z->etag_size = -1; /* until the zonefile is written */
   	} else	z->etag[0] = 0; /* this content has no ETag */
 	return 1;
 }
@@ -5823,6 +5834,17 @@ zone_write_after_update(struct auth_zone* z, struct module_env* env,
 			strerror(errno));
 		unlink(tmpfile);
 		return;
+	}
+	{
+		/* remember the file, so that reading it back keeps the etag */
+		struct stat st;
+		if(z->etag[0] && stat(zfilename, &st) == 0) {
+			z->etag_size = st.st_size;
+			z->etag_mtime = st.st_mtime;
+		} else {
+			z->etag_size = -1;
+			z->etag_mtime = 0;
+		}
 	}
 }
 

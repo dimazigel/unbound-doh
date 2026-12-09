@@ -151,7 +151,7 @@
 /** PCRE2 match limit while probing; a regex that needs more on a probe
  * name is dropped. As the limit for queries, so that the static cost
  * estimate, not the PCRE2 build (JIT or not), decides */
-#define ADB_PROBE_MATCH_LIMIT 10000 /* ADB_REGEX_MATCH_LIMIT in adb_regex.c */
+#define ADB_PROBE_MATCH_LIMIT ADB_REGEX_MATCH_LIMIT
 /** a list not fully trusted: kept pattern and regex rules at most */
 #define ADB_PARTIAL_SCAN 2000
 #define ADB_PARTIAL_REGEX 32
@@ -289,8 +289,8 @@ struct adb_list {
 	 * list, nprobe of ADB_PROBE_W each; made when first needed, freed
 	 * when the list is finished */
 	char* probe;
-	/** number of probes */
-	size_t nprobe;
+	/** number of probes, and room for */
+	size_t nprobe, probe_cap;
 	/** for each probe: it is an address text */
 	uint8_t* probe_ip;
 	/** regex scratch for the probes */
@@ -693,6 +693,7 @@ ab_probes_free(struct adb_list* l)
 	free(l->probe_ip);
 	l->probe_ip = NULL;
 	l->nprobe = 0;
+	l->probe_cap = 0;
 	adb_regex_scratch_delete(l->probe_sc);
 	l->probe_sc = NULL;
 }
@@ -1057,7 +1058,7 @@ ab_rx_seq(const char* p, size_t len, size_t* i, int* var, int* bad,
 
 /** static cost estimate of a regex on a name of 253 characters, steps:
  * its sequence cost, times the start positions (one when it starts with
- * '^', a few when it starts with a literal character, all otherwise).
+ * '^', all of them otherwise).
  * A regex that repeats a group with a repeat inside costs without bound
  * (backtracking), it gets the largest cost. Independent of the PCRE2
  * build, so the same list gives the same rules everywhere */
@@ -1067,11 +1068,10 @@ ab_rx_cost(const char* p, size_t len)
 	size_t i = 0;
 	int var = 0, bad = 0;
 	double starts, seq;
+	/* every start position, unless anchored: a client picks the name,
+	 * so a leading literal can be at every position of it */
 	if(len > 0 && p[0] == '^')
 		starts = 1;
-	else if(len > 0 && (isalnum((unsigned char)p[0]) || p[0] == '-' ||
-		(p[0] == '\\' && len > 1 && strchr(".-/:_", p[1]))))
-		starts = 32;
 	else	starts = 253;
 	seq = ab_rx_seq(p, len, &i, &var, &bad, 0);
 	if(bad || i < len)
@@ -2999,6 +2999,10 @@ ab_ctx(struct adb_ctx* c, const char* h, size_t hlen, char* url,
 static void
 ab_probe_add(struct adb_list* l, const char* name, int is_ip)
 {
+	if(l->nprobe >= l->probe_cap) {
+		log_assert(0); /* the probe tables grew past the allocation */
+		return;
+	}
 	snprintf(l->probe + l->nprobe*ADB_PROBE_W, ADB_PROBE_W, "%s", name);
 	l->probe_ip[l->nprobe] = (uint8_t)is_ip;
 	l->nprobe++;
@@ -3118,6 +3122,7 @@ ab_probes_make(struct adb_list* l)
 		ab_probes_free(l);
 		return 0;
 	}
+	l->probe_cap = n;
 	for(i = 0; docips[i]; i++)
 		ab_probe_add(l, docips[i], 1);
 	/* random names of several shapes under many suffixes */

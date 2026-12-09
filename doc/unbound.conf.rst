@@ -5386,6 +5386,11 @@ Example:
     twice as long each time (up to a day), while none is.
     ``unbound-control auth_zone_transfer <name>`` downloads it now; that
     does not move the next scheduled download.
+    A downloaded list is read and checked on a thread that answers queries,
+    and that thread answers none while it does: about 0.1 seconds for the
+    AdGuard DNS filter, 0.3 seconds for a list at the size limit. With
+    :ref:`num-threads<unbound.conf.num-threads>` of 2 or more the other
+    threads go on answering.
     A response must be ``HTTP/1.0`` or ``HTTP/1.1`` with a 2xx status
     (interim 1xx responses are skipped; a 304 answers the ETag of the list
     in use and keeps it).

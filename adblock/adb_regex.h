@@ -51,6 +51,10 @@
 #ifndef ADBLOCK_ADB_REGEX_H
 #define ADBLOCK_ADB_REGEX_H
 
+/** most backtracking steps of one match (pcre2_set_match_limit), also
+ * when rules are probed at load time */
+#define ADB_REGEX_MATCH_LIMIT 10000
+
 /** a compiled regular expression; opaque */
 struct adb_regex;
 

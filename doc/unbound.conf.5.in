@@ -6098,6 +6098,10 @@ or more later while a list is in use, and a few seconds later, then
 twice as long each time (up to a day), while none is.
 \fBunbound\-control auth_zone_transfer <name>\fP downloads it now; that
 does not move the next scheduled download.
+A downloaded list is read and checked on a thread that answers queries,
+and that thread answers none while it does: about 0.1 seconds for the
+AdGuard DNS filter, 0.3 seconds for a list at the size limit. With
+\fBnum\-threads\fP of 2 or more the other threads go on answering.
 A response must be \fBHTTP/1.0\fP or \fBHTTP/1.1\fP with a 2xx status
 (interim 1xx responses are skipped; a 304 answers the ETag of the list
 in use and keeps it).

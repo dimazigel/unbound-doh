@@ -130,6 +130,11 @@ struct auth_zone {
 	int zone_is_slave;
 	/** store etag */
 	char etag[128];
+	/** the zonefile as written after the download with that etag (its
+	 * size and modification time): read back unchanged, it is still the
+	 * content the etag names */
+	off_t etag_size;
+	time_t etag_mtime;
 	/** the zone carries an adblock filter list (adblock: clause); it is
 	 * never served or consulted, its content goes to az->adblock */
 	int isadblock;
