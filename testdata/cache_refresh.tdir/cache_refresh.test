@@ -1,0 +1,574 @@
+# #-- cache_refresh.test --#
+# source the master var file when it's there
+[ -f ../.tpkg.var.master ] && source ../.tpkg.var.master
+# use .tpkg.var.test for in test variable passing
+[ -f .tpkg.var.test ] && source .tpkg.var.test
+. ../common.sh
+
+PRE="../.."
+
+fail () {
+	echo "Not OK: $1"
+	echo "> tail unbound.log"
+	tail -80 unbound.log
+	echo "> fwd.log queries"
+	grep '^query ' fwd.log | tail -40
+	exit 1
+}
+
+# ask a name from a client
+ask () {
+	dig @127.0.0.1 -p $UNBOUND_PORT +tries=1 +time=3 $1 A > dig.out 2>&1
+}
+
+# one statistic, from stats_noreset; 0 if not printed
+getstat () {
+	$PRE/unbound-control -c ub.conf stats_noreset > stats.out 2>&1 ||
+		fail "unbound-control stats_noreset"
+	v=`grep "^total\.$1=" stats.out | sed -e 's/^.*=//'`
+	if test -z "$v"; then v=0; fi
+	echo $v
+}
+
+# upstream queries for a name seen by the test server so far
+upstream () {
+	grep -c "^query [0-9]*: .* bytes: $1" fwd.log
+}
+
+echo "> client queries, each name in two different seconds"
+for n in a.example. b.example. c.example. cname.example. \
+	www.local.example. blocked.adtest.; do ask $n; done
+sleep 2
+for n in a.example. b.example. c.example. cname.example. \
+	www.local.example. blocked.adtest.; do ask $n; done
+ask a.example.
+grep "192.0.2.1" dig.out >/dev/null || fail "no answer for a.example."
+
+echo "> the statistics lines are printed"
+$PRE/unbound-control -c ub.conf stats_noreset > stats.out 2>&1 ||
+	fail "unbound-control stats_noreset"
+for s in num.refresh.sent num.refresh.joined num.refresh.refill \
+	num.refresh.ok_spare num.refresh.timeout num.refresh.dropped \
+	num.refresh.skipped_other num.refresh.useful_active \
+	num.refresh.evicted num.expired.over_10m num.expired.over_1h \
+	num.expired.over_2h refresh.tracked refresh.inflight; do
+	grep "^total\.$s=" stats.out >/dev/null || fail "no total.$s"
+done
+grep "^mem.refresh=" stats.out >/dev/null || fail "no mem.refresh"
+
+echo "> tracked: a, b, c and cname; not the local or the blocked name"
+t=`getstat refresh.tracked`
+test "$t" = 4 || fail "refresh.tracked is $t, not 4"
+
+echo "> wait for the refresh windows (TTL 30 s, lead 10 s)"
+before_a=`upstream "a.example"`
+before_cn=`upstream "cname.example"`
+before_bl=`upstream "blocked.adtest"`
+sleep 30
+after_a=`upstream "a.example"`
+test $after_a -gt $before_a || fail "a.example. was not refreshed"
+# the answer of cname.example. is blocked (its CNAME target is on the
+# list): no refresh asks the upstream for it or for its target
+test `upstream "cname.example"` = $before_cn ||
+	fail "cname.example. was asked upstream by a refresh"
+test `upstream "blocked.adtest"` = $before_bl ||
+	fail "blocked.adtest. was asked upstream by a refresh"
+s=`getstat num.refresh.sent`
+o=`getstat num.refresh.ok`
+b=`getstat num.refresh.skipped_blocked`
+echo "sent $s ok $o skipped_blocked $b"
+test $s -ge 3 || fail "num.refresh.sent $s < 3"
+test $o -ge 3 || fail "num.refresh.ok $o < 3"
+test $b -ge 1 || fail "num.refresh.skipped_blocked $b < 1"
+grep "refresh.*cname.example" unbound.log | grep -v "skip" |
+	grep "cache-refresh: refresh" && fail "cname.example. was refreshed"
+
+echo "> statistics-cumulative: yes: a stats command does not reset them"
+$PRE/unbound-control -c ub.conf stats > stats1.out 2>&1 ||
+	fail "unbound-control stats"
+$PRE/unbound-control -c ub.conf stats > stats2.out 2>&1 ||
+	fail "unbound-control stats"
+s1=`grep "^total\.num\.refresh\.sent=" stats1.out | sed -e 's/^.*=//'`
+s2=`grep "^total\.num\.refresh\.sent=" stats2.out | sed -e 's/^.*=//'`
+q1=`grep "^total\.num\.queries=" stats1.out | sed -e 's/^.*=//'`
+q2=`grep "^total\.num\.queries=" stats2.out | sed -e 's/^.*=//'`
+echo "num.refresh.sent $s1 -> $s2, num.queries $q1 -> $q2"
+test -n "$s1" -a -n "$s2" || fail "no num.refresh.sent in stats"
+test $s1 -ge $s && test $s2 -ge $s1 ||
+	fail "num.refresh.sent $s -> $s1 -> $s2 with statistics-cumulative"
+test $q2 -ge $q1 || fail "num.queries $q1 -> $q2 with statistics-cumulative"
+
+echo "> statistics-cumulative: no: a stats command resets them with the rest"
+$PRE/unbound-control -c ub.conf set_option statistics-cumulative: no \
+	> set.out 2>&1 || fail "set_option statistics-cumulative"
+$PRE/unbound-control -c ub.conf stats > stats1.out 2>&1 ||
+	fail "unbound-control stats"
+s3=`getstat num.refresh.sent`
+q3=`getstat num.queries`
+$PRE/unbound-control -c ub.conf set_option statistics-cumulative: yes \
+	> set.out 2>&1 || fail "set_option statistics-cumulative"
+echo "num.refresh.sent after the reset $s3, num.queries $q3"
+test $s3 -lt $s2 || fail "num.refresh.sent $s2 -> $s3: not reset by stats"
+test $q3 -lt $q2 || fail "num.queries $q2 -> $q3: not reset by stats"
+
+echo "> the summary line"
+grep "cache-refresh: summary .* s: issued .* tracked 4/4096 state" \
+	unbound.log >/dev/null || fail "no summary line"
+
+echo "> reload: the file is written, the table kept, the file not read"
+$PRE/unbound-control -c ub.conf reload > reload.out 2>&1 ||
+	fail "unbound-control reload"
+sleep 3
+grep "cache-refresh: wrote 4 names to cr_state.txt" unbound.log >/dev/null ||
+	fail "no state file written at the reload"
+grep "cache-refresh: loaded" unbound.log && fail "the state file was read at a reload"
+grep "cache-refresh: reload with the cache cleared, 4 names tracked: refilling 3" \
+	unbound.log >/dev/null || fail "no refill at the reload"
+t=`getstat refresh.tracked`
+test "$t" = 4 || fail "refresh.tracked is $t after the reload"
+test -f cr_state.txt || fail "no state file after the reload"
+
+echo "> reload_keep_cache: the table kept, no refill, the file not read"
+ncl=`grep -c "cache-refresh: reload with the cache cleared" unbound.log`
+r1=`getstat num.refresh.refill`
+$PRE/unbound-control -c ub.conf reload_keep_cache > reload.out 2>&1 ||
+	fail "unbound-control reload_keep_cache"
+sleep 3
+ncl2=`grep -c "cache-refresh: reload with the cache cleared" unbound.log`
+r2=`getstat num.refresh.refill`
+echo "refill $r1 -> $r2"
+test $ncl2 = $ncl || fail "a refill at reload_keep_cache"
+test $r2 = $r1 || fail "num.refresh.refill $r1 -> $r2 at reload_keep_cache"
+grep "cache-refresh: loaded" unbound.log && fail "the state file was read at reload_keep_cache"
+t=`getstat refresh.tracked`
+test "$t" = 4 || fail "refresh.tracked is $t after reload_keep_cache"
+rm -f cr_state.txt
+
+echo "> stop: a summary at exit and the state file"
+kill_pid $UNBOUND_PID
+# the exit summary: after the workers stopped (the periodic ones come
+# from the running worker)
+awk '/service stopped/ { s = NR } /cache-refresh: summary/ { l = NR }
+	END { exit !(s > 0 && l > s) }' unbound.log ||
+	fail "no summary line at exit"
+test -f cr_state.txt || fail "no state file"
+mode=`stat -c %a cr_state.txt 2>/dev/null || stat -f %Lp cr_state.txt`
+test "$mode" = 600 || fail "state file mode $mode, not 600"
+echo "> cat cr_state.txt"
+cat cr_state.txt
+head -1 cr_state.txt | grep "^; unbound cache-refresh v1$" >/dev/null ||
+	fail "state file header"
+for n in a.example. b.example. c.example. cname.example.; do
+	grep "^$n 1 1 0 " cr_state.txt >/dev/null || fail "$n not in the file"
+done
+grep -e "local.example" -e "blocked.adtest" cr_state.txt &&
+	fail "an untracked name is in the file"
+# the blocked flag (1) is kept for cname.example.
+f=`grep "^cname.example. " cr_state.txt | awk '{print $11}'`
+test $(( f & 1 )) = 1 || fail "cname.example. not marked blocked ($f)"
+ls cr_state.txt.tmp* 2>/dev/null && fail "temp file left"
+
+echo "> a stop before the first tick read the file: the file is kept"
+cp cr_state.txt cr_state.before
+$PRE/unbound -d -c ub.conf >unbound0.log 2>&1 &
+UNBOUND_PID=$!
+echo "UNBOUND_PID=$UNBOUND_PID" >> .tpkg.var.test
+wait_unbound_up unbound0.log
+kill_pid $UNBOUND_PID
+if grep "cache-refresh: loaded" unbound0.log >/dev/null; then
+	# the first tick (1 s after the start) came first: nothing to check
+	echo "the first tick ran before the stop"
+else
+	grep "cache-refresh: the state file cr_state.txt was not read yet, not written" \
+		unbound0.log >/dev/null || fail "the state file was written unread"
+	cmp cr_state.txt cr_state.before || fail "the state file changed"
+fi
+for n in a.example. b.example. c.example. cname.example.; do
+	grep "^$n 1 1 0 " cr_state.txt >/dev/null || fail "$n lost at an early stop"
+done
+
+echo "> restart: the names are loaded and refilled, not the blocked one"
+before_a=`upstream "a.example"`
+before_c=`upstream "cname.example"`
+mv unbound.log unbound1.log
+$PRE/unbound -d -c ub.conf >unbound.log 2>&1 &
+UNBOUND_PID=$!
+echo "UNBOUND_PID=$UNBOUND_PID" >> .tpkg.var.test
+wait_unbound_up unbound.log
+sleep 5
+grep "cache-refresh: loaded 4 names from cr_state.txt" unbound.log ||
+	fail "state file not loaded"
+grep "refilling 3" unbound.log >/dev/null || fail "not refilling 3"
+grep "cache-refresh: refresh (probe, refill)" unbound.log >/dev/null ||
+	fail "no refill probe"
+after_a=`upstream "a.example"`
+after_c=`upstream "cname.example"`
+test $after_a -gt $before_a || fail "a.example. not refilled"
+test $after_c = $before_c || fail "cname.example. fetched into the empty cache"
+for n in b.example c.example; do
+	grep "cache-refresh: refresh.*refill.*$n" unbound.log >/dev/null ||
+		fail "$n not refilled"
+done
+r=`getstat num.refresh.refill`
+t=`getstat refresh.tracked`
+echo "refill $r tracked $t"
+test $r -ge 3 || fail "num.refresh.refill $r < 3"
+test "$t" = 4 || fail "refresh.tracked $t after the restart"
+
+echo "> reload that names another state file: it is read and merged"
+# the four names of the restart and one more, asked now
+{ cat cr_state.txt; grep "^a.example. " cr_state.txt |
+	sed -e 's/^a.example. /extra.example. /'; } > cr_state2.txt
+grep "^extra.example. " cr_state2.txt >/dev/null || fail "no extra line"
+sed -e 's/cr_state.txt/cr_state2.txt/' ub.conf > ub2.conf && mv ub2.conf ub.conf
+$PRE/unbound-control -c ub.conf reload > reload.out 2>&1 ||
+	fail "unbound-control reload"
+sleep 3
+grep "cache-refresh: loaded 1 names from cr_state2.txt .* 4 already tracked" \
+	unbound.log >/dev/null || fail "cr_state2.txt not read at the reload"
+t=`getstat refresh.tracked`
+test "$t" = 5 || fail "refresh.tracked $t after reading cr_state2.txt, not 5"
+
+echo "> upstream groups: forward_add of a zone with other servers"
+# the zone's servers differ from those of "." (a second address that does
+# not answer): its own group. The same test server answers its names
+$PRE/unbound-control -c ub.conf forward_add corp.test. \
+	127.0.0.1@$FWD_PORT 127.0.0.1@$CONTROL_PORT > fa.out 2>&1 ||
+	fail "unbound-control forward_add"
+for n in a.corp.test. b.corp.test.; do ask $n; done
+sleep 2
+for n in a.corp.test. b.corp.test.; do ask $n; done
+grep "192.0.2.11" dig.out >/dev/null || ask b.corp.test.
+g=0
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+	g=`getstat refresh.groups`
+	test "$g" = 2 && break
+	sleep 3
+done
+test "$g" = 2 || fail "refresh.groups $g after forward_add, not 2"
+o=`getstat refresh.groups_open`
+b=`getstat num.refresh.backoff`
+test "$o" = 0 || fail "refresh.groups_open $o"
+test "$b" = 0 || fail "num.refresh.backoff $b"
+grep "^total.num.refresh.backoff_group=" stats.out >/dev/null ||
+	fail "no total.num.refresh.backoff_group"
+for s in num.refresh.fail_group num.refresh.done_group \
+	num.refresh.resumed refresh.groups_open; do
+	grep "^total\.$s=" stats.out >/dev/null || fail "no total.$s"
+done
+echo "> forward_remove: the names go back to the default group"
+$PRE/unbound-control -c ub.conf forward_remove corp.test. > fr.out 2>&1 ||
+	fail "unbound-control forward_remove"
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+	g=`getstat refresh.groups`
+	test "$g" = 1 && break
+	sleep 3
+done
+test "$g" = 1 || fail "refresh.groups $g after forward_remove, not 1"
+
+echo "> the probe of a dead name leaves the infra cache as it is"
+# every name of these zones is dead, from the state file. The first probe of
+# each goes out a minute after the start. corp.test. (UDP, one query that
+# waits 5 s) and
+# corpt.test. (TCP, refused): nothing answers on the server. Counted as a
+# timeout, it would hold back client queries. nosend.test. and nosendt.test.
+# (TCP) have an IPv6 server, and there is no IPv6 outgoing interface: the
+# query cannot leave, whatever the network of this machine, so it does not
+# count for the 15 minutes
+kill_pid $UNBOUND_PID
+mv unbound.log unbound2.log
+now=`date +%s`
+{ echo "; unbound cache-refresh v1"
+  echo "; saved $now"
+  for n in x.corp y.corp z.corp x.corpt y.corpt x.nosend y.nosend \
+	x.nosendt y.nosendt; do
+	echo "$n.test. 1 1 0 20 20480 20 $now $now 60 30 2 2"
+  done; } > cr_dead.txt
+sed -e 's/cr_state2.txt/cr_dead.txt/' ub.conf > ub3.conf
+cat >> ub3.conf <<CCEOF
+forward-zone:
+	name: "corp.test."
+	forward-addr: 127.0.0.1@$CONTROL_PORT
+forward-zone:
+	name: "corpt.test."
+	forward-tcp-upstream: yes
+	forward-addr: 127.0.0.1@1
+forward-zone:
+	name: "nosend.test."
+	forward-addr: 2001:db8::1
+forward-zone:
+	name: "nosendt.test."
+	forward-tcp-upstream: yes
+	forward-addr: 2001:db8::2
+server:
+	outgoing-interface: 127.0.0.1
+	local-zone: "test." nodefault
+CCEOF
+$PRE/unbound -d -c ub3.conf >unbound.log 2>&1 &
+UNBOUND_PID=$!
+echo "UNBOUND_PID=$UNBOUND_PID" >> .tpkg.var.test
+wait_unbound_up unbound.log
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+	grep "cache-refresh: probe for corp.test. " unbound.log && break
+	sleep 5
+done
+# the other zones' probes go out within seconds of it
+sleep 5
+grep "cache-refresh: probe for " unbound.log
+grep "cache-refresh: probe for corp.test. failed, every name failed before or cannot be refreshed, next probe in 89[0-9] s" \
+	unbound.log >/dev/null || fail "no probe of a dead name that was sent"
+grep "cache-refresh: probe for corpt.test. failed, every name failed before or cannot be refreshed, next probe in [89][0-9][0-9] s" \
+	unbound.log >/dev/null || fail "no probe of a dead name over TCP"
+for n in nosend nosendt; do
+	grep "cache-refresh: probe for $n.test. not sent, next try in 60 s" \
+		unbound.log >/dev/null || fail "$n.test.: not seen as not sent"
+done
+$PRE/unbound-control -c ub3.conf dump_infra > infra.out 2>&1 ||
+	fail "unbound-control dump_infra"
+cat infra.out
+grep -e "corp.*test." -e "nosend.*test." infra.out && fail "the probe is in the infra cache"
+
+echo "> an upstream goes away and comes back, with 1, 2 and 4 threads"
+# corp.test. is forwarded to a server of its own, with forward-first: yes.
+# That server is stopped: queries to it get no reply. The refreshes fail and
+# the group pauses; not one of them is sent to the server of "." instead.
+# Then the server is started, and the three commands of a script that noticed
+# the change are given: flush_infra all makes the group send a probe at once,
+# and its names are fetched again, all of them, though no client asks
+get_ldns_testns
+corp_up () {
+	$LDNS_TESTNS -v -l 127.0.0.1 -p $CORP_PORT cache_refresh.corp.testns \
+		>$1 2>&1 &
+	CORP_PID=$!
+	echo "CORP_PID=$CORP_PID" >> .tpkg.var.test
+	wait_ldns_testns_up $1
+}
+for th in 1 2 4; do
+	echo "> $th threads"
+	kill_pid $UNBOUND_PID
+	mv unbound.log unbound_net_prev.log
+	test -f unbound3.log || cp unbound_net_prev.log unbound3.log
+	rm -f cr_net.txt
+	sed -e "s/num-threads: 1/num-threads: $th/" \
+		-e 's/cr_state2*.txt/cr_net.txt/' ub.conf > ub4.conf
+	# all six refreshes wait for their timeout together
+	cat >> ub4.conf <<CCEOF
+server:
+	cache-refresh-max-inflight: 16
+forward-zone:
+	name: "corp.test."
+	forward-first: yes
+	forward-addr: 127.0.0.1@$CORP_PORT
+CCEOF
+	corp_up corp_a$th.log
+	$PRE/unbound -d -c ub4.conf >unbound.log 2>&1 &
+	UNBOUND_PID=$!
+	echo "UNBOUND_PID=$UNBOUND_PID" >> .tpkg.var.test
+	wait_unbound_up unbound.log
+	f0=`grep -c "^query .*corp\.test" fwd.log`
+	for r in 1 2; do
+		for i in 0 1 2 3 4 5; do ask c$i.corp.test.; done
+		sleep 2
+	done
+	ask c5.corp.test.
+	grep "192.0.2.25" dig.out >/dev/null || fail "no answer for c5.corp.test."
+	# no client asks for a name in corp.test. from here on
+	kill_pid $CORP_PID
+	ok=0
+	for (( i=0; i<90; i++ )); do
+		if grep "cache-refresh: upstream for corp.test. failing" \
+			unbound.log; then ok=1; break; fi
+		sleep 1
+	done
+	test $ok = 1 || fail "corp.test. did not pause ($th threads)"
+	$PRE/unbound-control -c ub4.conf stats_noreset > stats.out 2>&1 ||
+		fail "unbound-control stats_noreset"
+	grep "^total\.refresh\.groups_open=1$" stats.out ||
+		fail "no open group ($th threads)"
+	grep "^total\.num\.refresh\.fail_group=[1-9]" stats.out ||
+		fail "no failed refresh of the group ($th threads)"
+	corp_up corp_b$th.log
+	# the pause is 24 s or longer. The probe comes within 3 s. That the
+	# command wakes the refresher for it is checked in the next section:
+	# here a name that comes due may have woken it
+	sleep 5
+	for c in "flush_requestlist" "flush_negative" "flush_infra all"; do
+		$PRE/unbound-control -c ub4.conf $c > flush.out 2>&1 ||
+			fail "unbound-control $c"
+	done
+	ok=0
+	for (( i=0; i<8; i++ )); do
+		if grep "cache-refresh: upstream for corp.test. answers again" \
+			unbound.log; then ok=1; break; fi
+		sleep 1
+	done
+	grep "cache-refresh: server state flushed, 1 upstreams wait for a probe" \
+		unbound.log || fail "flush_infra all did not tell the refresher"
+	test $ok = 1 || fail "no probe right after flush_infra all ($th threads)"
+	t0=`grep "cache-refresh: server state flushed" unbound.log | head -1 |
+		sed -e 's/^\[\([0-9]*\)\].*$/\1/'`
+	t1=`grep "cache-refresh: upstream for corp.test. answers again" \
+		unbound.log | head -1 | sed -e 's/^\[\([0-9]*\)\].*$/\1/'`
+	echo "flushed at $t0, answered at $t1"
+	test `expr $t1 - $t0` -le 3 ||
+		fail "the probe came late after flush_infra all ($th threads)"
+	ok=0
+	for (( i=0; i<60; i++ )); do
+		ok=0
+		for j in 0 1 2 3 4 5; do
+			grep "^query .* bytes: c$j.corp.test" corp_b$th.log \
+				>/dev/null && ok=`expr $ok + 1`
+		done
+		test $ok = 6 && break
+		sleep 1
+	done
+	test $ok = 6 || fail "$ok of 6 names were fetched again ($th threads)"
+	f1=`grep -c "^query .*corp\.test" fwd.log`
+	test "$f0" = "$f1" || fail "a refresh of corp.test. went to the server of . ($th threads)"
+	# a client gets the address from the zone's server, not NXDOMAIN
+	ask c0.corp.test.
+	grep "192.0.2.20" dig.out >/dev/null || fail "wrong answer for c0.corp.test."
+	kill_pid $CORP_PID
+done
+
+echo "> flush_infra all wakes the refresher"
+# one thread, one name, and its server is away from the start. The first probe
+# fails; then nothing is due before the end of the pause and the name's own
+# next try, 24 s or more later each, and the refresher sleeps. The server is
+# started and the command given: only a timer that was brought forward sends a
+# probe within 3 s. flush_requestlist can wake it too, so that is done before
+kill_pid $UNBOUND_PID
+mv unbound.log unbound_net_prev.log
+now=`date +%s`
+{ echo "; unbound cache-refresh v1"
+  echo "; saved $now"
+  echo "c0.corp.test. 1 1 0 20 20480 20 $now $now 60 14 0 0"; } > cr_one.txt
+sed -e 's/cr_state2*.txt/cr_one.txt/' ub.conf > ub5.conf
+cat >> ub5.conf <<CCEOF
+forward-zone:
+	name: "corp.test."
+	forward-addr: 127.0.0.1@$CORP_PORT
+CCEOF
+$PRE/unbound -d -c ub5.conf >unbound.log 2>&1 &
+UNBOUND_PID=$!
+echo "UNBOUND_PID=$UNBOUND_PID" >> .tpkg.var.test
+wait_unbound_up unbound.log
+ok=0
+for (( i=0; i<60; i++ )); do
+	if grep "cache-refresh: probe for corp.test. failed, pausing" \
+		unbound.log; then ok=1; break; fi
+	sleep 1
+done
+test $ok = 1 || fail "the probe of the only name did not fail"
+corp_up corp_one.log
+$PRE/unbound-control -c ub5.conf flush_requestlist > flush.out 2>&1 ||
+	fail "unbound-control flush_requestlist"
+sleep 4
+grep "cache-refresh: upstream for corp.test. answers again" unbound.log &&
+	fail "a probe before flush_infra all"
+$PRE/unbound-control -c ub5.conf flush_infra all > flush.out 2>&1 ||
+	fail "unbound-control flush_infra all"
+sleep 3
+grep "cache-refresh: upstream for corp.test. answers again" unbound.log ||
+	fail "flush_infra all did not wake the refresher"
+kill_pid $CORP_PID
+
+echo "> an answer of the fallback: dump_cache and flush_type"
+# corp.test. has forward-first: yes and a server that refuses connections, so
+# the address of fb.corp.test. comes from the server of ".". dump_cache leaves
+# it out, as after load_cache it would be like any other record. flush_type
+# removes it from the cache; cache_lookup shows whether it is there
+kill_pid $UNBOUND_PID
+mv unbound.log unbound_net_prev.log
+rm -f cr_fb.txt
+sed -e 's/cr_state2*.txt/cr_fb.txt/' ub.conf > ub6.conf
+cat >> ub6.conf <<CCEOF
+forward-zone:
+	name: "corp.test."
+	forward-first: yes
+	forward-tcp-upstream: yes
+	forward-addr: 127.0.0.1@1
+CCEOF
+$PRE/unbound -d -c ub6.conf >unbound.log 2>&1 &
+UNBOUND_PID=$!
+echo "UNBOUND_PID=$UNBOUND_PID" >> .tpkg.var.test
+wait_unbound_up unbound.log
+ask fb.corp.test.
+grep "192.0.2.40" dig.out >/dev/null || fail "no answer of the fallback"
+$PRE/unbound-control -c ub6.conf dump_cache > dump.out 2>&1 ||
+	fail "unbound-control dump_cache"
+grep "^msg fb.corp.test. IN A " dump.out || fail "fb.corp.test. not in dump_cache"
+grep "192.0.2.40" dump.out && fail "an answer of the fallback in dump_cache"
+$PRE/unbound-control -c ub6.conf cache_lookup fb.corp.test. > lookup.out 2>&1 ||
+	fail "unbound-control cache_lookup"
+grep "192.0.2.40" lookup.out || fail "cache_lookup does not show the answer"
+$PRE/unbound-control -c ub6.conf flush_type fb.corp.test. A > flush.out 2>&1 ||
+	fail "unbound-control flush_type"
+$PRE/unbound-control -c ub6.conf cache_lookup fb.corp.test. > lookup.out 2>&1 ||
+	fail "unbound-control cache_lookup"
+grep "192.0.2.40" lookup.out && fail "flush_type left the answer of the fallback"
+
+echo "> no adblock log line without a client"
+# a regression guard only: adblock_log_block is called from the client
+# reply paths alone, which a refresh does not have. That a refresh skips
+# a blocked name is checked above (skipped_blocked, and no upstream
+# query for cname.example. or blocked.adtest. in the refresh windows)
+grep "adblock: blocked blocked.adtest. A from 127.0.0.1" unbound1.log \
+	>/dev/null || fail "adblock-log is not on"
+grep "adblock: blocked .* from -" unbound1.log unbound2.log unbound3.log unbound.log &&
+	fail "an adblock line without a client"
+
+echo "> unbound-checkconf warnings for cache-refresh"
+cat > cc.conf <<CCEOF
+server:
+	directory: ""
+	chroot: ""
+	username: ""
+	pidfile: ""
+	serve-expired: no
+	cache-refresh: yes
+	cache-refresh-file: "/nonexistent.unbound-cr.dir/cr.txt"
+remote-control:
+	control-enable: no
+CCEOF
+$PRE/unbound-checkconf cc.conf > cc.out 2>&1 || {
+	cat cc.out; fail "unbound-checkconf cc.conf failed"; }
+cat cc.out
+grep "warning: cache-refresh: yes without serve-expired: yes" cc.out \
+	>/dev/null || fail "no checkconf warning for serve-expired: no"
+grep "warning: cache-refresh-file: directory /nonexistent.unbound-cr.dir does not exist" \
+	cc.out >/dev/null || fail "no checkconf warning for the directory"
+if $PRE/unbound -V 2>&1 | grep "subnetcache" >/dev/null; then
+	sed -e 's/serve-expired: no/serve-expired: yes/' \
+		-e 's/^server:$/server:\
+	module-config: "subnetcache iterator"/' cc.conf > cc3.conf
+	$PRE/unbound-checkconf cc3.conf > cc.out 2>&1 || {
+		cat cc.out; fail "unbound-checkconf cc3.conf failed"; }
+	grep "warning: cache-refresh: yes with subnetcache" cc.out \
+		>/dev/null || fail "no checkconf warning for subnetcache"
+else
+	echo "no subnetcache in this build: its warning is not checked"
+fi
+# the same config with cache-refresh: no: no warnings
+sed -e 's/cache-refresh: yes/cache-refresh: no/' cc.conf > cc4.conf
+$PRE/unbound-checkconf cc4.conf > cc.out 2>&1 || fail "checkconf cc4.conf"
+grep "warning: cache-refresh" cc.out &&
+	fail "a cache-refresh checkconf warning with cache-refresh: no"
+# a cache-refresh-always name that does not parse: an error only when
+# the refresher is on, as in the daemon
+sed -e 's/^server:$/server:\
+	cache-refresh-always: "a..b"/' cc4.conf > cc5.conf
+$PRE/unbound-checkconf cc5.conf > cc.out 2>&1 || {
+	cat cc.out; fail "checkconf cc5.conf: an always name with cache-refresh: no"; }
+sed -e 's/cache-refresh: no/cache-refresh: yes/' cc5.conf > cc6.conf
+$PRE/unbound-checkconf cc6.conf > cc.out 2>&1 &&
+	fail "checkconf cc6.conf: a bad always name with cache-refresh: yes"
+grep "cache-refresh-always: cannot parse domain name a..b" cc.out >/dev/null ||
+	fail "no checkconf error for the always name"
+
+echo "> cat logfiles"
+grep "cache-refresh:" unbound1.log | grep -v "cache-refresh: look" | tail -40
+grep "cache-refresh:" unbound2.log | tail -20
+grep "cache-refresh:" unbound.log | tail -20
+echo "OK"
+exit 0

@@ -60,6 +60,7 @@
 #include "services/cache/dns.h"
 #include "services/authzone.h"
 #include "adblock/adblock.h"
+#include "services/cache_refresh.h"
 #include "adblock/adb_regex.h"
 #include "services/mesh.h"
 #include "services/localzone.h"
@@ -99,18 +100,6 @@
 
 /** ratelimit for error responses */
 #define ERROR_RATELIMIT 100 /* qps */
-
-/**
- * seconds to add to prefetch leeway.  This is a TTL that expires old rrsets
- * earlier than they should in order to put the new update into the cache.
- * This additional value is to make sure that if not all TTLs are equal in
- * the message to be updated(and replaced), that rrsets with up to this much
- * extra TTL are also replaced.  This means that the resulting new message
- * will have (most likely) this TTL at least, avoiding very small 'split
- * second' TTLs due to operators choosing relative primes for TTLs (or so).
- * Also has to be at least one to break ties (and overwrite cached entry).
- */
-#define PREFETCH_EXPIRY_ADD 60
 
 /** Report on memory usage by this thread and global */
 static void
@@ -644,6 +633,7 @@ worker_adblock_query(struct worker* worker, struct query_info* qinfo,
 
 /**
  * Check the answer to a client query against the adblock lists.
+ * @param flags: query flags (the CD bit counts for cache refresh).
  * @param rep: the answer; replaced with the blocked answer if blocked.
  * @param timenow: time base of the TTLs in rep (now for the cache, 0
  *	for a message with relative TTLs).
@@ -651,8 +641,8 @@ worker_adblock_query(struct worker* worker, struct query_info* qinfo,
  */
 static int
 worker_adblock_reply(struct worker* worker, struct query_info* qinfo,
-	struct reply_info** rep, time_t timenow, struct edns_data* edns,
-	struct comm_reply* repinfo, int* blocked)
+	uint16_t flags, struct reply_info** rep, time_t timenow,
+	struct edns_data* edns, struct comm_reply* repinfo, int* blocked)
 {
 	struct adblock* ab = worker_adblock(worker);
 	struct adblock_match m;
@@ -664,6 +654,9 @@ worker_adblock_reply(struct worker* worker, struct query_info* qinfo,
 		return 1;
 	adblock_log_block(ab, &m, qinfo, &repinfo->client_addr,
 		repinfo->client_addrlen);
+	if(worker->env.cache_refresh)
+		cache_refresh_blocked(worker->env.cache_refresh, qinfo,
+			flags);
 	if(!(b = adblock_blocked_reply(ab, qinfo, &m, worker->scratchpad,
 		timenow)))
 		return 0;
@@ -764,8 +757,8 @@ answer_norec_from_cache(struct worker* worker, struct query_info* qinfo,
 		edns->edns_present = 0;
 	{
 		int blocked = 0;
-		if(!worker_adblock_reply(worker, qinfo, &msg->rep, 0, edns,
-			repinfo, &blocked))
+		if(!worker_adblock_reply(worker, qinfo, flags, &msg->rep, 0,
+			edns, repinfo, &blocked))
 			return 0;
 		if(blocked)
 			secure = 0;
@@ -868,6 +861,7 @@ apply_respip_action(struct worker* worker, const struct query_info* qinfo,
 static int
 answer_from_cache(struct worker* worker, struct query_info* qinfo,
 	struct respip_client_info* cinfo, int* need_drop, int* is_expired_answer,
+	time_t* expired_age,
 	int* is_secure_answer, struct ub_packed_rrset_key** alias_rrset,
 	struct reply_info** partial_repp,
 	struct reply_info* rep, uint16_t id, uint16_t flags,
@@ -902,6 +896,7 @@ answer_from_cache(struct worker* worker, struct query_info* qinfo,
 				if(!rrset_array_lock(rep->ref, rep->rrset_count, 0))
 					return 0;
 				*is_expired_answer = 1;
+				*expired_age = timenow - rep->ttl;
 		} else {
 			/* the rrsets may have been updated in the meantime.
 			 * we will refetch the message format from the
@@ -1008,12 +1003,13 @@ answer_from_cache(struct worker* worker, struct query_info* qinfo,
 		}
 	} else {
 		int blocked = 0;
-		if(!worker_adblock_reply(worker, qinfo, &encode_rep, timenow,
-			edns, repinfo, &blocked))
+		if(!worker_adblock_reply(worker, qinfo, flags, &encode_rep,
+			timenow, edns, repinfo, &blocked))
 			goto bail_out;
 		if(blocked) {
 			*is_secure_answer = 0;
 			*is_expired_answer = 0;
+			*expired_age = 0;
 		}
 		if(*is_expired_answer == 1 &&
 			worker->env.cfg->ede_serve_expired && worker->env.cfg->ede) {
@@ -1591,6 +1587,7 @@ worker_handle_request(struct comm_point* c, void* arg, int error,
 	int rc = 0;
 	int need_drop = 0;
 	int is_expired_answer = 0;
+	time_t expired_age = 0;
 	int is_secure_answer = 0;
 	int rpz_passthru = 0;
 	long long wait_queue_time = 0;
@@ -2096,13 +2093,23 @@ lookup_cache:
 	 * answer_from_cache(), however, since it's used to build the reply. */
 	if(!edns_bypass_cache_stage(edns.opt_list_in, &worker->env)) {
 		is_expired_answer = 0;
+		expired_age = 0;
 		is_secure_answer = 0;
 		h = query_info_hash(lookup_qinfo, sldns_buffer_read_u16_at(c->buffer, 2));
+		/* cache refresh: count client recursion queries, hits and
+		 * misses, on the first pass only (not the CNAME pass) */
+		if(worker->env.cache_refresh && lookup_qinfo == &qinfo &&
+			LDNS_RD_WIRE(sldns_buffer_begin(c->buffer))
+			&& cache_refresh_trackable(&qinfo) &&
+			cache_refresh_hit(worker->env.cache_refresh, &qinfo,
+			sldns_buffer_read_u16_at(c->buffer, 2), (uint32_t)h,
+			*worker->env.now) && worker->thread_num == 0)
+			worker_cache_refresh_kick(worker);
 		if((e=slabhash_lookup(worker->env.msg_cache, h, lookup_qinfo, 0))) {
 			struct reply_info* rep = (struct reply_info*)e->data;
 			/* answer from cache - we have acquired a readlock on it */
 			if(answer_from_cache(worker, &qinfo, cinfo, &need_drop,
-				&is_expired_answer, &is_secure_answer,
+				&is_expired_answer, &expired_age, &is_secure_answer,
 				&alias_rrset, &partial_rep, rep,
 				*(uint16_t*)(void *)sldns_buffer_begin(c->buffer),
 				sldns_buffer_read_u16_at(c->buffer, 2), repinfo,
@@ -2205,6 +2212,13 @@ send_reply_rc:
 	}
 	if(is_expired_answer) {
 		worker->stats.ans_expired++;
+		/* how long past its expiry, for the cache refresh report */
+		if(expired_age > 600)
+			worker->stats.ans_expired_over_10m++;
+		if(expired_age > 3600)
+			worker->stats.ans_expired_over_1h++;
+		if(expired_age > 7200)
+			worker->stats.ans_expired_over_2h++;
 	}
 	server_stats_insrcode(&worker->stats, c->buffer);
 	if(worker->stats.extended) {
@@ -2340,6 +2354,56 @@ void worker_stat_timer_cb(void* arg)
 	}
 	/* start next timer */
 	worker_restart_timer(worker);
+}
+
+/** hand worker 0's served-expired counts to the cache refresher, for its
+ * summary line */
+static void
+worker_cache_refresh_stale(struct worker* worker)
+{
+	long long over[3];
+	over[0] = worker->stats.ans_expired_over_10m +
+		(long long)worker->env.mesh->ans_expired_over[0];
+	over[1] = worker->stats.ans_expired_over_1h +
+		(long long)worker->env.mesh->ans_expired_over[1];
+	over[2] = worker->stats.ans_expired_over_2h +
+		(long long)worker->env.mesh->ans_expired_over[2];
+	cache_refresh_stale_counts(worker->env.cache_refresh, over);
+}
+
+void worker_cache_refresh_timer_cb(void* arg)
+{
+	struct worker* worker = (struct worker*)arg;
+	struct timeval tv;
+	long long ms;
+	if(!worker->env.cache_refresh || !worker->refresh_timer)
+		return;
+	worker_cache_refresh_stale(worker);
+	ms = cache_refresh_tick(worker->env.cache_refresh, &worker->env,
+		worker->daemon->local_zones);
+#ifndef S_SPLINT_S
+	tv.tv_sec = (time_t)(ms / 1000);
+	tv.tv_usec = (int)((ms % 1000) * 1000);
+#endif
+	comm_timer_set(worker->refresh_timer, &tv);
+}
+
+void worker_cache_refresh_kick(struct worker* worker)
+{
+	struct timeval tv;
+	long long now_ms, ms;
+	if(!worker->refresh_timer)
+		return;
+	now_ms = (long long)worker->env.now_tv->tv_sec*1000 +
+		(long long)worker->env.now_tv->tv_usec/1000;
+	ms = cache_refresh_kick(worker->env.cache_refresh, now_ms);
+	if(ms < 0)
+		return;
+#ifndef S_SPLINT_S
+	tv.tv_sec = (time_t)(ms / 1000);
+	tv.tv_usec = (int)((ms % 1000) * 1000);
+#endif
+	comm_timer_set(worker->refresh_timer, &tv);
 }
 
 void worker_probe_timer_cb(void* arg)
@@ -2522,6 +2586,13 @@ worker_init(struct worker* worker, struct config_file *cfg,
 	worker->alloc = worker->daemon->worker_allocs[worker->thread_num];
 	alloc_set_id_cleanup(worker->alloc, &worker_alloc_cleanup, worker);
 	worker->env = *worker->daemon->env;
+#ifdef THREADS_DISABLED
+	/* the workers are processes, each with its own copy of the cache
+	 * refresher; only the first one runs its scheduler. The others do
+	 * not use theirs: what they count or mark would go nowhere */
+	if(worker->thread_num != 0)
+		worker->env.cache_refresh = NULL;
+#endif
 	comm_base_timept(worker->base, &worker->env.now, &worker->env.now_tv);
 	worker->env.worker = worker;
 	worker->env.worker_base = worker->base;
@@ -2577,6 +2648,24 @@ worker_init(struct worker* worker, struct config_file *cfg,
 		} else {
 			/* let timer fire, then it can reset itself */
 			comm_timer_set(worker->env.probe_timer, &tv);
+		}
+	}
+	/* the cache refresher's scheduler runs on the first thread only;
+	 * without threads, in the first process only */
+	if(worker->env.cache_refresh && worker->thread_num == 0) {
+		struct timeval tv;
+		tv.tv_sec = 1;
+		tv.tv_usec = 0;
+		worker->refresh_timer = comm_timer_create(worker->base,
+			worker_cache_refresh_timer_cb, worker);
+		if(!worker->refresh_timer) {
+			log_err("could not create cache refresh timer");
+		} else {
+			cache_refresh_timer_started(worker->env.cache_refresh,
+				(long long)worker->env.now_tv->tv_sec*1000 +
+				(long long)worker->env.now_tv->tv_usec/1000 +
+				1000);
+			comm_timer_set(worker->refresh_timer, &tv);
 		}
 	}
 	/* zone transfer tasks, setup once per process, if any */
@@ -2639,6 +2728,13 @@ worker_delete(struct worker* worker)
 	tube_delete(worker->cmd);
 	comm_timer_delete(worker->stat_timer);
 	comm_timer_delete(worker->env.probe_timer);
+	if(worker->refresh_timer) {
+		comm_timer_delete(worker->refresh_timer);
+		worker->refresh_timer = NULL;
+		if(worker->env.cache_refresh)
+			cache_refresh_timer_started(worker->env.cache_refresh,
+				-1);
+	}
 	if(worker->thread_num == 0) {
 #ifdef UB_ON_WINDOWS
 		wsvc_desetup_worker(worker);
@@ -2701,8 +2797,17 @@ worker_alloc_cleanup(void* arg)
 
 void worker_stats_clear(struct worker* worker)
 {
+	/* the cache refresher's summary counts what was served expired
+	 * since its last tick, and then from zero */
+	int refresh = worker->env.cache_refresh && worker->thread_num == 0;
+	if(refresh)
+		worker_cache_refresh_stale(worker);
 	server_stats_init(&worker->stats, worker->env.cfg);
 	mesh_stats_clear(worker->env.mesh);
+	if(refresh) {
+		worker_cache_refresh_stale(worker);
+		cache_refresh_stats_reset(worker->env.cache_refresh);
+	}
 #ifdef USE_DNSTAP
 	worker->dtenv.congestion_count = 0;
 #endif

@@ -71,6 +71,7 @@
 #include "services/cache/rrset.h"
 #include "services/cache/infra.h"
 #include "services/mesh.h"
+#include "services/cache_refresh.h"
 #include "services/localzone.h"
 #include "services/authzone.h"
 #include "adblock/adblock.h"
@@ -805,9 +806,9 @@ do_verbosity(RES* ssl, char* str)
 	send_ok(ssl);
 }
 
-/** print stats from statinfo */
+/** print stats from statinfo; refresh: print the cache refresh counters */
 static int
-print_stats(RES* ssl, const char* nm, struct ub_stats_info* s)
+print_stats(RES* ssl, const char* nm, struct ub_stats_info* s, int refresh)
 {
 	struct timeval sumwait, avg;
 	if(!ssl_printf(ssl, "%s.num.queries"SQ"%lu\n", nm,
@@ -839,6 +840,87 @@ print_stats(RES* ssl, const char* nm, struct ub_stats_info* s)
 		(unsigned long)s->svr.max_query_time_us)) return 0;
 	if(!ssl_printf(ssl, "%s.num.expired"SQ"%lu\n", nm,
 		(unsigned long)s->svr.ans_expired)) return 0;
+	if(refresh) {
+		/* only when cache-refresh is on: unchanged output when off */
+		if(!ssl_printf(ssl, "%s.num.expired.over_10m"SQ"%lu\n", nm,
+			(unsigned long)s->svr.ans_expired_over_10m)) return 0;
+		if(!ssl_printf(ssl, "%s.num.expired.over_1h"SQ"%lu\n", nm,
+			(unsigned long)s->svr.ans_expired_over_1h)) return 0;
+		if(!ssl_printf(ssl, "%s.num.expired.over_2h"SQ"%lu\n", nm,
+			(unsigned long)s->svr.ans_expired_over_2h)) return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.sent"SQ"%lu\n", nm,
+			(unsigned long)s->svr.refresh_sent)) return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.ok"SQ"%lu\n", nm,
+			(unsigned long)s->svr.refresh_ok)) return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.fail"SQ"%lu\n", nm,
+			(unsigned long)s->svr.refresh_fail)) return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.skipped_blocked"SQ"%lu\n",
+			nm, (unsigned long)s->svr.refresh_skipped_blocked))
+			return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.skipped_local"SQ"%lu\n",
+			nm, (unsigned long)s->svr.refresh_skipped_local))
+			return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.skipped_fresh"SQ"%lu\n",
+			nm, (unsigned long)s->svr.refresh_skipped_fresh))
+			return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.late"SQ"%lu\n", nm,
+			(unsigned long)s->svr.refresh_late)) return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.late_inflight"SQ"%lu\n",
+			nm, (unsigned long)s->svr.refresh_late_inflight))
+			return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.late_breaker"SQ"%lu\n",
+			nm, (unsigned long)s->svr.refresh_late_breaker))
+			return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.backoff"SQ"%lu\n", nm,
+			(unsigned long)s->svr.refresh_backoff)) return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.kept"SQ"%lu\n", nm,
+			(unsigned long)s->svr.refresh_kept)) return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.joined"SQ"%lu\n", nm,
+			(unsigned long)s->svr.refresh_joined)) return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.refill"SQ"%lu\n", nm,
+			(unsigned long)s->svr.refresh_refill)) return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.ok_spare"SQ"%lu\n", nm,
+			(unsigned long)s->svr.refresh_ok_spare)) return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.timeout"SQ"%lu\n", nm,
+			(unsigned long)s->svr.refresh_timeout)) return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.dropped"SQ"%lu\n", nm,
+			(unsigned long)s->svr.refresh_dropped)) return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.late_outcome"SQ"%lu\n",
+			nm, (unsigned long)s->svr.refresh_late_outcome))
+			return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.skipped_other"SQ"%lu\n",
+			nm, (unsigned long)s->svr.refresh_skipped_other))
+			return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.useful_active"SQ"%lu\n",
+			nm, (unsigned long)s->svr.refresh_useful_active))
+			return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.useful_spare"SQ"%lu\n",
+			nm, (unsigned long)s->svr.refresh_useful_spare))
+			return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.evicted"SQ"%lu\n", nm,
+			(unsigned long)s->svr.refresh_evicted)) return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.backoff_group"SQ"%lu\n",
+			nm, (unsigned long)s->svr.refresh_backoff_group))
+			return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.fail_group"SQ"%lu\n", nm,
+			(unsigned long)s->svr.refresh_fail_group)) return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.done_group"SQ"%lu\n", nm,
+			(unsigned long)s->svr.refresh_done_group)) return 0;
+		if(!ssl_printf(ssl, "%s.num.refresh.resumed"SQ"%lu\n", nm,
+			(unsigned long)s->svr.refresh_resumed)) return 0;
+		if(!ssl_printf(ssl, "%s.refresh.tracked"SQ"%lu\n", nm,
+			(unsigned long)s->svr.refresh_tracked)) return 0;
+		if(!ssl_printf(ssl, "%s.refresh.state"SQ"%lu\n", nm,
+			(unsigned long)s->svr.refresh_state)) return 0;
+		if(!ssl_printf(ssl, "%s.refresh.factor"SQ"%lu\n", nm,
+			(unsigned long)s->svr.refresh_factor)) return 0;
+		if(!ssl_printf(ssl, "%s.refresh.inflight"SQ"%lu\n", nm,
+			(unsigned long)s->svr.refresh_inflight)) return 0;
+		if(!ssl_printf(ssl, "%s.refresh.groups"SQ"%lu\n", nm,
+			(unsigned long)s->svr.refresh_groups)) return 0;
+		if(!ssl_printf(ssl, "%s.refresh.groups_open"SQ"%lu\n", nm,
+			(unsigned long)s->svr.refresh_groups_open)) return 0;
+	}
 	if(!ssl_printf(ssl, "%s.num.recursivereplies"SQ"%lu\n", nm,
 		(unsigned long)s->mesh_replies_sent)) return 0;
 #ifdef USE_DNSCRYPT
@@ -886,12 +968,12 @@ print_stats(RES* ssl, const char* nm, struct ub_stats_info* s)
 
 /** print stats for one thread */
 static int
-print_thread_stats(RES* ssl, int i, struct ub_stats_info* s)
+print_thread_stats(RES* ssl, int i, struct ub_stats_info* s, int refresh)
 {
 	char nm[32];
 	snprintf(nm, sizeof(nm), "thread%d", i);
 	nm[sizeof(nm)-1]=0;
-	return print_stats(ssl, nm, s);
+	return print_stats(ssl, nm, s, refresh);
 }
 
 /** print long number */
@@ -993,6 +1075,9 @@ print_mem(RES* ssl, struct worker* worker, struct daemon* daemon,
 	if(!print_longnum(ssl, "mem.quic"SQ, (size_t)s->svr.mem_quic))
 		return 0;
 #endif /* HAVE_NGTCP2 */
+	if(daemon->cache_refresh && !print_longnum(ssl, "mem.refresh"SQ,
+		cache_refresh_get_mem(daemon->cache_refresh)))
+		return 0;
 	return 1;
 }
 
@@ -1256,7 +1341,8 @@ do_stats(RES* ssl, struct worker* worker, int reset)
 	/* gather all thread statistics in one place */
 	for(i=0; i<daemon->num; i++) {
 		server_stats_obtain(worker, daemon->workers[i], &s, reset);
-		if(!print_thread_stats(ssl, i, &s))
+		if(!print_thread_stats(ssl, i, &s,
+			daemon->cache_refresh != NULL))
 			return;
 		if(i == 0)
 			total = s;
@@ -1264,7 +1350,7 @@ do_stats(RES* ssl, struct worker* worker, int reset)
 	}
 	/* print the thread statistics */
 	total.mesh_time_median /= (double)daemon->num;
-	if(!print_stats(ssl, "total", &total))
+	if(!print_stats(ssl, "total", &total, daemon->cache_refresh != NULL))
 		return;
 	if(!print_uptime(ssl, worker, reset))
 		return;
@@ -2220,6 +2306,9 @@ do_cache_remove(struct worker* worker, uint8_t* nm, size_t nmlen,
 	if(t == LDNS_RR_TYPE_SOA)
 		rrset_cache_remove(worker->env.rrset_cache, nm, nmlen, t, c,
 			PACKED_RRSET_SOA_NEG);
+	if(worker->env.cache_refresh)
+		rrset_cache_remove(worker->env.rrset_cache, nm, nmlen, t, c,
+			PACKED_RRSET_FALLBACK);
 	k.qname = nm;
 	k.qname_len = nmlen;
 	k.qtype = t;
@@ -2351,6 +2440,12 @@ do_flush_infra(RES* ssl, struct worker* worker, char* arg)
 	struct del_info inf;
 	if(strcmp(arg, "all") == 0) {
 		slabhash_clear(worker->env.infra_cache->hosts);
+		if(worker->daemon->cache_refresh) {
+			cache_refresh_servers_flushed(
+				worker->daemon->cache_refresh,
+				*worker->env.now);
+			worker_cache_refresh_kick(worker);
+		}
 		send_ok(ssl);
 		return;
 	}
@@ -3424,11 +3519,25 @@ do_set_option(RES* ssl, struct worker* worker, char* arg)
 	char* arg2;
 	if(!find_arg2(ssl, arg, &arg2))
 		return;
+	/* the refresher is created, and its table sized, at start and
+	 * reload only */
+	if(strcmp(arg, "cache-refresh:") == 0 ||
+		strcmp(arg, "cache-refresh-max-names:") == 0 ||
+		strcmp(arg, "cache-refresh-file:") == 0) {
+		(void)ssl_printf(ssl, "error %s takes effect at reload only\n",
+			arg);
+		return;
+	}
 	if(!config_set_option(worker->env.cfg, arg, arg2)) {
 		(void)ssl_printf(ssl, "error setting option\n");
 		return;
 	}
 	/* effectuate some arguments */
+	if(worker->daemon->cache_refresh)
+		/* cache-refresh-*:, and prefetch:, min-ttl:, max-ttl: it
+		 * reads too */
+		cache_refresh_apply_cfg(worker->daemon->cache_refresh,
+			worker->env.cfg);
 	if(strcmp(arg, "val-override-date:") == 0) {
 		int m = modstack_find(&worker->env.mesh->mods, "validator");
 		struct val_env* val_env = NULL;
@@ -5191,6 +5300,16 @@ fr_check_compat_cfg(struct fast_reload_thread* fr, struct config_file* newcfg)
 	FR_CHECK_CHANGED_CFG_STRLIST("tls-additional-port", tls_additional_port, changed_str);
 	FR_CHECK_CHANGED_CFG_STR("interface-automatic-ports", if_automatic_ports, changed_str);
 	FR_CHECK_CHANGED_CFG("udp-upstream-without-downstream", udp_upstream_without_downstream, changed_str);
+	/* The cache refresher table is allocated by reload only; the
+	 * workers copied its pointer when they were created. */
+	FR_CHECK_CHANGED_CFG("cache-refresh", cache_refresh, changed_str);
+	if(cfg->cache_refresh && newcfg->cache_refresh) {
+		FR_CHECK_CHANGED_CFG("cache-refresh-max-names",
+			cache_refresh_max_names, changed_str);
+		/* the state file name is resolved at start and reload */
+		FR_CHECK_CHANGED_CFG_STR("cache-refresh-file",
+			cache_refresh_file, changed_str);
+	}
 	/* The file descriptor limit check at start and reload counts
 	 * outgoing-num-tcp more per thread for the DNS-over-HTTPS
 	 * connections, only if a forward uses it; fast_reload does not
@@ -5492,6 +5611,8 @@ config_file_getmem(struct config_file* cfg)
 	m += getmem_config_strlist(cfg->auto_trust_anchor_file_list);
 	m += getmem_config_strlist(cfg->trusted_keys_file_list);
 	m += getmem_config_strlist(cfg->domain_insecure);
+	m += getmem_config_strlist(cfg->cache_refresh_always);
+	m += getmem_str(cfg->cache_refresh_file);
 	m += getmem_str(cfg->val_nsec3_key_iterations);
 	m += getmem_config_str2list(cfg->local_zones);
 	m += getmem_config_strlist(cfg->local_zones_nodefault);
@@ -6485,6 +6606,17 @@ fr_atomic_copy_cfg(struct config_file* oldcfg, struct config_file* cfg,
 	COPY_VAR_int(min_negative_ttl);
 	COPY_VAR_int(prefetch);
 	COPY_VAR_int(prefetch_key);
+	COPY_VAR_int(cache_refresh_rate);
+	COPY_VAR_int(cache_refresh_max_inflight);
+	COPY_VAR_int(cache_refresh_min_hits);
+	COPY_VAR_int(cache_refresh_lead);
+	COPY_VAR_int(cache_refresh_idle);
+	COPY_VAR_int(cache_refresh_half_life);
+	COPY_VAR_int(cache_refresh_active_factor);
+	COPY_VAR_int(cache_refresh_quiet);
+	COPY_VAR_int(cache_refresh_warm_interval);
+	COPY_VAR_int(cache_refresh_refill);
+	COPY_VAR_ptr(cache_refresh_always);
 	COPY_VAR_int(deny_any);
 	COPY_VAR_ptr(chrootdir);
 	COPY_VAR_ptr(username);
@@ -6977,6 +7109,10 @@ fr_reload_config(struct fast_reload_thread* fr, struct config_file* newcfg,
 	}
 #endif
 	fr_adjust_cache(env, ct->oldcfg);
+	/* the numeric cache-refresh options, under its own lock; on, off
+	 * and max-names were refused by the compat check */
+	if(daemon->cache_refresh)
+		cache_refresh_apply_cfg(daemon->cache_refresh, env->cfg);
 	if(!fr->fr_nopause) {
 		fr_adjust_iter_env(env, ct);
 		fr_adjust_val_env(env, ct, ct->oldcfg);

@@ -226,6 +226,13 @@ extern struct config_parser_state* cfg_parser;
 %token VAR_FORWARD_HTTPS_UPSTREAM VAR_FORWARD_HTTPS_PATH
 %token VAR_HTTPS_UPSTREAM_CONNECT_TIMEOUT VAR_HTTPS_UPSTREAM_IDLE_TIMEOUT
 %token VAR_ADBLOCK VAR_ADBLOCK_LOG VAR_ADBLOCK_TTL VAR_ADBLOCK_TRUST
+%token VAR_CACHE_REFRESH VAR_CACHE_REFRESH_RATE VAR_CACHE_REFRESH_MAX_INFLIGHT
+%token VAR_CACHE_REFRESH_MAX_NAMES VAR_CACHE_REFRESH_MIN_HITS
+%token VAR_CACHE_REFRESH_LEAD VAR_CACHE_REFRESH_IDLE
+%token VAR_CACHE_REFRESH_HALF_LIFE VAR_CACHE_REFRESH_ACTIVE_FACTOR
+%token VAR_CACHE_REFRESH_QUIET VAR_CACHE_REFRESH_WARM_INTERVAL
+%token VAR_CACHE_REFRESH_REFILL VAR_CACHE_REFRESH_ALWAYS
+%token VAR_CACHE_REFRESH_FILE
 
 %%
 toplevelvars: /* empty */ | toplevelvars toplevelvar ;
@@ -364,6 +371,13 @@ content_server: server_num_threads | server_verbosity | server_port |
 	server_quic_port | server_quic_size |
 	server_interface_automatic_ports | server_ede |
 	server_adblock_log | server_adblock_ttl |
+	server_cache_refresh | server_cache_refresh_rate |
+	server_cache_refresh_max_inflight | server_cache_refresh_max_names |
+	server_cache_refresh_min_hits | server_cache_refresh_lead |
+	server_cache_refresh_idle | server_cache_refresh_half_life |
+	server_cache_refresh_active_factor | server_cache_refresh_quiet |
+	server_cache_refresh_warm_interval | server_cache_refresh_refill |
+	server_cache_refresh_always | server_cache_refresh_file |
 	server_dns_error_reporting | server_allow_proxy |
 	server_proxy_protocol_port | server_statistics_inhibit_zero |
 	server_harden_unknown_additional | server_disable_edns_do |
@@ -3171,6 +3185,151 @@ server_adblock_ttl: VAR_ADBLOCK_TTL STRING_ARG
 			yyerror("number expected");
 		else cfg_parser->cfg->adblock_ttl = atoi($2);
 		free($2);
+	}
+	;
+server_cache_refresh: VAR_CACHE_REFRESH STRING_ARG
+	{
+		OUTYY(("P(server_cache_refresh:%s)\n", $2));
+		if(strcmp($2, "yes") != 0 && strcmp($2, "no") != 0)
+			yyerror("expected yes or no.");
+		else cfg_parser->cfg->cache_refresh = (strcmp($2, "yes")==0);
+		free($2);
+	}
+	;
+server_cache_refresh_rate: VAR_CACHE_REFRESH_RATE STRING_ARG
+	{
+		OUTYY(("P(server_cache_refresh_rate:%s)\n", $2));
+		if(atoi($2) == 0 && strcmp($2, "0") != 0)
+			yyerror("number expected");
+		else if(atoi($2) < 1 || atoi($2) > 6000)
+			yyerror("cache-refresh-rate must be 1 to 6000");
+		else cfg_parser->cfg->cache_refresh_rate = atoi($2);
+		free($2);
+	}
+	;
+server_cache_refresh_max_inflight: VAR_CACHE_REFRESH_MAX_INFLIGHT STRING_ARG
+	{
+		OUTYY(("P(server_cache_refresh_max_inflight:%s)\n", $2));
+		if(atoi($2) == 0 && strcmp($2, "0") != 0)
+			yyerror("number expected");
+		else if(atoi($2) < 1 || atoi($2) > 64)
+			yyerror("cache-refresh-max-inflight must be 1 to 64");
+		else cfg_parser->cfg->cache_refresh_max_inflight = atoi($2);
+		free($2);
+	}
+	;
+server_cache_refresh_max_names: VAR_CACHE_REFRESH_MAX_NAMES STRING_ARG
+	{
+		OUTYY(("P(server_cache_refresh_max_names:%s)\n", $2));
+		if(atoi($2) == 0 && strcmp($2, "0") != 0)
+			yyerror("number expected");
+		else if(atoi($2) < 16 || atoi($2) > 1000000)
+			yyerror("cache-refresh-max-names must be 16 to 1000000");
+		else cfg_parser->cfg->cache_refresh_max_names = atoi($2);
+		free($2);
+	}
+	;
+server_cache_refresh_min_hits: VAR_CACHE_REFRESH_MIN_HITS STRING_ARG
+	{
+		OUTYY(("P(server_cache_refresh_min_hits:%s)\n", $2));
+		if(atoi($2) == 0 && strcmp($2, "0") != 0)
+			yyerror("number expected");
+		else if(atoi($2) < 1 || atoi($2) > 65535)
+			yyerror("cache-refresh-min-hits must be 1 to 65535");
+		else cfg_parser->cfg->cache_refresh_min_hits = atoi($2);
+		free($2);
+	}
+	;
+server_cache_refresh_lead: VAR_CACHE_REFRESH_LEAD STRING_ARG
+	{
+		OUTYY(("P(server_cache_refresh_lead:%s)\n", $2));
+		if(atoi($2) == 0 && strcmp($2, "0") != 0)
+			yyerror("number expected");
+		else if(atoi($2) < 1 || atoi($2) > 50)
+			yyerror("cache-refresh-lead must be 1 to 50");
+		else cfg_parser->cfg->cache_refresh_lead = atoi($2);
+		free($2);
+	}
+	;
+server_cache_refresh_idle: VAR_CACHE_REFRESH_IDLE STRING_ARG
+	{
+		OUTYY(("P(server_cache_refresh_idle:%s)\n", $2));
+		if(atoi($2) == 0 && strcmp($2, "0") != 0)
+			yyerror("number expected");
+		else if(atoi($2) < 60 || atoi($2) > 31536000)
+			yyerror("cache-refresh-idle must be 60 to 31536000");
+		else cfg_parser->cfg->cache_refresh_idle = atoi($2);
+		free($2);
+	}
+	;
+server_cache_refresh_half_life: VAR_CACHE_REFRESH_HALF_LIFE STRING_ARG
+	{
+		OUTYY(("P(server_cache_refresh_half_life:%s)\n", $2));
+		if(atoi($2) == 0 && strcmp($2, "0") != 0)
+			yyerror("number expected");
+		else if(atoi($2) < 60 || atoi($2) > 31536000)
+			yyerror("cache-refresh-half-life must be 60 to 31536000");
+		else cfg_parser->cfg->cache_refresh_half_life = atoi($2);
+		free($2);
+	}
+	;
+server_cache_refresh_active_factor: VAR_CACHE_REFRESH_ACTIVE_FACTOR STRING_ARG
+	{
+		OUTYY(("P(server_cache_refresh_active_factor:%s)\n", $2));
+		if(atoi($2) == 0 && strcmp($2, "0") != 0)
+			yyerror("number expected");
+		else if(atoi($2) < 1 || atoi($2) > 100)
+			yyerror("cache-refresh-active-factor must be 1 to 100");
+		else cfg_parser->cfg->cache_refresh_active_factor = atoi($2);
+		free($2);
+	}
+	;
+server_cache_refresh_quiet: VAR_CACHE_REFRESH_QUIET STRING_ARG
+	{
+		OUTYY(("P(server_cache_refresh_quiet:%s)\n", $2));
+		if(atoi($2) == 0 && strcmp($2, "0") != 0)
+			yyerror("number expected");
+		else if(atoi($2) < 0 || atoi($2) > 31536000)
+			yyerror("cache-refresh-quiet must be 0 to 31536000");
+		else cfg_parser->cfg->cache_refresh_quiet = atoi($2);
+		free($2);
+	}
+	;
+server_cache_refresh_warm_interval: VAR_CACHE_REFRESH_WARM_INTERVAL STRING_ARG
+	{
+		OUTYY(("P(server_cache_refresh_warm_interval:%s)\n", $2));
+		if(atoi($2) == 0 && strcmp($2, "0") != 0)
+			yyerror("number expected");
+		else if(atoi($2) < 0 || atoi($2) > 31536000)
+			yyerror("cache-refresh-warm-interval must be 0 to 31536000");
+		else cfg_parser->cfg->cache_refresh_warm_interval = atoi($2);
+		free($2);
+	}
+	;
+server_cache_refresh_refill: VAR_CACHE_REFRESH_REFILL STRING_ARG
+	{
+		OUTYY(("P(server_cache_refresh_refill:%s)\n", $2));
+		if(atoi($2) == 0 && strcmp($2, "0") != 0)
+			yyerror("number expected");
+		else if(atoi($2) < 0 || atoi($2) > 1000000)
+			yyerror("cache-refresh-refill must be 0 to 1000000");
+		else cfg_parser->cfg->cache_refresh_refill = atoi($2);
+		free($2);
+	}
+	;
+server_cache_refresh_always: VAR_CACHE_REFRESH_ALWAYS STRING_ARG
+	{
+		OUTYY(("P(server_cache_refresh_always:%s)\n", $2));
+		if(!cfg_strlist_insert(&cfg_parser->cfg->cache_refresh_always,
+			$2))
+			yyerror("out of memory");
+	}
+	;
+server_cache_refresh_file: VAR_CACHE_REFRESH_FILE STRING_ARG
+	{
+		OUTYY(("P(server_cache_refresh_file:%s)\n", $2));
+		free(cfg_parser->cfg->cache_refresh_file);
+		cfg_parser->cfg->cache_refresh_file = $2;
 	}
 	;
 server_dns_error_reporting: VAR_DNS_ERROR_REPORTING STRING_ARG

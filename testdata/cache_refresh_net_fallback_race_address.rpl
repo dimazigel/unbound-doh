@@ -1,0 +1,171 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	outbound-msg-retry: 1
+	infra-host-ttl: 86400
+	serve-expired: yes
+	serve-expired-client-timeout: 0
+	prefetch: no
+	cache-refresh: yes
+	cache-refresh-quiet: 0
+	cache-refresh-file:
+TEMPFILE_NAME group_net.state
+TEMPFILE_CONTENTS group_net.state
+; unbound cache-refresh v1
+; saved 1
+v1.corp.test. 1 1 0 20 20480 20 1 1 60 14 0 0
+TEMPFILE_END
+	local-zone: "corp.test." transparent
+forward-zone:
+	name: "corp.test."
+	forward-first: yes
+	forward-addr: 192.0.2.53
+forward-zone:
+	name: "."
+	forward-addr: 192.0.2.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cache-refresh: changes of the network: an address of the fallback that comes while a refresh waits
+; As net_fallback_race, without a CNAME. At t=1 v1.corp.test. is refreshed,
+; and 192.0.2.53 takes its time. A client asks for v1 with CD set, which is
+; a lookup of its own. 192.0.2.53 has an error for that one, and the client
+; gets what "." has: an address with a TTL of 3600 and the AA bit. Then
+; 192.0.2.53 answers the refresh, with another address and no AA bit. That
+; one replaces the other, though its data is trusted less: clients get it
+; from then on.
+
+RANGE_BEGIN 0 10000000
+	ADDRESS 192.0.2.1
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR AA RD RA NOERROR
+SECTION QUESTION
+v1.corp.test. IN A
+SECTION ANSWER
+v1.corp.test. 3600 IN A 203.0.113.11
+ENTRY_END
+RANGE_END
+RANGE_BEGIN 9 10000000
+	ADDRESS 192.0.2.53
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+v1.corp.test. IN A
+SECTION ANSWER
+v1.corp.test. 300 IN A 198.51.100.11
+ENTRY_END
+RANGE_END
+
+STEP 1 TIME_PASSES ELAPSE 1
+STEP 2 TIME_PASSES ELAPSE 1
+STEP 3 TIME_PASSES ELAPSE 1
+STEP 4 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qname qtype opcode
+SECTION QUESTION
+v1.corp.test. IN A
+ENTRY_END
+STEP 5 QUERY
+ENTRY_BEGIN
+REPLY RD CD
+SECTION QUESTION
+v1.corp.test. IN A
+ENTRY_END
+STEP 6 REPLY
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA SERVFAIL
+SECTION QUESTION
+v1.corp.test. IN A
+ENTRY_END
+STEP 7 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH opcode qname qtype rcode answer
+REPLY QR RD RA CD NOERROR
+SECTION QUESTION
+v1.corp.test. IN A
+SECTION ANSWER
+v1.corp.test. 0 IN A 203.0.113.11
+ENTRY_END
+STEP 8 REPLY
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+v1.corp.test. IN A
+SECTION ANSWER
+v1.corp.test. 300 IN A 198.51.100.11
+ENTRY_END
+STEP 9 TIME_PASSES ELAPSE 97
+STEP 10 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+v1.corp.test. IN A
+ENTRY_END
+STEP 11 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH opcode qname qtype rcode answer
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+v1.corp.test. IN A
+SECTION ANSWER
+v1.corp.test. 0 IN A 198.51.100.11
+ENTRY_END
+STEP 12 TIME_PASSES ELAPSE 100
+STEP 13 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+v1.corp.test. IN A
+ENTRY_END
+STEP 14 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH opcode qname qtype rcode answer
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+v1.corp.test. IN A
+SECTION ANSWER
+v1.corp.test. 0 IN A 198.51.100.11
+ENTRY_END
+STEP 15 TIME_PASSES ELAPSE 500
+STEP 16 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+v1.corp.test. IN A
+ENTRY_END
+STEP 17 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH opcode qname qtype rcode answer
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+v1.corp.test. IN A
+SECTION ANSWER
+v1.corp.test. 0 IN A 198.51.100.11
+ENTRY_END
+STEP 18 TIME_PASSES ELAPSE 600
+STEP 19 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+v1.corp.test. IN A
+ENTRY_END
+STEP 20 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH opcode qname qtype rcode answer
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+v1.corp.test. IN A
+SECTION ANSWER
+v1.corp.test. 0 IN A 198.51.100.11
+ENTRY_END
+STEP 21 TIME_PASSES ELAPSE 1
+SCENARIO_END

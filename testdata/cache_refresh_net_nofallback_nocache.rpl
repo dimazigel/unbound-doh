@@ -1,0 +1,71 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	outbound-msg-retry: 1
+	infra-host-ttl: 86400
+	serve-expired: yes
+	serve-expired-client-timeout: 0
+	prefetch: no
+	cache-refresh: yes
+	cache-refresh-quiet: 0
+	cache-refresh-file:
+TEMPFILE_NAME group_net.state
+TEMPFILE_CONTENTS group_net.state
+; unbound cache-refresh v1
+; saved 1
+v0.corp.test. 1 1 0 20 20480 20 1 1 60 14 0 0
+TEMPFILE_END
+	local-zone: "corp.test." transparent
+forward-zone:
+	name: "corp.test."
+	forward-first: yes
+	forward-addr: 192.0.2.53
+forward-zone:
+	name: "."
+	forward-addr: 192.0.2.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cache-refresh: changes of the network: the failure of a refresh is not cached, a client gets the fallback
+; corp.test. is forwarded to 192.0.2.53 with forward-first: yes, "." to
+; 192.0.2.1, which has an address for v0.corp.test. 192.0.2.53 is at the cap
+; of the timeout in the infra cache. Nothing is cached. The refresh of v0 at
+; t=2, the first probe, fails. One second later a client asks for v0: it
+; gets the answer of "." and not the failure of the refresh.
+
+RANGE_BEGIN 0 10000000
+	ADDRESS 192.0.2.1
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+v0.corp.test. IN A
+SECTION ANSWER
+v0.corp.test. 3600 IN A 203.0.113.10
+ENTRY_END
+RANGE_END
+
+STEP 1 INFRA_RTT 192.0.2.53 corp.test. 120000
+STEP 2 TIME_PASSES ELAPSE 1
+STEP 3 TIME_PASSES ELAPSE 1
+STEP 4 CHECK_REFRESH_GROUP corp.test. open 1 1
+STEP 5 TIME_PASSES ELAPSE 1
+STEP 6 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+v0.corp.test. IN A
+ENTRY_END
+STEP 7 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH opcode qname qtype rcode answer
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+v0.corp.test. IN A
+SECTION ANSWER
+v0.corp.test. 0 IN A 203.0.113.10
+ENTRY_END
+STEP 8 CHECK_NO_OUT_QUERY
+SCENARIO_END

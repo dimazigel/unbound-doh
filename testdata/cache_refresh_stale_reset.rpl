@@ -1,0 +1,234 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	serve-expired: yes
+	serve-expired-ttl: 86400
+	serve-expired-client-timeout: 0
+	prefetch: no
+	statistics-interval: 700
+	statistics-cumulative: no
+	cache-refresh: yes
+	cache-refresh-quiet: 0
+forward-zone:
+	name: "."
+	forward-addr: 216.0.0.1
+CONFIG_END
+
+SCENARIO_BEGIN Test the cache refresh summary counts of expired answers over a statistics reset
+
+; a to e (TTL 10, asked once: not refreshed) are fetched at 0. a and b
+; are answered expired at 699.5, more than 10 min after their expiry;
+; statistics-interval resets the worker counts at 700, before the tick
+; their asks bring (at 700.5); c, d and e are answered expired at 700,
+; more than before the reset. The summary counts all five.
+RANGE_BEGIN 0 100000
+	ADDRESS 216.0.0.1
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+a.example. IN A
+SECTION ANSWER
+a.example. 10 IN A 192.0.2.1
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+b.example. IN A
+SECTION ANSWER
+b.example. 10 IN A 192.0.2.1
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+c.example. IN A
+SECTION ANSWER
+c.example. 10 IN A 192.0.2.1
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+d.example. IN A
+SECTION ANSWER
+d.example. 10 IN A 192.0.2.1
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+e.example. IN A
+SECTION ANSWER
+e.example. 10 IN A 192.0.2.1
+ENTRY_END
+RANGE_END
+
+STEP 1 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		a.example. IN A
+ENTRY_END
+STEP 2 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		a.example. IN A
+	SECTION ANSWER
+		a.example. IN A 192.0.2.1
+ENTRY_END
+STEP 3 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		b.example. IN A
+ENTRY_END
+STEP 4 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		b.example. IN A
+	SECTION ANSWER
+		b.example. IN A 192.0.2.1
+ENTRY_END
+STEP 5 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		c.example. IN A
+ENTRY_END
+STEP 6 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		c.example. IN A
+	SECTION ANSWER
+		c.example. IN A 192.0.2.1
+ENTRY_END
+STEP 7 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		d.example. IN A
+ENTRY_END
+STEP 8 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		d.example. IN A
+	SECTION ANSWER
+		d.example. IN A 192.0.2.1
+ENTRY_END
+STEP 9 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		e.example. IN A
+ENTRY_END
+STEP 10 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		e.example. IN A
+	SECTION ANSWER
+		e.example. IN A 192.0.2.1
+ENTRY_END
+STEP 11 CHECK_EXPIRED_OVER 0 0 0
+STEP 12 CHECK_REFRESH_STALE 0 0 0
+STEP 13 TIME_PASSES ELAPSE 699.5
+STEP 14 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		a.example. IN A
+ENTRY_END
+STEP 15 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		a.example. IN A
+	SECTION ANSWER
+		a.example. IN A 192.0.2.1
+ENTRY_END
+STEP 16 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		b.example. IN A
+ENTRY_END
+STEP 17 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		b.example. IN A
+	SECTION ANSWER
+		b.example. IN A 192.0.2.1
+ENTRY_END
+STEP 18 CHECK_EXPIRED_OVER 2 0 0
+STEP 19 TIME_PASSES ELAPSE 0.5
+STEP 20 CHECK_EXPIRED_OVER 0 0 0
+STEP 21 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		c.example. IN A
+ENTRY_END
+STEP 22 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		c.example. IN A
+	SECTION ANSWER
+		c.example. IN A 192.0.2.1
+ENTRY_END
+STEP 23 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		d.example. IN A
+ENTRY_END
+STEP 24 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		d.example. IN A
+	SECTION ANSWER
+		d.example. IN A 192.0.2.1
+ENTRY_END
+STEP 25 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		e.example. IN A
+ENTRY_END
+STEP 26 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		e.example. IN A
+	SECTION ANSWER
+		e.example. IN A 192.0.2.1
+ENTRY_END
+STEP 27 CHECK_EXPIRED_OVER 3 0 0
+STEP 28 CHECK_REFRESH_STALE 5 0 0
+
+SCENARIO_END

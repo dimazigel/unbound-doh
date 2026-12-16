@@ -800,6 +800,40 @@ struct config_file {
 	int adblock_log;
 	/** TTL of the answers to blocked queries */
 	int adblock_ttl;
+	/** refresh popular cache entries before they expire */
+	int cache_refresh;
+	/** maximum refresh lookups per minute */
+	int cache_refresh_rate;
+	/** maximum refresh lookups in progress at once */
+	int cache_refresh_max_inflight;
+	/** size of the popularity table, in names */
+	int cache_refresh_max_names;
+	/** client asks, in distinct seconds, before a name is refreshed */
+	int cache_refresh_min_hits;
+	/** refresh window, as a percentage of the TTL before expiry */
+	int cache_refresh_lead;
+	/** seconds without a client ask before a name is dropped */
+	int cache_refresh_idle;
+	/** half-life, in seconds, of the popularity score */
+	int cache_refresh_half_life;
+	/** a name is active while its gap between asks is under this
+	 * many times its TTL */
+	int cache_refresh_active_factor;
+	/** seconds without any client query before refreshes pause, 0 is
+	 * never */
+	int cache_refresh_quiet;
+	/** seconds between refreshes of tracked names that are not active
+	 * (the spare tier), 0 turns the spare tier off */
+	int cache_refresh_warm_interval;
+	/** the most asked names fetched first after a start or a reload
+	 * that cleared the cache */
+	int cache_refresh_refill;
+	/** domains whose names are refreshed every warm interval after one
+	 * client ask */
+	struct config_strlist* cache_refresh_always;
+	/** cache refresh: popularity state file, "" or NULL for none;
+	 * relative to directory: */
+	char* cache_refresh_file;
 	/** serve EDE code 3 - Stale Answer (RFC8914) for expired entries */
 	int ede_serve_expired;
 	/** send DNS Error Reports to upstream reporting agent (RFC9567) */

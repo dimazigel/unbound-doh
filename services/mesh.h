@@ -126,6 +126,9 @@ struct mesh_area {
 	size_t stats_dropped;
 	/** stats, number of expired replies sent */
 	size_t ans_expired;
+	/** stats, expired replies sent more than 10 min, 1 h and 2 h past
+	 * their expiry */
+	size_t ans_expired_over[3];
 	/** stats, number of cached replies from cachedb */
 	size_t ans_cachedb;
 	/** number of replies sent */
@@ -227,6 +230,16 @@ struct mesh_state {
 
 	/** true if replies have been sent out (at end for alignment) */
 	uint8_t replies_sent;
+	/** cache refresh slot + 1 that waits for the outcome, 0 if none */
+	uint8_t refresh_slot;
+	/** that refresh is of an upstream group other than the default */
+	uint8_t refresh_own;
+	/** the outcome of the refresh is in refresh_rcode */
+	uint8_t refresh_done;
+	/** generation of the cache refresh slot */
+	uint32_t refresh_gen;
+	/** rcode of the refresh outcome, bogus as SERVFAIL */
+	int refresh_rcode;
 };
 
 /**
@@ -357,6 +370,76 @@ int mesh_new_callback(struct mesh_area* mesh, struct query_info* qinfo,
 	uint16_t qflags, struct edns_data* edns, struct sldns_buffer* buf, 
 	uint16_t qid, mesh_cb_func_type cb, void* cb_arg, int rpz_passthru,
 	void** unique_info);
+
+/**
+ * seconds to add to prefetch leeway.  This is a TTL that expires old rrsets
+ * earlier than they should in order to put the new update into the cache.
+ * This additional value is to make sure that if not all TTLs are equal in
+ * the message to be updated(and replaced), that rrsets with up to this much
+ * extra TTL are also replaced.  This means that the resulting new message
+ * will have (most likely) this TTL at least, avoiding very small 'split
+ * second' TTLs due to operators choosing relative primes for TTLs (or so).
+ * Also has to be at least one to break ties (and overwrite cached entry).
+ */
+#define PREFETCH_EXPIRY_ADD 60
+
+/**
+ * New cache refresh lookup (cache-refresh:). Like a prefetch, without a
+ * client; the state carries the refresh slot and generation, and its
+ * outcome is reported to the refresher when the state is deleted.
+ * Runs the mesh: the outcome can be reported before this returns.
+ * @param mesh: the mesh.
+ * @param qinfo: query.
+ * @param qflags: BIT_RD, and BIT_CD for a CD AAAA entry.
+ * @param leeway: TTL leeway what to expire earlier for this update.
+ * @param keep: the cached answer is positive: a negative answer for the
+ *	query is not stored over it while no client joins the lookup.
+ * @param probe: not NULL for the probe of a dead name, if it is a new lookup:
+ *	one query, also to a server that the infra cache holds back as
+ *	unresponsive (qstate refresh_allow_probe), and to the one whose
+ *	address comes after this one (iter_refresh_turn).
+ * @param probelen: length of probe, 0 if there is none to come after.
+ * @param own: the name is of an upstream group other than the default: while
+ *	no client joins the lookup, it ends CR_SLOT_DEADLINE seconds from
+ *	now, and does not use the fallback of forward-first or stub-first
+ *	(that of a stub zone with stub-prime is used).
+ * @param slot: refresh slot index.
+ * @param gen: refresh slot generation.
+ * @return CR_ISSUE_NEW, CR_ISSUE_JOINED (a lookup for it was in
+ *	progress) or CR_ISSUE_DROPPED (no room, out of memory, or a
+ *	lookup for it has finished and is kept for its super states).
+ */
+int mesh_new_refresh(struct mesh_area* mesh, struct query_info* qinfo,
+	uint16_t qflags, time_t leeway, int keep, struct sockaddr_storage* probe,
+	socklen_t probelen, int own, int slot, uint32_t gen);
+
+/**
+ * The first hop of a lookup was sent to a server, or turned out not to have
+ * left (qstate refresh_asked), or a server replied to it (refresh_replied),
+ * or the servers of a forward zone answered it with a CNAME
+ * (refresh_answered 2): if a cache refresh waits for its outcome, tell the
+ * refresher now. The outcome may come too late (the refresh timed out on a
+ * later hop).
+ * @param qstate: the query state.
+ */
+void mesh_refresh_first_hop(struct module_qstate* qstate);
+
+/**
+ * Whether anyone waits for a lookup besides the cache refresher: a client, a
+ * callback or another lookup.
+ * @param qstate: the query state.
+ * @return true if so.
+ */
+int mesh_refresh_wanted(struct module_qstate* qstate);
+
+/**
+ * The rcode a refresh outcome is counted with: the return rcode if set,
+ * SERVFAIL without a message or for a bogus one, else the message rcode.
+ * @param return_rcode: the state's return_rcode.
+ * @param rep: the state's return message reply, or NULL.
+ * @return rcode.
+ */
+int mesh_refresh_rcode(int return_rcode, struct reply_info* rep);
 
 /**
  * New prefetch message. Create new query state if needed.

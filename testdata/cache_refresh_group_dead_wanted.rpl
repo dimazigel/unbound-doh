@@ -1,0 +1,265 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	outbound-msg-retry: 5
+	discard-timeout: 0
+	module-config: "dns64 iterator"
+	dns64-prefix: 64:ff9b::0/96
+	serve-expired: yes
+	serve-expired-client-timeout: 0
+	prefetch: no
+	cache-refresh: yes
+	cache-refresh-quiet: 0
+	cache-refresh-always: "corp.test."
+	cache-refresh-always: "corp2.test."
+	cache-refresh-file:
+TEMPFILE_NAME group_dead.state
+TEMPFILE_CONTENTS group_dead.state
+; unbound cache-refresh v1
+; saved 1
+v0.corp.test. 1 1 0 20 20480 20 1 1 60 30 2 2
+v1.corp.test. 1 1 0 20 20480 20 1 1 60 30 2 2
+v2.corp.test. 1 1 0 20 20480 20 1 1 60 30 2 2
+w0.corp2.test. 1 1 0 20 20480 20 1 1 60 30 2 2
+w1.corp2.test. 1 1 0 20 20480 20 1 1 60 30 2 2
+w2.corp2.test. 1 1 0 20 20480 20 1 1 60 30 2 2
+p0.example.com. 1 1 0 20 20480 60 1 - 120 4 0 0
+TEMPFILE_END
+	local-zone: "corp.test." transparent
+	local-zone: "corp2.test." transparent
+forward-zone:
+	name: "corp.test."
+	forward-addr: 192.0.2.53
+forward-zone:
+	name: "corp2.test."
+	forward-addr: 192.0.2.54
+forward-zone:
+	name: "."
+	forward-addr: 192.0.2.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cache-refresh: upstream groups: the probe of a dead name that a client or another lookup waits for goes on as an ordinary lookup
+; The state file was written off the VPN. v0..v2.corp.test. (192.0.2.53)
+; and w0..w2.corp2.test. (192.0.2.54), under cache-refresh-always, are all
+; dead (fails 2, fail_epochs 2). dns64 is on.
+; The probes of a dead name (A5) at about t=61 and t=62 are for the A records
+; of v2.corp.test. and w2.corp2.test.
+; A client asks for AAAA of v2 then. There is none, so dns64 looks up the A
+; record: that lookup joins the probe, no client asked for it directly. The
+; query of the probe gets no reply. For the refresher that is all, but the
+; other lookup waits: it is sent again, answered, and the client gets the
+; address made from it.
+; A client asks for A of w2 and joins that probe, whose query gets SERVFAIL.
+; The lookup is sent again for the client, and answered.
+RANGE_BEGIN 0 10000000
+	ADDRESS 192.0.2.1
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+p0.example.com. IN A
+SECTION ANSWER
+p0.example.com. 60 IN A 192.0.2.20
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+p1.example.com. IN A
+SECTION ANSWER
+p1.example.com. 60 IN A 192.0.2.21
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+p2.example.com. IN A
+SECTION ANSWER
+p2.example.com. 60 IN A 192.0.2.22
+ENTRY_END
+RANGE_END
+RANGE_BEGIN 67 10000000
+	ADDRESS 192.0.2.53
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+v0.corp.test. IN A
+SECTION ANSWER
+v0.corp.test. 60 IN A 192.0.2.10
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+v1.corp.test. IN A
+SECTION ANSWER
+v1.corp.test. 60 IN A 192.0.2.11
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+v2.corp.test. IN A
+SECTION ANSWER
+v2.corp.test. 60 IN A 192.0.2.12
+ENTRY_END
+RANGE_END
+RANGE_BEGIN 72 10000000
+	ADDRESS 192.0.2.54
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+w0.corp2.test. IN A
+SECTION ANSWER
+w0.corp2.test. 60 IN A 192.0.2.13
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+w1.corp2.test. IN A
+SECTION ANSWER
+w1.corp2.test. 60 IN A 192.0.2.14
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+w2.corp2.test. IN A
+SECTION ANSWER
+w2.corp2.test. 60 IN A 192.0.2.15
+ENTRY_END
+RANGE_END
+RANGE_BEGIN 0 10000000
+	ADDRESS 192.0.2.53
+ENTRY_BEGIN
+MATCH opcode qtype
+ADJUST copy_id copy_query
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+corp.test. IN AAAA
+SECTION AUTHORITY
+corp.test. 60 IN SOA ns.corp.test. h.corp.test. 1 60 60 60 60
+ENTRY_END
+RANGE_END
+STEP 1 TIME_PASSES ELAPSE 1
+STEP 2 TIME_PASSES ELAPSE 1
+STEP 3 TIME_PASSES ELAPSE 1
+STEP 4 TIME_PASSES ELAPSE 1
+STEP 5 TIME_PASSES ELAPSE 1
+STEP 6 TIME_PASSES ELAPSE 1
+STEP 7 TIME_PASSES ELAPSE 1
+STEP 8 TIME_PASSES ELAPSE 1
+STEP 9 TIME_PASSES ELAPSE 1
+STEP 10 TIME_PASSES ELAPSE 1
+STEP 11 TIME_PASSES ELAPSE 1
+STEP 12 TIME_PASSES ELAPSE 1
+STEP 13 TIME_PASSES ELAPSE 1
+STEP 14 TIME_PASSES ELAPSE 1
+STEP 15 TIME_PASSES ELAPSE 1
+STEP 16 TIME_PASSES ELAPSE 1
+STEP 17 TIME_PASSES ELAPSE 1
+STEP 18 TIME_PASSES ELAPSE 1
+STEP 19 TIME_PASSES ELAPSE 1
+STEP 20 TIME_PASSES ELAPSE 1
+STEP 21 TIME_PASSES ELAPSE 1
+STEP 22 TIME_PASSES ELAPSE 1
+STEP 23 TIME_PASSES ELAPSE 1
+STEP 24 TIME_PASSES ELAPSE 1
+STEP 25 TIME_PASSES ELAPSE 1
+STEP 26 TIME_PASSES ELAPSE 1
+STEP 27 TIME_PASSES ELAPSE 1
+STEP 28 TIME_PASSES ELAPSE 1
+STEP 29 TIME_PASSES ELAPSE 1
+STEP 30 TIME_PASSES ELAPSE 1
+STEP 31 TIME_PASSES ELAPSE 1
+STEP 32 TIME_PASSES ELAPSE 1
+STEP 33 TIME_PASSES ELAPSE 1
+STEP 34 TIME_PASSES ELAPSE 1
+STEP 35 TIME_PASSES ELAPSE 1
+STEP 36 TIME_PASSES ELAPSE 1
+STEP 37 TIME_PASSES ELAPSE 1
+STEP 38 TIME_PASSES ELAPSE 1
+STEP 39 TIME_PASSES ELAPSE 1
+STEP 40 TIME_PASSES ELAPSE 1
+STEP 41 TIME_PASSES ELAPSE 1
+STEP 42 TIME_PASSES ELAPSE 1
+STEP 43 TIME_PASSES ELAPSE 1
+STEP 44 TIME_PASSES ELAPSE 1
+STEP 45 TIME_PASSES ELAPSE 1
+STEP 46 TIME_PASSES ELAPSE 1
+STEP 47 TIME_PASSES ELAPSE 1
+STEP 48 TIME_PASSES ELAPSE 1
+STEP 49 TIME_PASSES ELAPSE 1
+STEP 50 TIME_PASSES ELAPSE 1
+STEP 51 TIME_PASSES ELAPSE 1
+STEP 52 TIME_PASSES ELAPSE 1
+STEP 53 TIME_PASSES ELAPSE 1
+STEP 54 TIME_PASSES ELAPSE 1
+STEP 55 TIME_PASSES ELAPSE 1
+STEP 56 TIME_PASSES ELAPSE 1
+STEP 57 TIME_PASSES ELAPSE 1
+STEP 58 TIME_PASSES ELAPSE 1
+STEP 59 TIME_PASSES ELAPSE 1
+STEP 60 TIME_PASSES ELAPSE 1
+STEP 61 TIME_PASSES ELAPSE 1
+STEP 62 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+v2.corp.test. IN AAAA
+ENTRY_END
+STEP 63 TIMEOUT
+STEP 64 TIME_PASSES ELAPSE 1
+STEP 65 TIME_PASSES ELAPSE 1
+STEP 66 TIME_PASSES ELAPSE 1
+STEP 67 TIME_PASSES ELAPSE 1
+STEP 68 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH opcode qname qtype rcode answer
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+v2.corp.test. IN AAAA
+SECTION ANSWER
+v2.corp.test. 60 IN AAAA 64:ff9b::c000:20c
+ENTRY_END
+STEP 69 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+w2.corp2.test. IN A
+ENTRY_END
+STEP 70 REPLY
+ENTRY_BEGIN
+MATCH opcode qname
+ADJUST copy_id
+REPLY QR RD RA SERVFAIL
+SECTION QUESTION
+w2.corp2.test. IN A
+ENTRY_END
+STEP 71 TIME_PASSES ELAPSE 1
+STEP 72 TIME_PASSES ELAPSE 1
+STEP 73 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH opcode qname qtype rcode answer
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+w2.corp2.test. IN A
+SECTION ANSWER
+w2.corp2.test. 60 IN A 192.0.2.15
+ENTRY_END
+STEP 74 TIME_PASSES ELAPSE 1
+SCENARIO_END

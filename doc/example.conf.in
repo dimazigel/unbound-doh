@@ -795,6 +795,42 @@ server:
 	# with expired data.  0 disables this behavior.
 	# serve-expired-client-timeout: 1800
 
+	# Refresh popular cache entries shortly before they expire, one at a
+	# time, from client queries only. Blocked and local names are skipped.
+	# cache-refresh: no
+	# maximum refresh lookups per minute
+	# cache-refresh-rate: 120
+	# maximum refresh lookups in progress at once
+	# cache-refresh-max-inflight: 4
+	# names (name, type, class) tracked; needs a reload to change
+	# cache-refresh-max-names: 4096
+	# client queries, in different seconds, before a name is refreshed
+	# cache-refresh-min-hits: 2
+	# refreshed while asked within this many times its TTL (the most;
+	# lowered while the rate cannot keep up)
+	# cache-refresh-active-factor: 4
+	# refresh window, percent of the TTL before expiry
+	# cache-refresh-lead: 10
+	# seconds without a client query before a name is dropped
+	# cache-refresh-idle: 259200
+	# half-life of the query count, seconds
+	# cache-refresh-half-life: 86400
+	# pause refreshes after this many seconds without any client
+	# query, 0 never pauses
+	# cache-refresh-quiet: 600
+	# names not asked often enough to be refreshed before each expiry
+	# are refreshed about this often, seconds; 0 turns that off
+	# cache-refresh-warm-interval: 7200
+	# after a reload that clears the cache, or a start that reads the
+	# state file, the most asked names fetched again first
+	# cache-refresh-refill: 400
+	# names under this domain are refreshed every warm interval after one
+	# client query; can be given more than once
+	# cache-refresh-always: "corp.example."
+	# file that keeps the tracked names over a restart (mode 0600),
+	# relative to directory:; empty for none; needs a reload to change
+	# cache-refresh-file: ""
+
 	# Return the original TTL as received from the upstream name server rather
 	# than the decrementing TTL as stored in the cache.  Enabling this feature
 	# does not impact cache expiry, it only changes the TTL Unbound embeds in

@@ -2753,7 +2753,8 @@ processFinished(struct module_qstate* qstate, struct val_qstate* vq,
 	if((qstate->query_flags&BIT_RD)) {
 		/* if secure, this will override cache anyway, no need
 		 * to check if from parentNS */
-		if(!qstate->no_cache_store) {
+		if(!qstate->no_cache_store && !dns_cache_refresh_keep(qstate,
+			&vq->orig_msg->qinfo, vq->orig_msg->rep)) {
 			if(!dns_cache_store(qstate->env, &vq->orig_msg->qinfo,
 				vq->orig_msg->rep, 0, qstate->prefetch_leeway,
 				0, qstate->region, qstate->query_flags,

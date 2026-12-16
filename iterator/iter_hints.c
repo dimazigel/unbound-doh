@@ -299,6 +299,7 @@ read_stubs(struct iter_hints* hints, struct config_file* cfg)
 		 * last resort will ask for parent-side NS record and thus
 		 * fallback to the internet name servers on a failure */
 		dp->has_parent_side_NS = (uint8_t)!s->isfirst;
+		dp->conf_first = (uint8_t)(s->isfirst != 0);
 		/* Do not cache if set. */
 		dp->no_cache = s->no_cache;
 		/* ssl_upstream */
@@ -481,6 +482,7 @@ hints_apply_cfg(struct iter_hints* hints, struct config_file* cfg)
 	}
 
 	name_tree_init_parents(&hints->tree);
+	hints->gen++;
 	lock_rw_unlock(&hints->lock);
 	return 1;
 }
@@ -595,6 +597,7 @@ hints_add_stub(struct iter_hints* hints, uint16_t c, struct delegpt* dp,
 		return 0;
 	}
 	name_tree_init_parents(&hints->tree);
+	hints->gen++;
 	if(!nolock) { lock_rw_unlock(&hints->lock); }
 	return 1;
 }
@@ -616,6 +619,7 @@ hints_delete_stub(struct iter_hints* hints, uint16_t c, uint8_t* nm,
 	(void)rbtree_delete(&hints->tree, &z->node);
 	hints_stub_free(z);
 	name_tree_init_parents(&hints->tree);
+	hints->gen++;
 	if(!nolock) { lock_rw_unlock(&hints->lock); }
 }
 
@@ -628,4 +632,6 @@ hints_swap_tree(struct iter_hints* hints, struct iter_hints* data)
 	hints->tree.count = data->tree.count;
 	data->tree.root = oldroot;
 	data->tree.count = oldcount;
+	hints->gen++;
+	data->gen++;
 }

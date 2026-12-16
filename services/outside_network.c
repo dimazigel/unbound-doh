@@ -765,6 +765,8 @@ outnet_tcp_take_query_setup(int s, struct pending_tcp* pend,
 	verbose(VERB_CLIENT, "outnet_tcp_take_query_setup: setup packet to write "
 		"len %d timeout %d msec",
 		(int)w->pkt_len, w->timeout);
+	if(w->cb == &serviced_tcp_callback)
+		((struct serviced_query*)w->cb_arg)->sent = 1;
 	pend->c->tcp_write_pkt = w->pkt;
 	pend->c->tcp_write_pkt_len = w->pkt_len;
 	pend->c->tcp_write_and_read = 1;
@@ -2520,6 +2522,7 @@ randomize_and_send_udp(struct pending* pend, sldns_buffer* packet, int timeout)
 		return 0;
 	}
 	outnet->num_udp_outgoing++;
+	pend->sq->sent = 1;
 
 	/* system calls to set timeout after sending UDP to make roundtrip
 	   smaller. */
@@ -2988,6 +2991,8 @@ serviced_create(struct outside_network* outnet, sldns_buffer* buff, int dnssec,
 	sq->addrlen = addrlen;
 	sq->opt_list = opt_list;
 	sq->busy = 0;
+	sq->sent = 0;
+	sq->no_backoff = 0;
 	sq->timer = comm_timer_create(outnet->base, serviced_timer_cb, sq);
 	if(!sq->timer) {
 		alloc_reg_release(alloc, region);
@@ -3224,6 +3229,24 @@ serviced_encode(struct serviced_query* sq, sldns_buffer* buff, int with_edns)
 	}
 }
 
+/** infra_host for a serviced query, but the probe of the cache refresher
+ * leaves the infra cache as it is */
+static int
+serviced_infra_host(struct serviced_query* sq, int* vs,
+	uint8_t* edns_lame_known, int* rtt)
+{
+	if(sq->no_backoff) {
+		infra_host_peek(sq->outnet->infra, &sq->addr, sq->addrlen,
+			sq->zone, sq->zonelen, *sq->outnet->now_secs, vs,
+			edns_lame_known);
+		*rtt = SERVICED_PROBE_TIMEOUT;
+		return 1;
+	}
+	return infra_host(sq->outnet->infra, &sq->addr, sq->addrlen,
+		sq->zone, sq->zonelen, *sq->outnet->now_secs, vs,
+		edns_lame_known, rtt);
+}
+
 /**
  * Perform serviced query UDP sending operation.
  * Sends UDP with EDNS, unless infra host marked non EDNS.
@@ -3236,10 +3259,8 @@ serviced_udp_send(struct serviced_query* sq, sldns_buffer* buff)
 {
 	int rtt, vs;
 	uint8_t edns_lame_known;
-	time_t now = *sq->outnet->now_secs;
 
-	if(!infra_host(sq->outnet->infra, &sq->addr, sq->addrlen, sq->zone,
-		sq->zonelen, now, &vs, &edns_lame_known, &rtt))
+	if(!serviced_infra_host(sq, &vs, &edns_lame_known, &rtt))
 		return 0;
 	sq->last_rtt = rtt;
 	verbose(VERB_ALGO, "EDNS lookup known=%d vs=%d", edns_lame_known, vs);
@@ -3467,7 +3488,8 @@ serviced_tcp_callback(struct comm_point* c, void* arg, int error,
 	if(sq->tcp_upstream || sq->ssl_upstream) {
 	    struct timeval now = *sq->outnet->now_tv;
 	    if(error!=NETEVENT_NOERROR) {
-	        if(!infra_rtt_update(sq->outnet->infra, &sq->addr,
+	        if(!sq->no_backoff &&
+		    !infra_rtt_update(sq->outnet->infra, &sq->addr,
 		    sq->addrlen, sq->zone, sq->zonelen, sq->qtype,
 		    -1, sq->last_rtt, (time_t)now.tv_sec))
 		    log_err("out of memory in TCP exponential backoff.");
@@ -3527,9 +3549,7 @@ serviced_tcp_send(struct serviced_query* sq, sldns_buffer* buff)
 {
 	int vs, rtt, timeout;
 	uint8_t edns_lame_known;
-	if(!infra_host(sq->outnet->infra, &sq->addr, sq->addrlen, sq->zone,
-		sq->zonelen, *sq->outnet->now_secs, &vs, &edns_lame_known,
-		&rtt))
+	if(!serviced_infra_host(sq, &vs, &edns_lame_known, &rtt))
 		return 0;
 	sq->last_rtt = rtt;
 	if(vs != -1)
@@ -3941,6 +3961,7 @@ doh_start(struct doh_query* doh)
 	/* strict HTTP/1.1 response checks for this comm point */
 	doh->cp->http_doh = 1;
 	doh->cp->http_doh_age = -1;
+	sq->sent = 1;
 	outnet->doh_num_active++;
 #ifdef USE_DNSTAP
 	doh_dnstap_query(doh);
@@ -5421,6 +5442,7 @@ doh_h2_attach(struct doh_h2_conn* hc, struct doh_query* doh)
 	doh->h2_hdr_len = 0;
 	doh->h2_end = 0;
 	doh->h2_sent = 0;
+	doh->sq->sent = 1;
 	doh->h2 = hc;
 	doh->pi = hc->pi;
 	doh->h2_next = NULL;
@@ -6680,8 +6702,7 @@ serviced_doh_send(struct serviced_query* sq, sldns_buffer* buff)
 		return 0;
 	}
 #endif
-	if(!infra_host(outnet->infra, &sq->addr, sq->addrlen, sq->zone,
-		sq->zonelen, *outnet->now_secs, &vs, &edns_lame_known, &rtt))
+	if(!serviced_infra_host(sq, &vs, &edns_lame_known, &rtt))
 		return 0;
 	sq->last_rtt = rtt;
 	sq->status = serviced_query_DOH;
@@ -6826,7 +6847,8 @@ serviced_udp_callback(struct comm_point* c, void* arg, int error,
 			sq->status = serviced_query_UDP_EDNS;
 		}
 		sq->retry++;
-		if(!infra_rtt_update(outnet->infra, &sq->addr, sq->addrlen,
+		if(!sq->no_backoff &&
+			!infra_rtt_update(outnet->infra, &sq->addr, sq->addrlen,
 			sq->zone, sq->zonelen, sq->qtype, -1, sq->last_rtt,
 			(time_t)now.tv_sec))
 			log_err("out of memory in UDP exponential backoff");
@@ -7053,6 +7075,8 @@ outnet_serviced_query(struct outside_network* outnet,
 			( ssl_upstream && env->cfg->pad_queries
 			? env->cfg->pad_queries_block_size : 0 ),
 			env->alloc, region);
+		if(sq)
+			sq->no_backoff = qstate->refresh_no_backoff;
 		if(!sq) {
 			if(check_ratelimit) {
 				infra_ratelimit_dec(env->infra_cache,
@@ -7104,6 +7128,11 @@ callback_list_remove(struct serviced_query* sq, void* cb_arg)
 		}
 		pp = &(*pp)->next;
 	}
+}
+
+int outnet_serviced_query_sent(struct serviced_query* sq)
+{
+	return sq->sent;
 }
 
 void outnet_serviced_query_stop(struct serviced_query* sq, void* cb_arg)

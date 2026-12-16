@@ -43,6 +43,7 @@
 #ifndef ITERATOR_ITER_UTILS_H
 #define ITERATOR_ITER_UTILS_H
 #include "iterator/iter_resptype.h"
+#include "sldns/rrdef.h"
 struct sldns_buffer;
 struct iter_env;
 struct iter_hints;
@@ -112,6 +113,35 @@ struct delegpt_addr* iter_server_selection(struct iter_env* iter_env,
 	size_t namelen, uint16_t qtype, int* dnssec_lame,
 	int* chase_to_rd, int open_target, struct sock_list* blacklist,
 	time_t prefetch);
+
+/**
+ * For the cache refresher (cache-refresh:): prepare the next server selection
+ * for the probe of a dead name: one of a group whose names that can be
+ * fetched are all dead. It is rare, so it may take servers that did not
+ * answer lately (the infra cache is not changed: clients are held back, or
+ * not, as without it), and of the suitable ones it takes the one whose
+ * address comes next, in the order of sockaddr_cmp and around, after the one
+ * that was asked last: a server that stays silent or refuses does not use up
+ * every probe. The order does not depend on the order in the config, and the
+ * address asked last need not be one of these.
+ * Call iter_refresh_turn_done after the selection.
+ * @param iter_env: iterator module environment.
+ * @param env: module environment with infra cache.
+ * @param dp: delegation point.
+ * @param qtype: query type.
+ * @param open_target: number of lookups of server names in progress.
+ * @param after: the address asked last.
+ * @param afterlen: length of after, 0 if none: no address is preferred.
+ */
+void iter_refresh_turn(struct iter_env* iter_env, struct module_env* env,
+	struct delegpt* dp, uint16_t qtype, int open_target,
+	struct sockaddr_storage* after, socklen_t afterlen);
+
+/**
+ * Undo iter_refresh_turn: the next selection is an ordinary one.
+ * @param dp: delegation point.
+ */
+void iter_refresh_turn_done(struct delegpt* dp);
 
 /**
  * Allocate dns_msg from parsed msg, in regional.
@@ -401,6 +431,67 @@ int iter_ds_toolow(struct dns_msg* msg, struct delegpt* dp);
  * the current response seems to be the one and only, best possible, response.
  */
 int iter_dp_cangodown(struct query_info* qinfo, struct delegpt* dp);
+
+/**
+ * Lookup if no_cache is set in the closest stub or fwd of a name.
+ * @param env: environment with hints and fwds.
+ * @param qinf: query name to lookup for.
+ * @return true if no_cache is set in stub or fwd.
+ */
+int iter_stub_fwd_no_cache_env(struct module_env* env,
+	struct query_info* qinf);
+
+/** the upstream of a name: the forward or stub zone it resolves through,
+ * for the cache refresher's upstream groups */
+struct iter_upstream {
+	/** no_cache is set in that zone */
+	int no_cache;
+	/** the name is forwarded, also when only the root zone is */
+	int fwd;
+	/** the group key: 0 for the default group (no zone, the root zone,
+	 * or a zone with the same servers as the root zone), else a hash of
+	 * the zone's servers, transport and fallback flag */
+	uint32_t key;
+	/** the servers key of the zone, 0 for the default group */
+	uint32_t skey;
+	/** the generation of the forwards that was read */
+	uint32_t fwd_gen;
+	/** the generation of the hints that was read */
+	uint32_t hints_gen;
+	/** the zone name, wire format, zone_len 0 if none */
+	uint8_t zone[LDNS_MAX_DOMAINLEN+1];
+	/** length of zone */
+	size_t zone_len;
+};
+
+/** a cache of the servers key of the root zone, valid for one class and
+ * one pair of generations */
+struct iter_upstream_root {
+	/** the cache is filled */
+	int valid;
+	/** class */
+	uint16_t qclass;
+	/** the forwards generation it was computed at */
+	uint32_t fwd_gen;
+	/** the hints generation it was computed at */
+	uint32_t hints_gen;
+	/** the servers key of the root zone, 0 if none */
+	uint32_t skey;
+};
+
+/**
+ * Lookup the upstream a name resolves through, with the precedence of
+ * iter_stub_fwd_no_cache. Lock order: the forwards, then the hints.
+ * @param env: environment with hints and fwds; if either is NULL the
+ *	name is in the default group.
+ * @param qinf: query name and class to lookup for.
+ * @param nolock: the caller holds the forwards and hints read locks.
+ * @param root: cache of the root servers key, or NULL.
+ * @param up: returns the upstream.
+ */
+void iter_stub_fwd_upstream_env(struct module_env* env,
+	struct query_info* qinf, int nolock, struct iter_upstream_root* root,
+	struct iter_upstream* up);
 
 /** 
  * Lookup if no_cache is set in stub or fwd.

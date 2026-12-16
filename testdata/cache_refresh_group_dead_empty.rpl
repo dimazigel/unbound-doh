@@ -1,0 +1,306 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	outbound-msg-retry: 5
+	serve-expired: yes
+	serve-expired-client-timeout: 0
+	prefetch: no
+	cache-refresh: yes
+	cache-refresh-quiet: 0
+	cache-refresh-always: "corp.test."
+	cache-refresh-always: "corp3.test."
+	cache-refresh-always: "corp4.test."
+	cache-refresh-file:
+TEMPFILE_NAME group_dead.state
+TEMPFILE_CONTENTS group_dead.state
+; unbound cache-refresh v1
+; saved 1
+v0.corp.test. 1 1 0 20 20480 20 1 1 60 30 2 2
+x0.sub.corp3.test. 1 1 0 20 20480 20 1 1 60 30 2 2
+y0.corp4.test. 1 1 0 20 20480 20 1 1 60 30 2 2
+p0.example.com. 1 1 0 20 20480 60 1 - 120 4 0 0
+TEMPFILE_END
+	local-zone: "corp.test." transparent
+	local-zone: "corp3.test." transparent
+	local-zone: "corp4.test." transparent
+forward-zone:
+	name: "corp.test."
+	forward-addr: 192.0.2.53
+stub-zone:
+	name: "corp3.test."
+	stub-addr: 192.0.2.55
+forward-zone:
+	name: "corp4.test."
+	forward-addr: 192.0.2.58
+	forward-addr: 192.0.2.59
+forward-zone:
+	name: "example.net."
+	forward-addr: 192.0.2.60
+	forward-addr: 192.0.2.61
+forward-zone:
+	name: "."
+	forward-addr: 192.0.2.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cache-refresh: upstream groups: an empty reply after the own query of the probe of a dead name
+; The state file was written off the VPN: three groups with one name each,
+; all dead (fails 2, fail_epochs 2), under cache-refresh-always.
+; An ordinary lookup throws the first empty reply (NOERROR without any
+; record) away and asks again; the probe of a dead name (A5) accepts it. That
+; is for the own query of the probe only, what follows is as in an ordinary
+; lookup. The probes, from t=61 on:
+; corp3.test., a stub zone (192.0.2.55): a referral to two servers. The first
+; one sends an empty reply: the other one is asked, and answers.
+; corp.test. (192.0.2.53): a CNAME to w.example.net., with two servers. The
+; same there.
+; corp4.test. (192.0.2.58 and .59): a client asks for the name and joins the
+; probe, whose query gets SERVFAIL. The lookup goes on for the client: the
+; next reply is empty, so it is sent once more, and answered.
+RANGE_BEGIN 0 10000000
+	ADDRESS 192.0.2.1
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+p0.example.com. IN A
+SECTION ANSWER
+p0.example.com. 60 IN A 192.0.2.20
+ENTRY_END
+RANGE_END
+STEP 1 TIME_PASSES ELAPSE 1
+STEP 2 TIME_PASSES ELAPSE 1
+STEP 3 TIME_PASSES ELAPSE 1
+STEP 4 TIME_PASSES ELAPSE 1
+STEP 5 TIME_PASSES ELAPSE 1
+STEP 6 TIME_PASSES ELAPSE 1
+STEP 7 TIME_PASSES ELAPSE 1
+STEP 8 TIME_PASSES ELAPSE 1
+STEP 9 TIME_PASSES ELAPSE 1
+STEP 10 TIME_PASSES ELAPSE 1
+STEP 11 TIME_PASSES ELAPSE 1
+STEP 12 TIME_PASSES ELAPSE 1
+STEP 13 TIME_PASSES ELAPSE 1
+STEP 14 TIME_PASSES ELAPSE 1
+STEP 15 TIME_PASSES ELAPSE 1
+STEP 16 TIME_PASSES ELAPSE 1
+STEP 17 TIME_PASSES ELAPSE 1
+STEP 18 TIME_PASSES ELAPSE 1
+STEP 19 TIME_PASSES ELAPSE 1
+STEP 20 TIME_PASSES ELAPSE 1
+STEP 21 TIME_PASSES ELAPSE 1
+STEP 22 TIME_PASSES ELAPSE 1
+STEP 23 TIME_PASSES ELAPSE 1
+STEP 24 TIME_PASSES ELAPSE 1
+STEP 25 TIME_PASSES ELAPSE 1
+STEP 26 TIME_PASSES ELAPSE 1
+STEP 27 TIME_PASSES ELAPSE 1
+STEP 28 TIME_PASSES ELAPSE 1
+STEP 29 TIME_PASSES ELAPSE 1
+STEP 30 TIME_PASSES ELAPSE 1
+STEP 31 TIME_PASSES ELAPSE 1
+STEP 32 TIME_PASSES ELAPSE 1
+STEP 33 TIME_PASSES ELAPSE 1
+STEP 34 TIME_PASSES ELAPSE 1
+STEP 35 TIME_PASSES ELAPSE 1
+STEP 36 TIME_PASSES ELAPSE 1
+STEP 37 TIME_PASSES ELAPSE 1
+STEP 38 TIME_PASSES ELAPSE 1
+STEP 39 TIME_PASSES ELAPSE 1
+STEP 40 TIME_PASSES ELAPSE 1
+STEP 41 TIME_PASSES ELAPSE 1
+STEP 42 TIME_PASSES ELAPSE 1
+STEP 43 TIME_PASSES ELAPSE 1
+STEP 44 TIME_PASSES ELAPSE 1
+STEP 45 TIME_PASSES ELAPSE 1
+STEP 46 TIME_PASSES ELAPSE 1
+STEP 47 TIME_PASSES ELAPSE 1
+STEP 48 TIME_PASSES ELAPSE 1
+STEP 49 TIME_PASSES ELAPSE 1
+STEP 50 TIME_PASSES ELAPSE 1
+STEP 51 TIME_PASSES ELAPSE 1
+STEP 52 TIME_PASSES ELAPSE 1
+STEP 53 TIME_PASSES ELAPSE 1
+STEP 54 TIME_PASSES ELAPSE 1
+STEP 55 TIME_PASSES ELAPSE 1
+STEP 56 TIME_PASSES ELAPSE 1
+STEP 57 TIME_PASSES ELAPSE 1
+STEP 58 TIME_PASSES ELAPSE 1
+STEP 59 TIME_PASSES ELAPSE 1
+STEP 60 TIME_PASSES ELAPSE 1
+STEP 61 TIME_PASSES ELAPSE 1
+STEP 62 CHECK_OUT_QUERY ADDRESS 192.0.2.55
+ENTRY_BEGIN
+MATCH qtype qname opcode
+REPLY RD
+SECTION QUESTION
+x0.sub.corp3.test. IN A
+ENTRY_END
+STEP 63 REPLY
+ENTRY_BEGIN
+MATCH opcode
+ADJUST copy_id
+REPLY QR NOERROR
+SECTION QUESTION
+x0.sub.corp3.test. IN A
+SECTION AUTHORITY
+sub.corp3.test. 3600 IN NS ns1.sub.corp3.test.
+sub.corp3.test. 3600 IN NS ns2.sub.corp3.test.
+SECTION ADDITIONAL
+ns1.sub.corp3.test. 3600 IN A 192.0.2.56
+ns2.sub.corp3.test. 3600 IN A 192.0.2.57
+ENTRY_END
+STEP 64 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qtype qname opcode
+REPLY RD
+SECTION QUESTION
+x0.sub.corp3.test. IN A
+ENTRY_END
+STEP 65 REPLY
+ENTRY_BEGIN
+MATCH opcode
+ADJUST copy_id
+REPLY QR AA NOERROR
+SECTION QUESTION
+x0.sub.corp3.test. IN A
+ENTRY_END
+STEP 66 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qtype qname opcode
+REPLY RD
+SECTION QUESTION
+x0.sub.corp3.test. IN A
+ENTRY_END
+STEP 67 REPLY
+ENTRY_BEGIN
+MATCH opcode
+ADJUST copy_id
+REPLY QR AA NOERROR
+SECTION QUESTION
+x0.sub.corp3.test. IN A
+SECTION ANSWER
+x0.sub.corp3.test. 60 IN A 192.0.2.32
+ENTRY_END
+STEP 68 CHECK_NO_OUT_QUERY
+STEP 69 CHECK_REFRESH_GROUP corp3.test. closed 0 1
+STEP 70 TIME_PASSES ELAPSE 1
+STEP 71 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+MATCH qtype qname opcode
+REPLY RD
+SECTION QUESTION
+v0.corp.test. IN A
+ENTRY_END
+STEP 72 REPLY
+ENTRY_BEGIN
+MATCH opcode
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+v0.corp.test. IN A
+SECTION ANSWER
+v0.corp.test. 60 IN CNAME w.example.net.
+ENTRY_END
+STEP 73 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qtype qname opcode
+REPLY RD
+SECTION QUESTION
+w.example.net. IN A
+ENTRY_END
+STEP 74 REPLY
+ENTRY_BEGIN
+MATCH opcode
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+w.example.net. IN A
+ENTRY_END
+STEP 75 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qtype qname opcode
+REPLY RD
+SECTION QUESTION
+w.example.net. IN A
+ENTRY_END
+STEP 76 REPLY
+ENTRY_BEGIN
+MATCH opcode
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+w.example.net. IN A
+SECTION ANSWER
+w.example.net. 60 IN A 192.0.2.40
+ENTRY_END
+STEP 77 CHECK_NO_OUT_QUERY
+STEP 78 CHECK_REFRESH_GROUP corp.test. closed 0 1
+STEP 79 TIME_PASSES ELAPSE 1
+STEP 80 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+y0.corp4.test. IN A
+ENTRY_END
+STEP 81 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qtype qname opcode
+REPLY RD
+SECTION QUESTION
+y0.corp4.test. IN A
+ENTRY_END
+STEP 82 REPLY
+ENTRY_BEGIN
+MATCH opcode
+ADJUST copy_id
+REPLY QR RD RA SERVFAIL
+SECTION QUESTION
+y0.corp4.test. IN A
+ENTRY_END
+STEP 83 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qtype qname opcode
+REPLY RD
+SECTION QUESTION
+y0.corp4.test. IN A
+ENTRY_END
+STEP 84 REPLY
+ENTRY_BEGIN
+MATCH opcode
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+y0.corp4.test. IN A
+ENTRY_END
+STEP 85 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qtype qname opcode
+REPLY RD
+SECTION QUESTION
+y0.corp4.test. IN A
+ENTRY_END
+STEP 86 REPLY
+ENTRY_BEGIN
+MATCH opcode
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+y0.corp4.test. IN A
+SECTION ANSWER
+y0.corp4.test. 60 IN A 192.0.2.41
+ENTRY_END
+STEP 87 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+y0.corp4.test. IN A
+SECTION ANSWER
+y0.corp4.test. 60 IN A 192.0.2.41
+ENTRY_END
+STEP 88 CHECK_NO_OUT_QUERY
+STEP 89 CHECK_REFRESH_GROUP corp4.test. closed 0 1
+SCENARIO_END

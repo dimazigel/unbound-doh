@@ -373,6 +373,24 @@ int infra_get_lame_rtt(struct infra_cache* infra,
 	int* lame, int* dnsseclame, int* reclame, int* rtt, time_t timenow);
 
 /**
+ * What infra_host reports about the EDNS support of a host, without a change
+ * to the entry, and without making one: no new TTL, no probe delay. For a
+ * query that must not count in the timeout backoff of the host.
+ * @param infra: infrastructure cache.
+ * @param addr: host address.
+ * @param addrlen: length of addr.
+ * @param name: zone name.
+ * @param namelen: zone name length.
+ * @param timenow: what time it is now.
+ * @param edns_vs: edns version it supports, is returned.
+ * @param edns_lame_known: if EDNS lame (EDNS lookup) is known, is returned.
+ */
+void infra_host_peek(struct infra_cache* infra,
+	struct sockaddr_storage* addr, socklen_t addrlen,
+	uint8_t* name, size_t namelen, time_t timenow,
+	int* edns_vs, uint8_t* edns_lame_known);
+
+/**
  * Get additional (debug) info on timing.
  * @param infra: infra cache.
  * @param addr: host address.

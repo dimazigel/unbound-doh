@@ -1,0 +1,122 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	outbound-msg-retry: 1
+	infra-host-ttl: 86400
+	serve-expired: yes
+	serve-expired-client-timeout: 0
+	prefetch: no
+	cache-refresh: yes
+	cache-refresh-quiet: 0
+	cache-refresh-file:
+TEMPFILE_NAME group_net.state
+TEMPFILE_CONTENTS group_net.state
+; unbound cache-refresh v1
+; saved 1
+w.example.com. 1 1 0 20 20480 20 1 1 60 14 0 0
+TEMPFILE_END
+	do-ip6: no
+	iter-scrub-promiscuous: no
+stub-zone:
+	name: "."
+	stub-addr: 192.0.2.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cache-refresh: changes of the network: an iterating lookup that needs more than 15 s is finished and stored
+; No forwarding: the resolver iterates from the root server 192.0.2.1, so
+; example.com. is in the default group. Nothing is cached. The refresh of
+; w.example.com. at t=2 asks the root server, which replies 18 s later,
+; after the refresher counted it as timed out at 15 s, with the delegation
+; to 192.0.2.2. The lookup goes on there, and its answer is stored: a client
+; gets it from the cache when neither server answers any more. (A refresh of
+; another group sends nothing more then: net_deadline.)
+
+RANGE_BEGIN 23 24
+	ADDRESS 192.0.2.2
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR AA NOERROR
+SECTION QUESTION
+w.example.com. IN A
+SECTION ANSWER
+w.example.com. 3600 IN A 192.0.2.10
+ENTRY_END
+RANGE_END
+RANGE_BEGIN 0 10000000
+	ADDRESS 192.0.2.1
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR AA NOERROR
+SECTION QUESTION
+. IN NS
+SECTION ANSWER
+. 518400 IN NS k.root.
+SECTION ADDITIONAL
+k.root. 518400 IN A 192.0.2.1
+ENTRY_END
+RANGE_END
+
+STEP 1 TIME_PASSES ELAPSE 1
+STEP 2 TIME_PASSES ELAPSE 1
+STEP 3 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qname qtype opcode
+SECTION QUESTION
+w.example.com. IN A
+ENTRY_END
+STEP 4 TIME_PASSES ELAPSE 1
+STEP 5 TIME_PASSES ELAPSE 1
+STEP 6 TIME_PASSES ELAPSE 1
+STEP 7 TIME_PASSES ELAPSE 1
+STEP 8 TIME_PASSES ELAPSE 1
+STEP 9 TIME_PASSES ELAPSE 1
+STEP 10 TIME_PASSES ELAPSE 1
+STEP 11 TIME_PASSES ELAPSE 1
+STEP 12 TIME_PASSES ELAPSE 1
+STEP 13 TIME_PASSES ELAPSE 1
+STEP 14 TIME_PASSES ELAPSE 1
+STEP 15 TIME_PASSES ELAPSE 1
+STEP 16 TIME_PASSES ELAPSE 1
+STEP 17 TIME_PASSES ELAPSE 1
+STEP 18 TIME_PASSES ELAPSE 1
+STEP 19 TIME_PASSES ELAPSE 1
+STEP 20 TIME_PASSES ELAPSE 1
+STEP 21 TIME_PASSES ELAPSE 1
+STEP 22 CHECK_REFRESH_STAT timeout 1
+STEP 23 REPLY
+ENTRY_BEGIN
+MATCH opcode subdomain
+ADJUST copy_id copy_query
+REPLY QR NOERROR
+SECTION QUESTION
+example.com. IN A
+SECTION AUTHORITY
+example.com. 3600 IN NS ns.example.com.
+SECTION ADDITIONAL
+ns.example.com. 3600 IN A 192.0.2.2
+ENTRY_END
+STEP 24 TIME_PASSES ELAPSE 1
+STEP 25 TIME_PASSES ELAPSE 1
+STEP 26 CHECK_NO_OUT_QUERY
+STEP 27 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+w.example.com. IN A
+ENTRY_END
+STEP 28 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH opcode qname qtype rcode answer
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+w.example.com. IN A
+SECTION ANSWER
+w.example.com. 0 IN A 192.0.2.10
+ENTRY_END
+STEP 29 CHECK_NO_OUT_QUERY
+STEP 30 CHECK_NO_OUT_QUERY
+SCENARIO_END

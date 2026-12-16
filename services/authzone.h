@@ -604,6 +604,16 @@ int auth_zones_lookup(struct auth_zones* az, struct query_info* qinfo,
 	uint8_t* dp_nm, size_t dp_nmlen);
 
 /**
+ * Would a downstream auth zone answer this query (for-downstream, and
+ * not an expired or unverified zone with fallback)?
+ * @param az: auth zones.
+ * @param qinfo: query.
+ * @return 1 if a downstream auth zone answers it.
+ */
+int auth_zones_downstream_covers(struct auth_zones* az,
+	struct query_info* qinfo);
+
+/**
  * Answer query from auth zone.  Create authoritative answer.
  * @param az: auth zones structure.
  * @param env: the module environment.

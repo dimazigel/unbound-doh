@@ -48,6 +48,7 @@ struct query_info;
 struct reply_info;
 struct regional;
 struct delegpt;
+struct module_qstate;
 
 /** Flags to control behavior of dns_cache_store() and dns_cache_store_msg().
  *  Must be an unsigned 32-bit value larger than 0xffff */
@@ -98,6 +99,32 @@ int dns_cache_store(struct module_env* env, struct query_info* qinf,
         struct reply_info* rep, int is_referral, time_t leeway, int pside,
 	struct regional* region, uint32_t flags, time_t qstarttime,
 	int is_valrec);
+
+/**
+ * Whether an answer has an rrset that came through the fallback of a
+ * forward-first or stub-first zone, with cache-refresh on
+ * (PACKED_RRSET_FALLBACK). Such an answer is for its own question only: an
+ * NXDOMAIN is not to be used for the names below it.
+ * @param rep: the answer, in a region: a copy of the cached one, whose
+ *	rrsets may change when they are not locked.
+ * @return true if it has.
+ */
+int dns_reply_is_fallback(struct reply_info* rep);
+
+/**
+ * Whether a final answer of a cache refresh must not be stored: the
+ * refresh (cache-refresh:) had no client demand, the cached answer it
+ * renews was positive, and the new answer for its own query is negative
+ * (NXDOMAIN, or NODATA). Such an answer is often only where the lookup
+ * was made from (a split horizon, a VPN that is down); a client lookup
+ * stores it as usual. Marks the state (refresh_keep 2) when it says no.
+ * @param qstate: the query state; its refresh_keep is looked at.
+ * @param qinf: the query the answer would be stored for.
+ * @param rep: the answer.
+ * @return 1 if it must not be stored.
+ */
+int dns_cache_refresh_keep(struct module_qstate* qstate,
+	struct query_info* qinf, struct reply_info* rep);
 
 /**
  * Store message in the cache. Stores in message cache and rrset cache.

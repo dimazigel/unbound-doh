@@ -50,6 +50,7 @@ struct module_qstate;
 struct tube;
 struct edns_option;
 struct query_info;
+struct worker;
 
 /**
  * Worker service routine to send serviced queries to authoritative servers.
@@ -174,6 +175,16 @@ void worker_stat_timer_cb(void* arg);
 
 /** probe timer callback handler */
 void worker_probe_timer_cb(void* arg);
+
+/** cache refresh timer handler (cache-refresh:), worker 0 */
+void worker_cache_refresh_timer_cb(void* arg);
+
+/**
+ * Bring the cache refresh timer forward (worker 0): an entry waits to be
+ * looked at. Nothing on other threads.
+ * @param worker: the worker.
+ */
+void worker_cache_refresh_kick(struct worker* worker);
 
 /** start accept callback handler */
 void worker_start_accept(void* arg);

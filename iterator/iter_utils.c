@@ -307,6 +307,8 @@ iter_filter_unsuitable(struct iter_env* iter_env, struct module_env* env,
 	int rtt, lame, reclame, dnsseclame;
 	if(a->bogus)
 		return -1; /* address of server is bogus */
+	if(a->not_its_turn)
+		return -1; /* the cache refresher asks another one */
 	if(donotq_lookup(iter_env->donotq, &a->addr, a->addrlen)) {
 		if(iter_env->nat64.use_nat64 &&
 			addr_is_ip6(&a->addr, a->addrlen) &&
@@ -365,6 +367,8 @@ iter_filter_unsuitable(struct iter_env* iter_env, struct module_env* env,
 			a->dnsseclame?" ADDR_DNSSEC_LAME":"",
 			reclame?" REC_LAME":"",
 			a->lame?" ADDR_LAME":"");
+		if(rtt >= USEFUL_SERVER_TOP_TIMEOUT && a->allow_unresponsive)
+			rtt = USEFUL_SERVER_TOP_TIMEOUT-1;
 		if(lame)
 			return -1; /* server is lame */
 		else if(rtt >= USEFUL_SERVER_TOP_TIMEOUT)
@@ -736,6 +740,54 @@ iter_server_selection(struct iter_env* iter_env,
 		prev->next_result = a->next_result;
 	else	dp->result_list = a->next_result;
 	return a;
+}
+
+void
+iter_refresh_turn(struct iter_env* iter_env, struct module_env* env,
+	struct delegpt* dp, uint16_t qtype, int open_target,
+	struct sockaddr_storage* after, socklen_t afterlen)
+{
+	struct delegpt_addr* a, *next = NULL, *first = NULL, *same = NULL;
+	for(a = dp->target_list; a; a = a->next_target)
+		a->allow_unresponsive = 1;
+	if(!after || afterlen == 0)
+		return; /* none failed yet: the ordinary choice */
+	for(a = dp->result_list; a; a = a->next_result) {
+		int c;
+		/* may change the address, for NAT64 */
+		if(iter_filter_unsuitable(iter_env, env, dp->name,
+			dp->namelen, qtype, *env->now, a) == -1)
+			continue;
+		c = sockaddr_cmp(&a->addr, a->addrlen, after, afterlen);
+		if(c == 0) {
+			same = a;
+			continue;
+		}
+		if(c > 0 && (!next || sockaddr_cmp(&a->addr, a->addrlen,
+			&next->addr, next->addrlen) < 0))
+			next = a;
+		if(!first || sockaddr_cmp(&a->addr, a->addrlen, &first->addr,
+			first->addrlen) < 0)
+			first = a;
+	}
+	if(!next)
+		next = first; /* around */
+	if(!next && open_target == 0 &&
+		delegpt_count_missing_targets(dp, NULL) == 0)
+		next = same; /* the only one. But with server names whose
+			address is not looked up yet, those first */
+	for(a = dp->target_list; a; a = a->next_target)
+		a->not_its_turn = (a != next);
+}
+
+void
+iter_refresh_turn_done(struct delegpt* dp)
+{
+	struct delegpt_addr* a;
+	for(a = dp->target_list; a; a = a->next_target) {
+		a->allow_unresponsive = 0;
+		a->not_its_turn = 0;
+	}
 }
 
 struct dns_msg*
@@ -1540,27 +1592,24 @@ int iter_dp_cangodown(struct query_info* qinfo, struct delegpt* dp)
 	return 1;
 }
 
-int
-iter_stub_fwd_no_cache(struct module_qstate *qstate, struct query_info *qinf,
-	uint8_t** retdpname, size_t* retdpnamelen, uint8_t* dpname_storage,
-	size_t dpname_storage_len)
+/**
+ * The forward or stub zone the iterator uses for a name: the closest one,
+ * a stub below a forward wins, a forward below a stub wins (stub holes
+ * included). The caller holds the forwards and the hints read locks.
+ * @param env: environment with hints and fwds.
+ * @param qinf: query name to lookup for.
+ * @param is_stub: returns 1 if a stub zone was chosen, 0 if a forward.
+ * @return the delegation point, or NULL if none covers the name.
+ */
+static struct delegpt*
+stub_fwd_pick(struct module_env* env, struct query_info *qinf, int* is_stub)
 {
 	struct iter_hints_stub *stub;
 	struct delegpt *dp;
 	int nolock = 1;
-
-	log_assert((retdpname && retdpnamelen
-		&& dpname_storage && dpname_storage_len > 0) ||
-		(retdpname == NULL && retdpnamelen == NULL
-		 && dpname_storage == NULL && dpname_storage_len == 0));
-
-	/* Check for stub. */
-	/* Lock both forwards and hints for atomic read. */
-	lock_rw_rdlock(&qstate->env->fwds->lock);
-	lock_rw_rdlock(&qstate->env->hints->lock);
-	stub = hints_lookup_stub(qstate->env->hints, qinf->qname,
+	stub = hints_lookup_stub(env->hints, qinf->qname,
 	    qinf->qclass, NULL, nolock);
-	dp = forwards_lookup(qstate->env->fwds, qinf->qname, qinf->qclass,
+	dp = forwards_lookup(env->fwds, qinf->qname, qinf->qclass,
 		nolock);
 
 	/* see if forward or stub is more pertinent */
@@ -1572,70 +1621,149 @@ iter_stub_fwd_no_cache(struct module_qstate *qstate, struct query_info *qinf,
 			dp = NULL; /* ignore forward, stub is lower */
 		}
 	}
-
-	/* check stub */
-	if (stub != NULL && stub->dp != NULL) {
-		enum verbosity_value level = VERB_ALGO;
-		int stub_no_cache = stub->dp->no_cache;
-		lock_rw_unlock(&qstate->env->fwds->lock);
-		if(verbosity >= level && stub_no_cache) {
-			char qname[LDNS_MAX_DOMAINLEN];
-			char dpname[LDNS_MAX_DOMAINLEN];
-			dname_str(qinf->qname, qname);
-			dname_str(stub->dp->name, dpname);
-			verbose(level, "stub for %s %s has no_cache", qname, dpname);
-		}
-		if(retdpname) {
-			if(stub->dp->namelen > dpname_storage_len) {
-				verbose(VERB_ALGO, "no cache stub dpname too long");
-				lock_rw_unlock(&qstate->env->hints->lock);
-				*retdpname = NULL;
-				*retdpnamelen = 0;
-				return stub_no_cache;
-			}
-			memmove(dpname_storage, stub->dp->name,
-				stub->dp->namelen);
-			*retdpname = dpname_storage;
-			*retdpnamelen = stub->dp->namelen;
-		}
-		lock_rw_unlock(&qstate->env->hints->lock);
-		return stub_no_cache;
+	*is_stub = 0;
+	if(stub != NULL && stub->dp != NULL) {
+		*is_stub = 1;
+		return stub->dp;
 	}
+	return dp;
+}
 
-	/* Check for forward. */
-	if (dp) {
+/** no_cache lookup in stub or fwd, see iter_stub_fwd_no_cache */
+static int
+stub_fwd_no_cache(struct module_env* env, struct query_info *qinf,
+	uint8_t** retdpname, size_t* retdpnamelen, uint8_t* dpname_storage,
+	size_t dpname_storage_len)
+{
+	struct delegpt *dp;
+	int is_stub = 0;
+
+	log_assert((retdpname && retdpnamelen
+		&& dpname_storage && dpname_storage_len > 0) ||
+		(retdpname == NULL && retdpnamelen == NULL
+		 && dpname_storage == NULL && dpname_storage_len == 0));
+
+	/* Lock both forwards and hints for atomic read. */
+	lock_rw_rdlock(&env->fwds->lock);
+	lock_rw_rdlock(&env->hints->lock);
+	dp = stub_fwd_pick(env, qinf, &is_stub);
+	if(dp) {
 		enum verbosity_value level = VERB_ALGO;
 		int dp_no_cache = dp->no_cache;
-		lock_rw_unlock(&qstate->env->hints->lock);
 		if(verbosity >= level && dp_no_cache) {
 			char qname[LDNS_MAX_DOMAINLEN];
 			char dpname[LDNS_MAX_DOMAINLEN];
 			dname_str(qinf->qname, qname);
 			dname_str(dp->name, dpname);
-			verbose(level, "forward for %s %s has no_cache", qname, dpname);
+			verbose(level, "%s for %s %s has no_cache",
+				is_stub?"stub":"forward", qname, dpname);
 		}
 		if(retdpname) {
 			if(dp->namelen > dpname_storage_len) {
-				verbose(VERB_ALGO, "no cache dpname too long");
-				lock_rw_unlock(&qstate->env->fwds->lock);
+				verbose(VERB_ALGO, is_stub?
+					"no cache stub dpname too long":
+					"no cache dpname too long");
 				*retdpname = NULL;
 				*retdpnamelen = 0;
-				return dp_no_cache;
+			} else {
+				memmove(dpname_storage, dp->name,
+					dp->namelen);
+				*retdpname = dpname_storage;
+				*retdpnamelen = dp->namelen;
 			}
-			memmove(dpname_storage, dp->name, dp->namelen);
-			*retdpname = dpname_storage;
-			*retdpnamelen = dp->namelen;
 		}
-		lock_rw_unlock(&qstate->env->fwds->lock);
+		lock_rw_unlock(&env->hints->lock);
+		lock_rw_unlock(&env->fwds->lock);
 		return dp_no_cache;
 	}
-	lock_rw_unlock(&qstate->env->fwds->lock);
-	lock_rw_unlock(&qstate->env->hints->lock);
+	lock_rw_unlock(&env->hints->lock);
+	lock_rw_unlock(&env->fwds->lock);
 	if(retdpname) {
 		*retdpname = NULL;
 		*retdpnamelen = 0;
 	}
 	return 0;
+}
+
+int
+iter_stub_fwd_no_cache(struct module_qstate *qstate, struct query_info *qinf,
+	uint8_t** retdpname, size_t* retdpnamelen, uint8_t* dpname_storage,
+	size_t dpname_storage_len)
+{
+	return stub_fwd_no_cache(qstate->env, qinf, retdpname, retdpnamelen,
+		dpname_storage, dpname_storage_len);
+}
+
+int
+iter_stub_fwd_no_cache_env(struct module_env* env, struct query_info* qinf)
+{
+	return stub_fwd_no_cache(env, qinf, NULL, NULL, NULL, 0);
+}
+
+/** the servers key of the root zone of a class: the root forward zone,
+ * else the root hints. Locks held */
+static uint32_t
+upstream_root_skey(struct module_env* env, uint16_t qclass)
+{
+	struct delegpt* r = forwards_lookup_root(env->fwds, qclass, 1);
+	if(!r)
+		r = hints_find_root(env->hints, qclass, 1);
+	return r ? delegpt_servers_key(r) : 0;
+}
+
+void
+iter_stub_fwd_upstream_env(struct module_env* env, struct query_info* qinf,
+	int nolock, struct iter_upstream_root* root, struct iter_upstream* up)
+{
+	struct delegpt* dp;
+	int is_stub = 0;
+	uint32_t rkey;
+	memset(up, 0, sizeof(*up));
+	if(!env->fwds || !env->hints)
+		return;
+	if(!nolock) {
+		lock_rw_rdlock(&env->fwds->lock);
+		lock_rw_rdlock(&env->hints->lock);
+	}
+	up->fwd_gen = env->fwds->gen;
+	up->hints_gen = env->hints->gen;
+	dp = stub_fwd_pick(env, qinf, &is_stub);
+	if(dp) {
+		up->no_cache = dp->no_cache;
+		up->fwd = !is_stub;
+		if(dp->namelabs > 1) {
+			uint32_t skey = delegpt_servers_key(dp);
+			/* the same servers as the root zone: one failure
+			 * domain, the default group; the fallback flag is
+			 * not compared here */
+			if(root && root->valid && root->qclass == qinf->qclass &&
+				root->fwd_gen == up->fwd_gen &&
+				root->hints_gen == up->hints_gen) {
+				rkey = root->skey;
+			} else {
+				rkey = upstream_root_skey(env, qinf->qclass);
+				if(root) {
+					root->valid = 1;
+					root->qclass = qinf->qclass;
+					root->fwd_gen = up->fwd_gen;
+					root->hints_gen = up->hints_gen;
+					root->skey = rkey;
+				}
+			}
+			if(skey != rkey) {
+				up->skey = skey;
+				up->key = delegpt_upstream_key(dp, skey);
+			}
+			if(dp->namelen <= sizeof(up->zone)) {
+				memmove(up->zone, dp->name, dp->namelen);
+				up->zone_len = dp->namelen;
+			}
+		}
+	}
+	if(!nolock) {
+		lock_rw_unlock(&env->hints->lock);
+		lock_rw_unlock(&env->fwds->lock);
+	}
 }
 
 void iterator_set_ip46_support(struct module_stack* mods,

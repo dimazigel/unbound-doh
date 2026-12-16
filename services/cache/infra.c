@@ -914,6 +914,26 @@ infra_get_lame_rtt(struct infra_cache* infra,
 	return 1;
 }
 
+void
+infra_host_peek(struct infra_cache* infra, struct sockaddr_storage* addr,
+	socklen_t addrlen, uint8_t* nm, size_t nmlen, time_t timenow,
+	int* edns_vs, uint8_t* edns_lame_known)
+{
+	struct lruhash_entry* e = infra_lookup_nottl(infra, addr, addrlen,
+		nm, nmlen, 0);
+	/* as for a new entry */
+	*edns_vs = 0;
+	*edns_lame_known = 0;
+	if(!e)
+		return;
+	if(((struct infra_data*)e->data)->ttl >= timenow) {
+		*edns_vs = ((struct infra_data*)e->data)->edns_version;
+		*edns_lame_known =
+			((struct infra_data*)e->data)->edns_lame_known;
+	}
+	lock_rw_unlock(&e->lock);
+}
+
 int infra_find_ratelimit(struct infra_cache* infra, uint8_t* name,
 	size_t namelen)
 {

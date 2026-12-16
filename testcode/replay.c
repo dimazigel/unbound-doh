@@ -240,6 +240,18 @@ read_assign_step(char* remain, struct replay_moment* mom)
 		fatal_exit("out of memory");
 }
 
+/** read the rest of the line into mom->string, for a check step */
+static void
+read_rest_string(char** remain, struct replay_moment* mom)
+{
+	while(isspace((unsigned char)**remain))
+		(*remain)++;
+	strip_end_white(*remain);
+	mom->string = strdup(*remain);
+	if(!mom->string) fatal_exit("out of memory");
+	*remain += strlen(*remain);
+}
+
 /**
  * Read a replay moment 'STEP' from file.
  * @param remain: Rest of line (after STEP keyword).
@@ -282,6 +294,14 @@ replay_moment_read(char* remain, FILE* in, const char* name,
 	} else if(parse_keyword(&remain, "CHECK_OUT_QUERY")) {
 		mom->evt_type = repevt_back_query;
 		readentry = 1;
+	} else if(parse_keyword(&remain, "CHECK_NO_OUT_QUERY")) {
+		/* CHECK_NO_OUT_QUERY [MATCHING], with an entry after
+		 * MATCHING: no pending query (that matches it) */
+		mom->evt_type = repevt_back_noquery;
+		while(isspace((unsigned char)*remain))
+			remain++;
+		if(parse_keyword(&remain, "MATCHING"))
+			readentry = 1;
 	} else if(parse_keyword(&remain, "REPLY")) {
 		mom->evt_type = repevt_back_reply;
 		readentry = 1;
@@ -320,6 +340,30 @@ replay_moment_read(char* remain, FILE* in, const char* name,
 		mom->evt_type = repevt_error;
 	} else if(parse_keyword(&remain, "TRAFFIC")) {
 		mom->evt_type = repevt_traffic;
+	} else if(parse_keyword(&remain, "CACHE_REFRESH_RELOAD")) {
+		mom->evt_type = repevt_cache_refresh_reload;
+	} else if(parse_keyword(&remain, "CHECK_EXPIRED_OVER")) {
+		/* three counts: over 10 min, 1 h, 2 h */
+		mom->evt_type = repevt_check_expired_over;
+		read_rest_string(&remain, mom);
+	} else if(parse_keyword(&remain, "CHECK_REFRESH_STALE")) {
+		mom->evt_type = repevt_check_refresh_stale;
+		read_rest_string(&remain, mom);
+	} else if(parse_keyword(&remain, "CHECK_REFRESH_TRACKED")) {
+		mom->evt_type = repevt_check_refresh_tracked;
+		read_rest_string(&remain, mom);
+	} else if(parse_keyword(&remain, "CACHE_REFRESH_FORWARD_ADD")) {
+		mom->evt_type = repevt_cache_refresh_fwd_add;
+		read_rest_string(&remain, mom);
+	} else if(parse_keyword(&remain, "CACHE_REFRESH_FORWARD_REMOVE")) {
+		mom->evt_type = repevt_cache_refresh_fwd_remove;
+		read_rest_string(&remain, mom);
+	} else if(parse_keyword(&remain, "CHECK_REFRESH_GROUP")) {
+		mom->evt_type = repevt_check_refresh_group;
+		read_rest_string(&remain, mom);
+	} else if(parse_keyword(&remain, "CHECK_REFRESH_STAT")) {
+		mom->evt_type = repevt_check_refresh_stat;
+		read_rest_string(&remain, mom);
 	} else if(parse_keyword(&remain, "ASSIGN")) {
 		mom->evt_type = repevt_assign;
 		read_assign_step(remain, mom);
@@ -348,6 +392,8 @@ replay_moment_read(char* remain, FILE* in, const char* name,
 		mom->string = strdup(m);
 		if(!mom->string) fatal_exit("out of memory");
 		if(!mom->variable) fatal_exit("out of memory");
+	} else if(parse_keyword(&remain, "FLUSH_INFRA")) {
+		mom->evt_type = repevt_flush_infra;
 	} else if(parse_keyword(&remain, "FLUSH_MESSAGE")) {
 		mom->evt_type = repevt_flush_message;
 		while(isspace((unsigned char)*remain))

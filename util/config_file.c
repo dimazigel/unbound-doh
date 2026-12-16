@@ -428,6 +428,20 @@ config_create(void)
 	cfg->ede = 0;
 	cfg->adblock_log = 0;
 	cfg->adblock_ttl = 10;
+	cfg->cache_refresh = 0;
+	cfg->cache_refresh_rate = 120;
+	cfg->cache_refresh_max_inflight = 4;
+	cfg->cache_refresh_max_names = 4096;
+	cfg->cache_refresh_min_hits = 2;
+	cfg->cache_refresh_lead = 10;
+	cfg->cache_refresh_idle = 259200;
+	cfg->cache_refresh_half_life = 86400;
+	cfg->cache_refresh_active_factor = 4;
+	cfg->cache_refresh_quiet = 600;
+	cfg->cache_refresh_warm_interval = 7200;
+	cfg->cache_refresh_refill = 400;
+	cfg->cache_refresh_always = NULL;
+	if(!(cfg->cache_refresh_file = strdup(""))) goto error_exit;
 	cfg->ede_serve_expired = 0;
 	cfg->dns_error_reporting = 0;
 	cfg->iter_scrub_ns = 20;
@@ -800,6 +814,25 @@ int config_set_option(struct config_file* cfg, const char* opt,
 	else S_YNO("ede:", ede)
 	else S_YNO("adblock-log:", adblock_log)
 	else S_NUMBER_OR_ZERO("adblock-ttl:", adblock_ttl)
+	else S_YNO("cache-refresh:", cache_refresh)
+	else S_NUMBER_NONZERO("cache-refresh-rate:", cache_refresh_rate)
+	else S_NUMBER_NONZERO("cache-refresh-max-inflight:",
+		cache_refresh_max_inflight)
+	else S_NUMBER_NONZERO("cache-refresh-max-names:",
+		cache_refresh_max_names)
+	else S_NUMBER_NONZERO("cache-refresh-min-hits:", cache_refresh_min_hits)
+	else S_NUMBER_NONZERO("cache-refresh-lead:", cache_refresh_lead)
+	else S_NUMBER_NONZERO("cache-refresh-idle:", cache_refresh_idle)
+	else S_NUMBER_NONZERO("cache-refresh-half-life:",
+		cache_refresh_half_life)
+	else S_NUMBER_NONZERO("cache-refresh-active-factor:",
+		cache_refresh_active_factor)
+	else S_NUMBER_OR_ZERO("cache-refresh-quiet:", cache_refresh_quiet)
+	else S_NUMBER_OR_ZERO("cache-refresh-warm-interval:",
+		cache_refresh_warm_interval)
+	else S_NUMBER_OR_ZERO("cache-refresh-refill:", cache_refresh_refill)
+	else S_STRLIST("cache-refresh-always:", cache_refresh_always)
+	else S_STR("cache-refresh-file:", cache_refresh_file)
 	else S_YNO("ede-serve-expired:", ede_serve_expired)
 	else S_YNO("dns-error-reporting:", dns_error_reporting)
 	else S_NUMBER_NONZERO("iter-scrub-ns:", iter_scrub_ns)
@@ -1291,6 +1324,22 @@ config_get_option(struct config_file* cfg, const char* opt,
 	else O_YNO(opt, "ede", ede)
 	else O_YNO(opt, "adblock-log", adblock_log)
 	else O_DEC(opt, "adblock-ttl", adblock_ttl)
+	else O_YNO(opt, "cache-refresh", cache_refresh)
+	else O_DEC(opt, "cache-refresh-rate", cache_refresh_rate)
+	else O_DEC(opt, "cache-refresh-max-inflight", cache_refresh_max_inflight)
+	else O_DEC(opt, "cache-refresh-max-names", cache_refresh_max_names)
+	else O_DEC(opt, "cache-refresh-min-hits", cache_refresh_min_hits)
+	else O_DEC(opt, "cache-refresh-lead", cache_refresh_lead)
+	else O_DEC(opt, "cache-refresh-idle", cache_refresh_idle)
+	else O_DEC(opt, "cache-refresh-half-life", cache_refresh_half_life)
+	else O_DEC(opt, "cache-refresh-active-factor",
+		cache_refresh_active_factor)
+	else O_DEC(opt, "cache-refresh-quiet", cache_refresh_quiet)
+	else O_DEC(opt, "cache-refresh-warm-interval",
+		cache_refresh_warm_interval)
+	else O_DEC(opt, "cache-refresh-refill", cache_refresh_refill)
+	else O_LST(opt, "cache-refresh-always", cache_refresh_always)
+	else O_STR(opt, "cache-refresh-file", cache_refresh_file)
 	else O_YNO(opt, "ede-serve-expired", ede_serve_expired)
 	else O_YNO(opt, "dns-error-reporting", dns_error_reporting)
 	else O_DEC(opt, "iter-scrub-ns", iter_scrub_ns)
@@ -1856,6 +1905,8 @@ config_delete(struct config_file* cfg)
 	config_delstrlist(cfg->trusted_keys_file_list);
 	config_delstrlist(cfg->trust_anchor_list);
 	config_delstrlist(cfg->domain_insecure);
+	config_delstrlist(cfg->cache_refresh_always);
+	free(cfg->cache_refresh_file);
 	config_deldblstrlist(cfg->acls);
 	config_deldblstrlist(cfg->tcp_connection_limits);
 	free(cfg->val_nsec3_key_iterations);

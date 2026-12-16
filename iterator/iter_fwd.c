@@ -441,6 +441,7 @@ read_forwards(struct iter_forwards* fwd, struct config_file* cfg)
 		 * last resort will ask for parent-side NS record and thus
 		 * fallback to the internet name servers on a failure */
 		dp->has_parent_side_NS = (uint8_t)!s->isfirst;
+		dp->conf_first = (uint8_t)(s->isfirst != 0);
 		/* Do not cache if set. */
 		dp->no_cache = s->no_cache;
 		/* use SSL for queries to this forwarder */
@@ -574,6 +575,7 @@ forwards_apply_cfg(struct iter_forwards* fwd, struct config_file* cfg)
 		return 0;
 	}
 	fwd_init_parents(fwd);
+	fwd->gen++;
 	lock_rw_unlock(&fwd->lock);
 	return 1;
 }
@@ -739,6 +741,7 @@ forwards_add_zone(struct iter_forwards* fwd, uint16_t c, struct delegpt* dp,
 		return 0;
 	}
 	fwd_init_parents(fwd);
+	fwd->gen++;
 	if(!nolock) { lock_rw_unlock(&fwd->lock); }
 	return 1;
 }
@@ -757,6 +760,7 @@ forwards_delete_zone(struct iter_forwards* fwd, uint16_t c, uint8_t* nm,
 	(void)rbtree_delete(fwd->tree, &z->node);
 	fwd_zone_free(z);
 	fwd_init_parents(fwd);
+	fwd->gen++;
 	if(!nolock) { lock_rw_unlock(&fwd->lock); }
 }
 
@@ -775,6 +779,7 @@ forwards_add_stub_hole(struct iter_forwards* fwd, uint16_t c, uint8_t* nm,
 		return 0;
 	}
 	fwd_init_parents(fwd);
+	fwd->gen++;
 	if(!nolock) { lock_rw_unlock(&fwd->lock); }
 	return 1;
 }
@@ -797,6 +802,7 @@ forwards_delete_stub_hole(struct iter_forwards* fwd, uint16_t c,
 	(void)rbtree_delete(fwd->tree, &z->node);
 	fwd_zone_free(z);
 	fwd_init_parents(fwd);
+	fwd->gen++;
 	if(!nolock) { lock_rw_unlock(&fwd->lock); }
 }
 
@@ -812,6 +818,8 @@ forwards_swap_tree(struct iter_forwards* fwd, struct iter_forwards* data)
 	}
 	fwd->tree = data->tree;
 	data->tree = oldtree;
+	fwd->gen++;
+	data->gen++;
 	lock_protect(&fwd->lock, fwd->tree, sizeof(*fwd->tree));
 	lock_protect(&data->lock, data->tree, sizeof(*data->tree));
 }

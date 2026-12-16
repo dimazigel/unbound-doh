@@ -1,0 +1,118 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	access-control: 127.0.0.1/32 allow_snoop
+	serve-expired: yes
+	serve-expired-client-timeout: 0
+	cache-refresh: yes
+	cache-refresh-quiet: 0
+	prefetch: no
+	cache-refresh-rate: 60
+	cache-refresh-warm-interval: 300
+	cache-refresh-always: "corp.test."
+	local-zone: "corp.test." transparent
+forward-zone:
+	name: "corp.test."
+	forward-addr: 216.0.0.1
+	forward-first: yes
+forward-zone:
+	name: "."
+	forward-addr: 216.0.0.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cache-refresh keeps a positive answer across a reload: the refill of a name last seen positive does not store a negative answer into the empty cache
+
+; a.corp.test. A: 192.0.2.1 (on the VPN), asked once, under
+; cache-refresh-always. A reload clears the cache; the refill
+; fetches a.corp.test. at once and gets NXDOMAIN (off the VPN, the
+; public answer). The cache holds nothing for it, but the last
+; answer seen was positive: the NXDOMAIN is not stored. Back on the
+; VPN a client asks: the query goes upstream and gets 192.0.2.9,
+; not a cached NXDOMAIN.
+RANGE_BEGIN 0 9
+	ADDRESS 216.0.0.1
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+a.corp.test. IN A
+SECTION ANSWER
+a.corp.test. 60 IN A 192.0.2.1
+ENTRY_END
+RANGE_END
+RANGE_BEGIN 20 1000
+	ADDRESS 216.0.0.1
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+a.corp.test. IN A
+SECTION ANSWER
+a.corp.test. 60 IN A 192.0.2.9
+ENTRY_END
+RANGE_END
+
+STEP 1 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+a.corp.test. IN A
+ENTRY_END
+STEP 2 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+a.corp.test. IN A
+SECTION ANSWER
+a.corp.test. IN A 192.0.2.1
+ENTRY_END
+; the scheduler looks at it: a positive answer
+STEP 3 TIME_PASSES ELAPSE 2
+STEP 4 CHECK_NO_OUT_QUERY
+STEP 5 TIME_PASSES ELAPSE 2
+STEP 6 CHECK_NO_OUT_QUERY
+; off the VPN, a reload clears the cache
+STEP 10 CACHE_REFRESH_RELOAD
+STEP 11 TIME_PASSES ELAPSE 1
+; the refill (the probe after the reload)
+STEP 12 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qname qtype opcode
+SECTION QUESTION
+a.corp.test. IN A
+ENTRY_END
+STEP 13 REPLY
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NXDOMAIN
+SECTION QUESTION
+a.corp.test. IN A
+SECTION AUTHORITY
+corp.test. 3600 IN SOA ns.corp.test. h.corp.test. 2 3600 600 86400 3600
+ENTRY_END
+STEP 14 CHECK_NO_OUT_QUERY
+STEP 15 TIME_PASSES ELAPSE 5
+STEP 16 CHECK_NO_OUT_QUERY
+; back on the VPN: the client's query goes upstream
+STEP 20 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+a.corp.test. IN A
+ENTRY_END
+STEP 21 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+a.corp.test. IN A
+SECTION ANSWER
+a.corp.test. IN A 192.0.2.9
+ENTRY_END
+SCENARIO_END

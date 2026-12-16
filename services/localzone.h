@@ -305,6 +305,18 @@ struct local_zone* local_zones_lookup(struct local_zones* zones,
 void local_zones_print(struct local_zones* zones);
 
 /**
+ * Would the global local zones answer this query themselves, for a
+ * client without tags, view or address overrides? A zone restricted
+ * with local-zone-tag does not count (an untagged client resolves the
+ * name), nor does a transparent or typetransparent zone without data
+ * for the query, the query is resolved then.
+ * @param zones: the local zones.
+ * @param qinfo: query.
+ * @return 1 if a local zone answers it.
+ */
+int local_zones_covers(struct local_zones* zones, struct query_info* qinfo);
+
+/**
  * Answer authoritatively for local zones.
  * Takes care of locking.
  * @param zones: the stored zones (shared, read only).

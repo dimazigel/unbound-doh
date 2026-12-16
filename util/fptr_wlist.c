@@ -48,6 +48,7 @@
 #include "util/mini_event.h"
 #include "services/outside_network.h"
 #include "services/listen_dnsport.h"
+#include "services/cache_refresh.h"
 #include "services/mesh.h"
 #include "services/localzone.h"
 #include "services/authzone.h"
@@ -138,6 +139,7 @@ fptr_whitelist_comm_timer(void (*fptr)(void*))
 	else if(fptr == &pending_udp_timer_delay_cb) return 1;
 	else if(fptr == &worker_stat_timer_cb) return 1;
 	else if(fptr == &worker_probe_timer_cb) return 1;
+	else if(fptr == &worker_cache_refresh_timer_cb) return 1;
 	else if(fptr == &validate_suspend_timer_cb) return 1;
 #ifdef HAVE_NGTCP2
 	else if(fptr == &doq_timer_cb) return 1;
@@ -281,6 +283,9 @@ fptr_whitelist_rbtree_cmp(int (*fptr) (const void *, const void *))
 	else if(fptr == &auth_zone_cmp) return 1;
 	else if(fptr == &auth_data_cmp) return 1;
 	else if(fptr == &auth_xfer_cmp) return 1;
+	else if(fptr == &cr_time_cmp) return 1;
+	else if(fptr == &cr_ready_cmp) return 1;
+	else if(fptr == &cr_spare_cmp) return 1;
 #ifdef HAVE_NGTCP2
 	else if(fptr == &doq_conn_cmp) return 1;
 	else if(fptr == &doq_conid_cmp) return 1;

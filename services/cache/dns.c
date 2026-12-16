@@ -1104,7 +1104,8 @@ dns_cache_lookup(struct module_env* env,
 					&& data->security == sec_status_secure
 					&& (data->an_numrrsets == 0 ||
 						ntohs(data->rrsets[0]->rk.type) != LDNS_RR_TYPE_CNAME)
-					&& (msg=tomsg(env, &k, data, region, now, 0, scratch))) {
+					&& (msg=tomsg(env, &k, data, region, now, 0, scratch))
+					&& !dns_reply_is_fallback(msg->rep)) {
 					lock_rw_unlock(&e->lock);
 					msg->qinfo.qname=qname;
 					msg->qinfo.qname_len=qnamelen;
@@ -1125,6 +1126,41 @@ dns_cache_lookup(struct module_env* env,
 	}
 
 	return NULL;
+}
+
+int
+dns_reply_is_fallback(struct reply_info* rep)
+{
+	size_t i;
+	for(i=0; i<rep->rrset_count; i++) {
+		if((rep->rrsets[i]->rk.flags & PACKED_RRSET_FALLBACK))
+			return 1;
+	}
+	return 0;
+}
+
+int
+dns_cache_refresh_keep(struct module_qstate* qstate,
+	struct query_info* qinf, struct reply_info* rep)
+{
+	int rcode;
+	if(!qstate->refresh_keep || !rep)
+		return 0;
+	/* only the answer for the refresh's own query, not the parts of a
+	 * CNAME chain or a referral */
+	if(qinf->qtype != qstate->qinfo.qtype ||
+		qinf->qclass != qstate->qinfo.qclass ||
+		query_dname_compare(qinf->qname, qstate->qinfo.qname) != 0)
+		return 0;
+	if(qstate->refresh_keep == 2)
+		return 1; /* the iterator kept it, the validator does too */
+	rcode = (int)FLAGS_GET_RCODE(rep->flags);
+	if(rcode == LDNS_RCODE_NXDOMAIN || (rcode == LDNS_RCODE_NOERROR &&
+		rep->an_numrrsets == 0)) {
+		qstate->refresh_keep = 2;
+		return 1;
+	}
+	return 0;
 }
 
 int

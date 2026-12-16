@@ -861,6 +861,86 @@ struct ub_server_stats {
 	long long num_dns_error_reports;
 	/** number of dnstap messages dropped due to congestion */
 	long long num_dnstap_congestion_drop;
+	/** cache refresh: refresh lookups sent (new or joined) */
+	long long refresh_sent;
+	/** cache refresh: refreshes that got an answer */
+	long long refresh_ok;
+	/** cache refresh: refreshes that failed or timed out */
+	long long refresh_fail;
+	/** cache refresh: skipped, an adblock list blocks it */
+	long long refresh_skipped_blocked;
+	/** cache refresh: skipped, answered locally or no-cache zone */
+	long long refresh_skipped_local;
+	/** cache refresh: skipped, renewed already */
+	long long refresh_skipped_fresh;
+	/** cache refresh: dropped, the window closed before a slot */
+	long long refresh_late;
+	/** cache refresh: names tracked (gauge) */
+	long long refresh_tracked;
+	/** cache refresh: dropped, the window closed while the in-flight
+	 * cap was full */
+	long long refresh_late_inflight;
+	/** cache refresh: dropped, the window closed while the breaker was
+	 * not closed, in a quiet pause or across a clock jump */
+	long long refresh_late_breaker;
+	/** cache refresh: times the circuit breaker opened */
+	long long refresh_backoff;
+	/** cache refresh: a negative answer was not stored over the
+	 * positive one (no client asked) */
+	long long refresh_kept;
+	/** cache refresh: state (gauge): 1 running, 2 ramp, 3 probe,
+	 * 4 backoff, 5 quiet */
+	long long refresh_state;
+	/** cache refresh: effective active factor x 100 (gauge) */
+	long long refresh_factor;
+	/** expired answers served more than 10 minutes past expiry */
+	long long ans_expired_over_10m;
+	/** expired answers served more than 1 hour past expiry */
+	long long ans_expired_over_1h;
+	/** expired answers served more than 2 hours past expiry */
+	long long ans_expired_over_2h;
+	/** cache refresh: of sent, joined to a lookup in progress */
+	long long refresh_joined;
+	/** cache refresh: of sent, for a name with nothing cached */
+	long long refresh_refill;
+	/** cache refresh: of ok, issued from the spare tier */
+	long long refresh_ok_spare;
+	/** cache refresh: of fail, timed out */
+	long long refresh_timeout;
+	/** cache refresh: refused by the mesh or aborted */
+	long long refresh_dropped;
+	/** cache refresh: an outcome after its slot was released */
+	long long refresh_late_outcome;
+	/** cache refresh: skipped, negative or short-TTL answer cached, or
+	 * a lookup failed in the last seconds */
+	long long refresh_skipped_other;
+	/** cache refresh: active refreshes a client asked for in time */
+	long long refresh_useful_active;
+	/** cache refresh: spare refreshes a client asked for in time */
+	long long refresh_useful_spare;
+	/** cache refresh: names evicted, the table was full */
+	long long refresh_evicted;
+	/** cache refresh: refreshes in progress (gauge) */
+	long long refresh_inflight;
+	/** cache refresh: memory of the table */
+	long long mem_refresh;
+	/** cache refresh: times the breaker of an upstream group other
+	 * than the default opened */
+	long long refresh_backoff_group;
+	/** cache refresh: of fail, in upstream groups other than the
+	 * default */
+	long long refresh_fail_group;
+	/** cache refresh: outcomes in upstream groups other than the
+	 * default */
+	long long refresh_done_group;
+	/** cache refresh: group pauses ended early by a client answer */
+	long long refresh_resumed;
+	/** cache refresh: upstream groups in use, the default included
+	 * (gauge) */
+	long long refresh_groups;
+	/** cache refresh: upstream groups other than the default that are
+	 * paused or probing (gauge) */
+	long long refresh_groups_open;
 };
 
 /**

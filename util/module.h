@@ -168,6 +168,7 @@ struct regional;
 struct worker;
 struct comm_base;
 struct auth_zones;
+struct cache_refresh;
 struct outside_network;
 struct module_qstate;
 struct ub_randstate;
@@ -527,6 +528,8 @@ struct module_env {
 	/** per-thread scratch for the regex rules of adblock lists, made
 	 * when first needed (adblock/adb_regex.h) */
 	struct adb_regex_scratch* adblock_scratch;
+	/** the cache refresher (cache-refresh:), in the daemon, or NULL */
+	struct cache_refresh* cache_refresh;
 	/** Mapping of forwarding zones to targets.
 	 * iterator forwarder information. */
 	struct iter_forwards* fwds;
@@ -631,6 +634,22 @@ struct respip_action_info;
 struct serve_expired_data {
 	struct comm_timer* timer;
 	serve_expired_lookup_func_type* get_cached_answer;
+	/** seconds past its expiry of the last expired answer looked up,
+	 * for the stale-age counters */
+	time_t expired_age;
+};
+
+/** the progress of module_qstate refresh_allow_probe */
+enum refresh_probe_state {
+	/** not such a probe, or an ordinary lookup from here on */
+	refresh_probe_none = 0,
+	/** its query is to be sent */
+	refresh_probe_send,
+	/** its query is sent */
+	refresh_probe_wait,
+	/** its query got a reply or none: no other one for the name is
+	 * sent, unless a client waits by then */
+	refresh_probe_done
 };
 
 /**
@@ -716,6 +735,56 @@ struct module_qstate {
 	 * to signal to calling modules that their setting of no_cache for
 	 * other reasons, has to take into account the fwd/stub no_cache. */
 	int fwd_stub_no_cache;
+	/** a cache refresh (cache-refresh:) with no client demand, whose
+	 * cached answer was positive: 1 while a negative answer
+	 * (NXDOMAIN, NODATA) for its own query must not be stored over
+	 * it, 2 once such an answer was not stored, 0 otherwise. Cleared
+	 * from 1 when a client, a callback, a prefetch or another lookup
+	 * joins the state */
+	int refresh_keep;
+	/** for the cache refresher (cache-refresh:): a forward zone's
+	 * servers answered this lookup's own query from the network,
+	 * NOERROR with a record of the name itself (the first hop, before
+	 * any CNAME is followed). 2 if that record is a CNAME. Set by the
+	 * iterator, looked at when the lookup is done */
+	int refresh_answered;
+	/** for the cache refresher (cache-refresh:): the number of queries
+	 * for this lookup's own name (the first hop, as above) that went to
+	 * a server; one that turns out not to have left (no network, no
+	 * route) is taken off again. 0 when the cache gave the CNAME, or
+	 * when no server could be asked. Set by the iterator */
+	int refresh_asked;
+	/** a cache refresh that asks whether a forward or stub zone's
+	 * servers answer again (the probe of a dead name), enum
+	 * refresh_probe_state. One query goes out, also to a server that the
+	 * infra cache holds back as unresponsive; it does not count in that
+	 * backoff, which clients are subject to */
+	int refresh_allow_probe;
+	/** with refresh_allow_probe: the server address it asked last, or,
+	 * before that, the one the last failed probe of the group asked: the
+	 * next one in the order of the addresses is asked. Length 0 if none.
+	 * In the region, NULL if it is not such a probe */
+	struct sockaddr_storage* refresh_probe_addr;
+	/** length of refresh_probe_addr, 0 if none */
+	socklen_t refresh_probe_addrlen;
+	/** set by the iterator while it calls send_query for the query above:
+	 * the infra cache is not changed, unless an answer comes */
+	int refresh_no_backoff;
+	/** a cache refresh of an upstream group other than the default, that
+	 * no client, callback, prefetch or other lookup joined: it sends
+	 * nothing from this time on, and does not leave the servers of a
+	 * forward-first or stub-first zone (but those of a primed stub zone,
+	 * stub-prime: yes). 0 for any other lookup */
+	time_t refresh_until;
+	/** for the cache refresher (cache-refresh:): the lookup left the
+	 * servers of a forward-first or stub-first zone other than the root;
+	 * stays set. Its answer is cached for its own question only
+	 * (PACKED_RRSET_FALLBACK), the referrals it follows are not */
+	int refresh_fallback;
+	/** for the cache refresher (cache-refresh:): a server replied to a
+	 * query for this lookup's own name (the first hop), with any answer
+	 * or error, before a fallback */
+	int refresh_replied;
 
 	/**
 	 * Attributes of clients that share the qstate that may affect IP-based

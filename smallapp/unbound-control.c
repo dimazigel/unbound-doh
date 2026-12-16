@@ -221,8 +221,8 @@ usage(void)
 	(long long)var ## _sec, (int)var ## _usec);
 #define PR_LL(str, var) printf(str SQ ARG_LL"d\n", (long long)(var));
 
-/** print stat block */
-static void pr_stats(const char* nm, struct ub_stats_info* s)
+/** print stat block; refresh: print the cache refresh counters */
+static void pr_stats(const char* nm, struct ub_stats_info* s, int refresh)
 {
 	struct timeval sumwait, avg;
 	PR_UL_NM("num.queries", s->svr.num_queries);
@@ -246,6 +246,52 @@ static void pr_stats(const char* nm, struct ub_stats_info* s)
 	PR_UL_NM("num.queries_timed_out", s->svr.num_queries_timed_out);
 	PR_UL_NM("query.queue_time_us.max", s->svr.max_query_time_us);
 	PR_UL_NM("num.expired", s->svr.ans_expired);
+	if(refresh) {
+		PR_UL_NM("num.expired.over_10m", s->svr.ans_expired_over_10m);
+		PR_UL_NM("num.expired.over_1h", s->svr.ans_expired_over_1h);
+		PR_UL_NM("num.expired.over_2h", s->svr.ans_expired_over_2h);
+		PR_UL_NM("num.refresh.sent", s->svr.refresh_sent);
+		PR_UL_NM("num.refresh.ok", s->svr.refresh_ok);
+		PR_UL_NM("num.refresh.fail", s->svr.refresh_fail);
+		PR_UL_NM("num.refresh.skipped_blocked",
+			s->svr.refresh_skipped_blocked);
+		PR_UL_NM("num.refresh.skipped_local",
+			s->svr.refresh_skipped_local);
+		PR_UL_NM("num.refresh.skipped_fresh",
+			s->svr.refresh_skipped_fresh);
+		PR_UL_NM("num.refresh.late", s->svr.refresh_late);
+		PR_UL_NM("num.refresh.late_inflight",
+			s->svr.refresh_late_inflight);
+		PR_UL_NM("num.refresh.late_breaker",
+			s->svr.refresh_late_breaker);
+		PR_UL_NM("num.refresh.backoff", s->svr.refresh_backoff);
+		PR_UL_NM("num.refresh.kept", s->svr.refresh_kept);
+		PR_UL_NM("num.refresh.joined", s->svr.refresh_joined);
+		PR_UL_NM("num.refresh.refill", s->svr.refresh_refill);
+		PR_UL_NM("num.refresh.ok_spare", s->svr.refresh_ok_spare);
+		PR_UL_NM("num.refresh.timeout", s->svr.refresh_timeout);
+		PR_UL_NM("num.refresh.dropped", s->svr.refresh_dropped);
+		PR_UL_NM("num.refresh.late_outcome",
+			s->svr.refresh_late_outcome);
+		PR_UL_NM("num.refresh.skipped_other",
+			s->svr.refresh_skipped_other);
+		PR_UL_NM("num.refresh.useful_active",
+			s->svr.refresh_useful_active);
+		PR_UL_NM("num.refresh.useful_spare",
+			s->svr.refresh_useful_spare);
+		PR_UL_NM("num.refresh.evicted", s->svr.refresh_evicted);
+		PR_UL_NM("num.refresh.backoff_group",
+			s->svr.refresh_backoff_group);
+		PR_UL_NM("num.refresh.fail_group", s->svr.refresh_fail_group);
+		PR_UL_NM("num.refresh.done_group", s->svr.refresh_done_group);
+		PR_UL_NM("num.refresh.resumed", s->svr.refresh_resumed);
+		PR_UL_NM("refresh.tracked", s->svr.refresh_tracked);
+		PR_UL_NM("refresh.state", s->svr.refresh_state);
+		PR_UL_NM("refresh.factor", s->svr.refresh_factor);
+		PR_UL_NM("refresh.inflight", s->svr.refresh_inflight);
+		PR_UL_NM("refresh.groups", s->svr.refresh_groups);
+		PR_UL_NM("refresh.groups_open", s->svr.refresh_groups_open);
+	}
 	PR_UL_NM("num.recursivereplies", s->mesh_replies_sent);
 #ifdef USE_DNSCRYPT
 	PR_UL_NM("num.dnscrypt.crypted", s->svr.num_query_dnscrypt_crypted);
@@ -291,7 +337,7 @@ static void print_uptime(struct ub_shm_stat_info* shm_stat)
 
 /** print memory usage */
 static void print_mem(struct ub_shm_stat_info* shm_stat,
-	struct ub_stats_info* s)
+	struct ub_stats_info* s, int refresh)
 {
 	PR_LL("mem.cache.rrset", shm_stat->mem.rrset);
 	PR_LL("mem.cache.message", shm_stat->mem.msg);
@@ -319,6 +365,8 @@ static void print_mem(struct ub_shm_stat_info* shm_stat,
 #ifdef HAVE_NGTCP2
 	PR_LL("mem.quic", s->svr.mem_quic);
 #endif
+	if(refresh)
+		PR_LL("mem.refresh", s->svr.mem_refresh);
 }
 
 /** print histogram */
@@ -466,14 +514,18 @@ static void do_stats_shm(struct config_file* cfg, struct ub_stats_info* stats,
 {
 	int i;
 	char nm[32];
+	/* the same lines as the stats command: the daemon does not run
+	 * the refresher with subnetcache */
+	int refresh = cfg->cache_refresh && !(cfg->module_conf &&
+		strstr(cfg->module_conf, "subnetcache"));
 	for(i=0; i<cfg->num_threads; i++) {
 		snprintf(nm, sizeof(nm), "thread%d", i);
-		pr_stats(nm, &stats[i+1]);
+		pr_stats(nm, &stats[i+1], refresh);
 	}
-	pr_stats("total", &stats[0]);
+	pr_stats("total", &stats[0], refresh);
 	print_uptime(shm_stat);
 	if(cfg->stat_extended) {
-		print_mem(shm_stat, &stats[0]);
+		print_mem(shm_stat, &stats[0], refresh);
 		print_hist(stats);
 		print_extended(stats, cfg->stat_inhibit_zero);
 	}
