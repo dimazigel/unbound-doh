@@ -976,9 +976,14 @@ group_answer_test(void)
 	unit_assert(cr->grp[g1].br->state == CR_BR_OPEN &&
 		cr->grp[g1].resumed == 0);
 	pk.ochain = 0;
-	/* a new store after the pause began: ramp, resumed */
+	/* a new store after the pause began: ramp, resumed. Also a CNAME
+	 * to a name with no data: a record of the group's servers */
 	e->tries = 1;
+	pk.positive = 0;
+	pk.cname_len = 1;
 	unit_assert(cr_group_answered(cr, e, &pk, now));
+	pk.positive = 1;
+	pk.cname_len = 0;
 	unit_assert(cr->grp[g1].br->state == CR_BR_RAMP &&
 		cr->grp[g1].br->ramp_start == now && cr->grp[g1].resumed == 1 &&
 		cr->st.resumed == 1);
@@ -4610,7 +4615,15 @@ verdict_test(void)
 	pk.rcode = LDNS_RCODE_NOERROR;
 	cr_note_positive(e, &pk);
 	unit_assert(e->flags & CRF_POSITIVE);
-	pk.positive = 0; /* NODATA */
+	/* records, but the rrsets could not be looked at: as it was */
+	pk.positive = 0;
+	pk.unsure = 1;
+	cr_note_positive(e, &pk);
+	unit_assert(e->flags & CRF_POSITIVE);
+	pk.unsure = 0; /* NODATA */
+	cr_note_positive(e, &pk);
+	unit_assert(!(e->flags & CRF_POSITIVE));
+	pk.unsure = 1;
 	cr_note_positive(e, &pk);
 	unit_assert(!(e->flags & CRF_POSITIVE));
 	/* a lookup failed in the last seconds (serve-expired kept the
@@ -8797,6 +8810,164 @@ probe_spare_test(void)
 	cache_refresh_delete(cr);
 }
 
+/** a name of the refill class in the spare tree, with a score */
+static struct cr_entry*
+mkrefill(struct cache_refresh* cr, const char* name, uint32_t score,
+	time_t now)
+{
+	struct cr_entry* e = mkwait(cr, name, 4, now);
+	struct cr_peek pk;
+	cr_unfile(cr, e);
+	e->score = score;
+	e->score_time = now;
+	e->flags |= CRF_REFILL_EV;
+	memset(&pk, 0, sizeof(pk));
+	cr_classify(cr, e, &pk, now, 0);
+	unit_assert(e->where == CR_SPARE && e->cls == CR_CLS_REFILL);
+	return e;
+}
+
+/** the probe from the refill class when dead names sort first in it: they
+ * are set aside in the due tree, and the look goes on in the spare tree of
+ * the group, not in the due tree, which holds names of every group */
+static void
+probe_refill_dead_test(void)
+{
+	struct cache_refresh* cr = mkcr_always(64, 7200);
+	struct cr_entry* d, *al[CR_PROBE_LOOK+4], *p, *o, *u;
+	struct cr_peek pk;
+	time_t now = 900000;
+	int i, g1;
+	unit_show_feature("cache refresh probe, dead refill names");
+	memset(&pk, 0, sizeof(pk));
+	g1 = cr_group_map(cr, 0x77, NULL, 0, 0, now);
+	unit_assert(g1 > 0);
+	d = mkrefill(cr, "d.corp.test.", 900*1024, now);
+	setfails(d, 3);
+	d->fail_epochs = CR_DEAD_EPOCHS;
+	for(i=0; i<CR_PROBE_LOOK+4; i++) {
+		char nm[32];
+		snprintf(nm, sizeof(nm), "a%d.corp.test.", i);
+		al[i] = mkrefill(cr, nm, (uint32_t)(800-i)*1024, now);
+		unit_assert(al[i]->flags & CRF_ALWAYS);
+	}
+	p = mkrefill(cr, "p.example.com.", 100*1024, now);
+	/* not due: a name of another group, and one of this group. Never
+	 * issued, so their class is still 0, which is the refill class */
+	o = mkwait(cr, "o.example.net.", 4, now);
+	cr_unfile(cr, o);
+	cr_group_move(cr, o, g1);
+	o->next_spare = now + 3000;
+	u = mkwait(cr, "u.example.com.", 4, now);
+	cr_unfile(cr, u);
+	u->next_spare = now + 3000;
+	o->cls = 0;
+	u->cls = 0;
+	cr_classify(cr, o, &pk, now, 0);
+	cr_classify(cr, u, &pk, now, 0);
+	unit_assert(o->where == CR_DUE && u->where == CR_DUE);
+	unit_assert((struct cr_entry*)rbtree_first(&cr->spare)->key == d);
+	cr_breaker_half_open(cr, 0, now);
+	/* the name that never failed, behind the always names */
+	unit_assert(cr_probe_pick(cr, now) == p);
+	unit_assert(d->where == CR_DUE && d->tkey > now);
+	unit_assert(o->where == CR_DUE && u->where == CR_DUE);
+	/* without it: an always name, not a name that is not due */
+	cr_unfile(cr, d);
+	d->retry_at = 0;
+	cr_classify(cr, d, &pk, now, 0);
+	unit_assert((struct cr_entry*)rbtree_first(&cr->spare)->key == d);
+	setfails(p, 1);
+	unit_assert(cr_probe_pick(cr, now) == al[0]);
+	unit_assert(d->where == CR_DUE);
+	/* only a dead name in the spare tree: no probe, as none is due */
+	for(i=0; i<CR_PROBE_LOOK+4; i++)
+		cr_unfile(cr, al[i]);
+	setfails(p, 3);
+	p->fail_epochs = CR_DEAD_EPOCHS;
+	unit_assert(cr_probe_pick(cr, now) == NULL);
+	unit_assert(p->where == CR_DUE && cr->spare.count == 0);
+	cache_refresh_delete(cr);
+}
+
+/** the timer sleeps when nothing can be sent: in a quiet pause that
+ * starts while a breaker is open, and when a ramping group waits for the
+ * slots that the other groups use */
+static void
+timer_held_test(void)
+{
+	struct cache_refresh* cr = mkcr_warm(64, 3600);
+	struct module_env env;
+	struct timeval tv;
+	struct cr_entry* e;
+	struct cr_peek pk;
+	int g1, g2, slot;
+	time_t now = 100000;
+	unit_show_feature("cache refresh timer, nothing to send");
+	memset(&env, 0, sizeof(env));
+	env.now = &now;
+	tv.tv_sec = now; tv.tv_usec = 0;
+	env.now_tv = &tv;
+	cr->loaded = 1;
+	cr->set.threads = 1;
+	cr->set.quiet = 600;
+	cr->last_tick = now - 1;
+	cr->armed_ms = (long long)now*1000;
+	cr->minute_start = now;
+	cr->minute_allow = cr->set.rate;
+	/* the breaker's pause ends in the quiet pause, which keeps it open */
+	cr->last_client = now - 700;
+	cr->br.state = CR_BR_OPEN;
+	cr->br.until = now + 30;
+	unit_assert(cache_refresh_tick(cr, &env, NULL) == CR_MAX_SLEEP*1000);
+	unit_assert(cr->quiet_on);
+	now += CR_MAX_SLEEP;
+	tv.tv_sec = now;
+	unit_assert(cache_refresh_tick(cr, &env, NULL) == CR_MAX_SLEEP*1000);
+	unit_assert(cr->quiet_on && cr->br.state == CR_BR_OPEN);
+	/* the first client ask ends both */
+	(void)ask(cr, "a.example.com.", LDNS_RR_TYPE_A, now + 1);
+	unit_assert(!cr->quiet_on && cr->br.state == CR_BR_HALF_OPEN);
+	clear_pending(cr);
+	cache_refresh_delete(cr);
+
+	cr = mkcr_warm(64, 3600);
+	cr->loaded = 1;
+	cr->set.threads = 1;
+	cr->set.max_inflight = 2;
+	cr->last_tick = now - 1;
+	cr->last_client = now;
+	cr->armed_ms = (long long)now*1000;
+	cr->minute_start = now;
+	cr->minute_allow = cr->set.rate;
+	/* the default has a name, so the others share one slot */
+	(void)ask(cr, "d.example.com.", LDNS_RR_TYPE_A, now - 100);
+	clear_pending(cr);
+	g1 = cr_group_map(cr, 0x55, NULL, 0, 0, now);
+	g2 = cr_group_map(cr, 0x66, NULL, 0, 0, now);
+	e = mkwait(cr, "g2.example.net.", 4, now);
+	cr_unfile(cr, e);
+	cr_group_move(cr, e, g2);
+	slot = cr_slot_take(cr, e, now - 5);
+	unit_assert(slot >= 0 && cr_keyed_full(cr));
+	e = mkwait(cr, "g1.example.net.", 4, now);
+	cr_unfile(cr, e);
+	cr_group_move(cr, e, g1);
+	e->next_spare = now;
+	memset(&pk, 0, sizeof(pk));
+	cr_classify(cr, e, &pk, now, 0);
+	unit_assert(e->grp == g1 && e->where == CR_SPARE);
+	cr->grp[g1].br->state = CR_BR_RAMP;
+	cr->grp[g1].br->ramp_start = now;
+	cr->grp[g1].last_issue_ms = (long long)(now - 30)*1000;
+	/* its ramp would let it send, the slots do not: until the deadline
+	 * of the one in use */
+	unit_assert(cache_refresh_tick(cr, &env, NULL) ==
+		(CR_SLOT_DEADLINE - 5)*1000);
+	unit_assert(e->where == CR_SPARE);
+	cache_refresh_delete(cr);
+}
+
 /** test of the cache refresher */
 /** the state file: write it, read it into a new table, compare */
 static void
@@ -11056,6 +11227,8 @@ cache_refresh_test(void)
 	late_spare_test();
 	issue_dropped_test();
 	probe_spare_test();
+	probe_refill_dead_test();
+	timer_held_test();
 	window_late_test();
 	smooth_test();
 	outage_spread_test();

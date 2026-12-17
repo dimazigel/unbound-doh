@@ -3520,10 +3520,14 @@ do_set_option(RES* ssl, struct worker* worker, char* arg)
 	if(!find_arg2(ssl, arg, &arg2))
 		return;
 	/* the refresher is created, and its table sized, at start and
-	 * reload only */
+	 * reload only. config_set_option also takes the names without the
+	 * colon */
 	if(strcmp(arg, "cache-refresh:") == 0 ||
+		strcmp(arg, "cache-refresh") == 0 ||
 		strcmp(arg, "cache-refresh-max-names:") == 0 ||
-		strcmp(arg, "cache-refresh-file:") == 0) {
+		strcmp(arg, "cache-refresh-max-names") == 0 ||
+		strcmp(arg, "cache-refresh-file:") == 0 ||
+		strcmp(arg, "cache-refresh-file") == 0) {
 		(void)ssl_printf(ssl, "error %s takes effect at reload only\n",
 			arg);
 		return;

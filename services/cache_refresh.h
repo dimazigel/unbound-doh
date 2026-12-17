@@ -318,10 +318,10 @@ enum cr_class {
  * cr_always_mark): no other name pushes it out, only the idle limit
  * drops it (or a table of always names only) */
 #define CRF_ALWAYS_LRU   0x20000
-/** the last cached answer seen for it was positive (NOERROR with an
- * answer), kept while the cache has none (a reload that cleared it, an
- * eviction): a refresh no client asked for does not store a negative
- * answer over it */
+/** the last cached answer seen for it was positive (cr_peek.positive),
+ * kept while the cache has none (a reload that cleared it, an
+ * eviction) or it cannot be told (cr_peek.unsure): a refresh no client
+ * asked for does not store a negative answer over it */
 #define CRF_POSITIVE     0x40000
 /** a refresh of it failed since its last success (a failed answer or a
  * timeout, recorded by the breaker or not): its failure history for the
@@ -1008,9 +1008,15 @@ struct cr_peek {
 	int rcode;
 	/** usable NOERROR answer that an adblock list blocks */
 	int blocked;
-	/** a NOERROR answer with records (expired or not): a refresh no
-	 * client asked for does not store a negative answer over it */
+	/** a NOERROR answer with data of the type asked for, after the
+	 * CNAMEs, if any (expired or not): a refresh no client asked for
+	 * does not store a negative answer over it */
 	int positive;
+	/** a NOERROR answer with records whose rrsets were evicted or
+	 * replaced (the NSEC of a CNAME target, shared by its AAAA and HTTPS
+	 * answers, changes with each new signature): positive is not known,
+	 * and 0; the last one seen counts (CRF_POSITIVE) */
+	int unsure;
 	/** the final target of a CNAME chain in the cached answer, wire
 	 * format; cname_len is 0 if there is none */
 	uint8_t cname[256];

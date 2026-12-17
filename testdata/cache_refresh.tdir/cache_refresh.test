@@ -111,6 +111,18 @@ echo "num.refresh.sent after the reset $s3, num.queries $q3"
 test $s3 -lt $s2 || fail "num.refresh.sent $s2 -> $s3: not reset by stats"
 test $q3 -lt $q2 || fail "num.queries $q2 -> $q3: not reset by stats"
 
+echo "> set_option: refused for what a reload only can change, also with no colon"
+for o in cache-refresh cache-refresh-max-names cache-refresh-file; do
+	for c in "" ":"; do
+		$PRE/unbound-control -c ub.conf set_option $o$c 5000 \
+			> set.out 2>&1 && fail "set_option $o$c was accepted"
+		grep "takes effect at reload only" set.out >/dev/null ||
+			fail "set_option $o$c: no reason given"
+	done
+done
+v=`$PRE/unbound-control -c ub.conf get_option cache-refresh`
+test "$v" = yes || fail "cache-refresh is $v after set_option"
+
 echo "> the summary line"
 grep "cache-refresh: summary .* s: issued .* tracked 4/4096 state" \
 	unbound.log >/dev/null || fail "no summary line"

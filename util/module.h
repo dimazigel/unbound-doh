@@ -737,8 +737,10 @@ struct module_qstate {
 	int fwd_stub_no_cache;
 	/** a cache refresh (cache-refresh:) with no client demand, whose
 	 * cached answer was positive: 1 while a negative answer
-	 * (NXDOMAIN, NODATA) for its own query must not be stored over
-	 * it, 2 once such an answer was not stored, 0 otherwise. Cleared
+	 * (NXDOMAIN, NODATA, also at the end of a CNAME chain) for its own
+	 * query must not be stored over it, 2 once such an answer was not
+	 * stored, 0 otherwise. While not 0, one for a CNAME target is not
+	 * stored over a positive one for that in the cache either. Cleared
 	 * from 1 when a client, a callback, a prefetch or another lookup
 	 * joins the state */
 	int refresh_keep;

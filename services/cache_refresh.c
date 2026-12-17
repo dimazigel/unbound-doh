@@ -2552,14 +2552,18 @@ cr_probe_pick_g(struct cache_refresh* cr, struct cr_group* g, time_t now)
 			if(!best || e->fails < best->fails)
 				best = e;
 		}
-		if(head->cls == CR_CLS_REFILL) {
+		/* the head now: the one above may be dead and set aside, in
+		 * the due tree, which holds names of every group that are not
+		 * due */
+		n = rbtree_first(g->spare);
+		if(n != RBTREE_NULL &&
+			((struct cr_entry*)n->key)->cls == CR_CLS_REFILL) {
 			/* a refill after a start or a reload sorts the always
 			 * names among the others by score; off a VPN they
 			 * fail one after the other, each failed probe of one
 			 * doubling the pause. Look further into the refill
 			 * class for a name that is not under
 			 * cache-refresh-always and never failed */
-			n = &head->node;
 			for(i=0; i<CR_PROBE_LOOK_REFILL && n != RBTREE_NULL;
 				i++) {
 				struct cr_entry* e = (struct cr_entry*)n->key;
@@ -3766,7 +3770,7 @@ cr_verdict(struct cache_refresh* cr, struct cr_entry* e, struct cr_peek* pk,
 void
 cr_note_positive(struct cr_entry* e, struct cr_peek* pk)
 {
-	if(!pk->found)
+	if(!pk->found || pk->unsure)
 		return;
 	if(pk->positive)
 		e->flags |= CRF_POSITIVE;
@@ -3866,15 +3870,26 @@ cr_peek_cache(struct module_env* env, struct cr_entry* e, time_t now,
 	if(rep->security == sec_status_bogus ||
 		rep->security == sec_status_secure_sentinel_fail)
 		pk->rcode = LDNS_RCODE_SERVFAIL;
-	pk->positive = (pk->rcode == LDNS_RCODE_NOERROR &&
+	/* until the rrsets are looked at: the records may be only a CNAME to
+	 * a name without the type (an AAAA name with an IPv4 only target) */
+	pk->unsure = (pk->rcode == LDNS_RCODE_NOERROR &&
 		rep->an_numrrsets > 0);
 	/* an expired entry is still checked against the adblock lists: a
 	 * refill must not fetch an answer that is blocked now. A time of
 	 * 0 makes the lock ignore the rrset TTLs */
 	if(rrset_array_lock(rep->ref, rep->rrset_count,
 		TTL_IS_EXPIRED(rep->ttl, now) ? 0 : now)) {
+		struct query_info qi;
 		size_t i;
+		memset(&qi, 0, sizeof(qi));
+		qi.qname = e->qname;
+		qi.qname_len = e->qname_len;
+		qi.qtype = e->qtype;
+		qi.qclass = e->qclass;
 		pk->usable = !TTL_IS_EXPIRED(rep->ttl, now);
+		pk->positive = (pk->unsure &&
+			!dns_reply_is_negative(&qi, rep));
+		pk->unsure = 0;
 		for(i=0; i<rep->rrset_count; i++)
 			if(rep->rrsets[i]->rk.flags & PACKED_RRSET_FALLBACK)
 				pk->fallback = 1;
@@ -3883,13 +3898,7 @@ cr_peek_cache(struct module_env* env, struct cr_entry* e, time_t now,
 		cr_peek_own(e, rep, pk);
 		if(ab && pk->rcode == LDNS_RCODE_NOERROR &&
 			rep->an_numrrsets > 0) {
-			struct query_info qi;
 			struct adblock_match am;
-			memset(&qi, 0, sizeof(qi));
-			qi.qname = e->qname;
-			qi.qname_len = e->qname_len;
-			qi.qtype = e->qtype;
-			qi.qclass = e->qclass;
 			pk->blocked = adblock_check_reply(ab, &qi, rep, NULL, 0,
 				&env->adblock_scratch, &am);
 		}
@@ -4212,14 +4221,15 @@ cr_group_answered(struct cache_refresh* cr, struct cr_entry* e,
 	/* the answer is that of another server (forward-first) */
 	if(e->flags & CRF_FALLBACK)
 		return 0;
-	/* 3. a usable NOERROR answer with records, and not a CNAME into a
+	/* 3. a usable NOERROR answer with records (a CNAME to a name with
+	 * no data is one too: the servers answered), and not a CNAME into a
 	 * name with another upstream: its CNAME may come from the rrset
 	 * cache and its target through that other upstream, with the
 	 * group's own servers never asked (35.5). Unless that CNAME was
 	 * stored after the pause began (cr_chain_own_hop cleared ochain,
 	 * 35.16) */
-	if(!pk->usable || pk->rcode != LDNS_RCODE_NOERROR || !pk->positive ||
-		pk->ochain)
+	if(!pk->usable || pk->rcode != LDNS_RCODE_NOERROR ||
+		(!pk->positive && pk->cname_len == 0) || pk->ochain)
 		return 0;
 	/* 4. not stored by our own refresh */
 	if((e->flags & CRF_MEASURE) && (e->flags & CRF_EVER))
@@ -4735,10 +4745,10 @@ cr_fire(struct cache_refresh* cr, struct module_env* env,
 	 * returns */
 	qi.qname = cr->slots[slot].qname;
 	/* keep a positive answer: the one cached, or, with none cached (a
-	 * reload cleared the cache, or it was evicted), the last one seen.
-	 * Read under the lock */
-	keep = pk.positive || ((!pk.found || cr_rcode_failed(pk.rcode)) &&
-		(e->flags & CRF_POSITIVE));
+	 * reload cleared the cache, or it was evicted) or its rrsets gone or
+	 * replaced, the last one seen. Read under the lock */
+	keep = pk.positive || ((!pk.found || pk.unsure ||
+		cr_rcode_failed(pk.rcode)) && (e->flags & CRF_POSITIVE));
 	if((e->flags & CRF_FALLBACK) && e->grp != CR_GROUP_DEFAULT) {
 		/* it may be wrong: any answer replaces it. Its rrsets are
 		 * apart from those of the zone's own servers */
@@ -4996,8 +5006,11 @@ cache_refresh_tick(struct cache_refresh* cr, struct module_env* env,
 			struct cr_breaker* b = g->br;
 			if(!g->used)
 				continue;
-			if(b->state == CR_BR_OPEN && b->until < until)
-				until = b->until; /* the end of the pause */
+			/* the end of the pause. Not in a quiet pause: it stays
+			 * open, and the end of that probes every group */
+			if(b->state == CR_BR_OPEN && !cr->quiet_on &&
+				b->until < until)
+				until = b->until;
 			if(rbtree_first(g->ready) != RBTREE_NULL &&
 				!cr->quiet_on && b->state != CR_BR_OPEN) {
 				/* the probe, the in-flight cap or a ramp holds
@@ -5010,10 +5023,14 @@ cache_refresh_tick(struct cache_refresh* cr, struct module_env* env,
 					until = r->deadline - 1;
 			}
 			if(cr->ngroups_used > 1 && b->state == CR_BR_RAMP &&
-				!cr->quiet_on && (rbtree_first(g->ready) !=
-				RBTREE_NULL || rbtree_first(g->spare) !=
-				RBTREE_NULL)) {
-				/* a ramp's sub-cap: its next slot */
+				!cr->quiet_on && (i == CR_GROUP_DEFAULT ||
+				!cr_keyed_full(cr)) &&
+				(rbtree_first(g->ready) != RBTREE_NULL ||
+				rbtree_first(g->spare) != RBTREE_NULL)) {
+				/* a ramp's sub-cap: its next turn, which may be
+				 * past while the other groups' share of the
+				 * in-flight slots is in use: that waits for a
+				 * slot */
 				int q = cr_rate_g(cr, g, now);
 				time_t t = g->minute_count >= q ?
 					cr->minute_start + 60 :
@@ -6187,7 +6204,8 @@ cache_refresh_load_env(struct cache_refresh* cr, time_t now,
 	cr->reread = 0;
 	if(!ok) {
 		log_warn("cache-refresh: the state file %s has no valid "
-			"header, not read", cr->state_file);
+			"header, not read; it is replaced at the next write",
+			cr->state_file);
 		fclose(in);
 		return 0;
 	}

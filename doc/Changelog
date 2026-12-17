@@ -1,3 +1,25 @@
+16 December 2026: unbound-doh fork
+	- cache-refresh: a refresh does not store a CNAME to a name that has
+	  no data now over an answer with data, like NXDOMAIN and no data
+	  without a CNAME. Nor does it store a negative answer for the target
+	  of the CNAME over a good cached one. An AAAA name whose CNAME leads
+	  to a name with an A record only is refreshed as before. A CNAME
+	  that points to another name now is stored, as before.
+	- cache-refresh: an upstream group whose first names in line are left
+	  out no longer sends a name of another group, or one that is not due,
+	  as its probe, but the next of its own in line.
+	- cache-refresh: the timer no longer runs ten times a second in a pause
+	  without clients that starts while an upstream is paused, or while a
+	  ramping group waits for the slots of other groups.
+	- unbound-control set_option refuses cache-refresh,
+	  cache-refresh-max-names and cache-refresh-file also when the name is
+	  given without its colon.
+	- unbound.conf(5): a state file without its first line is replaced, as
+	  the log now says; when a change of cache-refresh-always applies; the
+	  stale counts of the summary line are those of the first thread.
+	- Fix the link of unbound-dnstap-socket without link time optimisation,
+	  and the dependencies of the cache-refresh objects in the Makefile.
+
 15 December 2026: unbound-doh fork
 	- cache-refresh: upstreams that go away and come back (a VPN, a
 	  login page, another network). A refresh in a group other than the

@@ -3653,11 +3653,15 @@ These options are part of the ``server:`` section.
     A name whose answer was blocked is not fetched again into an empty
     cache.
     A refresh never replaces an answer with records by a negative one
-    (NXDOMAIN or no data) unless a client asks for the name meanwhile:
-    such an answer often only holds where the lookup was made from (a VPN
-    that is down, a split horizon).
+    (NXDOMAIN or no data, also at the end of a CNAME chain) unless a client
+    asks for the name meanwhile: such an answer often only holds where the
+    lookup was made from (a VPN that is down, a split horizon).
     The answer is not stored and the name is tried again later, as after
     a failure; a client query fetches and stores it as usual.
+    For such a name it does not replace a good cached answer of the target of
+    its CNAME by a negative one either.
+    The exception is a name whose CNAME now points to another name: that CNAME
+    is stored, and the old answer can be lost with it.
     Only a cached answer that came through the fallback of a zone (see
     below) is replaced by any answer of the zone's own servers.
     Adblock rules are checked without a client address: a ``$client``
@@ -4051,6 +4055,8 @@ These options are part of the ``server:`` section.
     last one; with more than one upstream group in use it ends with the
     number of groups, those paused, the failures in groups other than
     the default and the pauses that client answers ended.
+    Its ``stale>10m``, ``stale>1h`` and ``stale>2h`` count the answers of
+    the first thread only; ``total.num.expired.over_*`` has all threads.
     When more than 5 % of the refreshes of the default group that
     finished in that time failed or timed out, and at least 20 finished,
     a warning line follows.
@@ -4232,9 +4238,10 @@ These options are part of the ``server:`` section.
     client query.
     Can be given more than once.
     A change of this list by a ``reload`` that clears the cache applies to
-    every tracked name at once; by ``fast_reload`` or a reload that keeps
-    the cache, it applies to a name already tracked at its next client
-    query after its cached answer expired.
+    every tracked name at once; by ``fast_reload``, ``set_option`` or a
+    reload that keeps the cache, it applies to the names already tracked
+    within about a minute, with no client query; a name that it adds is then
+    refreshed at its next turn.
     A name whose refreshes failed keeps its wait before the next try, up to
     about one warm interval, after the network is back: it is refreshed
     again at that try (a client query for it meanwhile fetches it as
@@ -4282,6 +4289,8 @@ These options are part of the ``server:`` section.
     A line that cannot be read (too long, cut short, a NUL byte, out of
     range) is skipped, a file without its first line is not read; problems
     are logged and never stop Unbound.
+    A file without that first line is replaced at the next write, so its
+    content is lost, whatever it was.
     The new file is flushed to disk before it replaces the old one.
     The name is relative to the
     :ref:`directory<unbound.conf.directory>` and inside the
