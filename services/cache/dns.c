@@ -1104,7 +1104,8 @@ dns_cache_lookup(struct module_env* env,
 					&& data->security == sec_status_secure
 					&& (data->an_numrrsets == 0 ||
 						ntohs(data->rrsets[0]->rk.type) != LDNS_RR_TYPE_CNAME)
-					&& (msg=tomsg(env, &k, data, region, now, 0, scratch))) {
+					&& (msg=tomsg(env, &k, data, region, now, 0, scratch))
+					&& !dns_reply_is_fallback(msg->rep)) {
 					lock_rw_unlock(&e->lock);
 					msg->qinfo.qname=qname;
 					msg->qinfo.qname_len=qnamelen;
@@ -1125,6 +1126,82 @@ dns_cache_lookup(struct module_env* env,
 	}
 
 	return NULL;
+}
+
+int
+dns_reply_is_fallback(struct reply_info* rep)
+{
+	size_t i;
+	for(i=0; i<rep->rrset_count; i++) {
+		if((rep->rrsets[i]->rk.flags & PACKED_RRSET_FALLBACK))
+			return 1;
+	}
+	return 0;
+}
+
+int
+dns_reply_is_negative(struct query_info* qinf, struct reply_info* rep)
+{
+	int rcode = (int)FLAGS_GET_RCODE(rep->flags);
+	if(rcode == LDNS_RCODE_NXDOMAIN)
+		return 1;
+	if(rcode != LDNS_RCODE_NOERROR)
+		return 0;
+	if(rep->an_numrrsets == 0)
+		return 1;
+	if(qinf->qtype == LDNS_RR_TYPE_ANY)
+		return 0;
+	/* follows the CNAMEs */
+	return reply_find_answer_rrset(qinf, rep) == NULL;
+}
+
+/** whether the message cache has a positive answer, also an expired one.
+ * Not one of a fallback: any answer replaces that */
+static int
+dns_cache_has_positive(struct module_env* env, struct query_info* qinf,
+	uint16_t flags)
+{
+	struct msgreply_entry* e = msg_cache_lookup(env, qinf->qname,
+		qinf->qname_len, qinf->qtype, qinf->qclass, flags, 0, 0);
+	struct reply_info* rep;
+	int positive = 0;
+	if(!e)
+		return 0;
+	rep = (struct reply_info*)e->entry.data;
+	if(FLAGS_GET_RCODE(rep->flags) == LDNS_RCODE_NOERROR &&
+		rep->security != sec_status_bogus &&
+		rep->security != sec_status_secure_sentinel_fail &&
+		/* time 0: the lock ignores the rrset TTLs */
+		rrset_array_lock(rep->ref, rep->rrset_count, 0)) {
+		positive = !dns_reply_is_negative(qinf, rep) &&
+			!dns_reply_is_fallback(rep);
+		rrset_array_unlock(rep->ref, rep->rrset_count);
+	}
+	lock_rw_unlock(&e->entry.lock);
+	return positive;
+}
+
+int
+dns_cache_refresh_keep(struct module_qstate* qstate,
+	struct query_info* qinf, struct reply_info* rep)
+{
+	if(!qstate->refresh_keep || !rep)
+		return 0;
+	if(qinf->qtype != qstate->qinfo.qtype ||
+		qinf->qclass != qstate->qinfo.qclass ||
+		query_dname_compare(qinf->qname, qstate->qinfo.qname) != 0)
+		/* not the refresh's own query but a part of it, such as the
+		 * target of its CNAME: a good answer for that stays too */
+		return dns_reply_is_negative(qinf, rep) &&
+			dns_cache_has_positive(qstate->env, qinf,
+				qstate->query_flags);
+	if(qstate->refresh_keep == 2)
+		return 1; /* the iterator kept it, the validator does too */
+	if(dns_reply_is_negative(qinf, rep)) {
+		qstate->refresh_keep = 2;
+		return 1;
+	}
+	return 0;
 }
 
 int

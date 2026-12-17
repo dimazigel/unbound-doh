@@ -34,6 +34,19 @@ If not, the default builtin alternative opens max 256 ports at the same time
 and is equally capable and a little faster.
 
 
+## Cache refresh (unbound-doh fork)
+
+This fork can refresh popular cache entries in the background shortly before
+they expire, so that clients get current answers instead of expired ones. It
+is off by default. See `cache-refresh:` and the `cache-refresh-*` options in
+`unbound.conf(5)`, the `num.refresh.*` statistics in `unbound-control(8)`, and
+`cache-refresh-file:` to keep the tracked names over a restart.
+Upstream outages pause refreshes per upstream group (the servers of the
+forward or stub zone a name resolves through), so a forward zone that is
+reachable only on a VPN pauses alone while the VPN is down.
+When the network changed, `unbound-control flush_infra all` makes paused
+upstreams be probed at once.
+
 ## Unbound configuration
 
 All of Unbound's configuration options are described in the `unbound.conf(5)`

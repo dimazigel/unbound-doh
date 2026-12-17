@@ -1,0 +1,99 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	outbound-msg-retry: 1
+	infra-host-ttl: 86400
+	serve-expired: yes
+	serve-expired-client-timeout: 0
+	prefetch: no
+	cache-refresh: yes
+	cache-refresh-quiet: 0
+	discard-timeout: 0
+	cache-refresh-file:
+TEMPFILE_NAME group_net.state
+TEMPFILE_CONTENTS group_net.state
+; unbound cache-refresh v1
+; saved 1
+v0.corp.test. 1 1 0 20 20480 20 1 1 60 14 0 0
+v1.corp.test. 1 1 0 20 20480 20 1 1 60 14 0 0
+TEMPFILE_END
+	local-zone: "corp.test." transparent
+forward-zone:
+	name: "corp.test."
+	forward-first: yes
+	forward-addr: 192.0.2.53
+forward-zone:
+	name: "."
+	forward-addr: 192.0.2.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cache-refresh: changes of the network: a refresh that joins a lookup of a client which gets the fallback has failed
+; corp.test. is forwarded to 192.0.2.53 with forward-first: yes, "." to
+; 192.0.2.1, which has another address for v1.corp.test. 192.0.2.53 answers
+; the first probe, for v0, at t=1. Then it is silent. A client asks for v1,
+; and a refresh of v1 joins that lookup. After the timeout the lookup goes
+; on to ".", as any lookup of a client does, and the client gets that
+; answer. For the refresher it is a failure of 192.0.2.53: still one refresh
+; was ok, and one failed. (In net_nofallback_join the client joins the
+; refresh.)
+
+RANGE_BEGIN 0 10000000
+	ADDRESS 192.0.2.1
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+v1.corp.test. IN A
+SECTION ANSWER
+v1.corp.test. 3600 IN A 203.0.113.10
+ENTRY_END
+RANGE_END
+
+STEP 1 TIME_PASSES ELAPSE 1
+STEP 2 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qname qtype opcode
+SECTION QUESTION
+v0.corp.test. IN A
+ENTRY_END
+STEP 3 REPLY
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+v0.corp.test. IN A
+SECTION ANSWER
+v0.corp.test. 600 IN A 198.51.100.10
+ENTRY_END
+STEP 4 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+v1.corp.test. IN A
+ENTRY_END
+STEP 5 TIME_PASSES ELAPSE 1
+STEP 6 TIME_PASSES ELAPSE 1
+STEP 7 TIME_PASSES ELAPSE 1
+STEP 8 TIME_PASSES ELAPSE 1
+STEP 9 TIME_PASSES ELAPSE 1
+STEP 10 TIME_PASSES ELAPSE 1
+STEP 11 CHECK_REFRESH_STAT sent 2
+STEP 12 CHECK_REFRESH_STAT ok 1
+STEP 13 TIMEOUT
+STEP 14 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH opcode qname qtype rcode answer
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+v1.corp.test. IN A
+SECTION ANSWER
+v1.corp.test. 0 IN A 203.0.113.10
+ENTRY_END
+STEP 15 TIME_PASSES ELAPSE 1
+STEP 16 CHECK_REFRESH_STAT ok 1
+STEP 17 CHECK_REFRESH_STAT fail 1
+SCENARIO_END

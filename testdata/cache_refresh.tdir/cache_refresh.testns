@@ -1,0 +1,92 @@
+; nameserver test file
+$TTL 30
+
+ENTRY_BEGIN
+MATCH opcode qtype qname
+REPLY QR AA NOERROR
+ADJUST copy_id
+SECTION QUESTION
+a.example. IN A
+SECTION ANSWER
+a.example. 30 IN A 192.0.2.1
+ENTRY_END
+
+ENTRY_BEGIN
+MATCH opcode qtype qname
+REPLY QR AA NOERROR
+ADJUST copy_id
+SECTION QUESTION
+b.example. IN A
+SECTION ANSWER
+b.example. 30 IN A 192.0.2.2
+ENTRY_END
+
+ENTRY_BEGIN
+MATCH opcode qtype qname
+REPLY QR AA NOERROR
+ADJUST copy_id
+SECTION QUESTION
+c.example. IN A
+SECTION ANSWER
+c.example. 30 IN A 192.0.2.3
+ENTRY_END
+
+; its answer is a CNAME to a name the adblock list blocks
+ENTRY_BEGIN
+MATCH opcode qtype qname
+REPLY QR AA NOERROR
+ADJUST copy_id
+SECTION QUESTION
+cname.example. IN A
+SECTION ANSWER
+cname.example. 30 IN CNAME blocked.adtest.
+ENTRY_END
+
+ENTRY_BEGIN
+MATCH opcode qtype qname
+REPLY QR AA NOERROR
+ADJUST copy_id
+SECTION QUESTION
+blocked.adtest. IN A
+SECTION ANSWER
+blocked.adtest. 30 IN A 192.0.2.66
+ENTRY_END
+
+; the fallback of the forward-first zone corp.test.
+ENTRY_BEGIN
+MATCH opcode qtype qname
+REPLY QR AA RA NOERROR
+ADJUST copy_id
+SECTION QUESTION
+fb.corp.test. IN A
+SECTION ANSWER
+fb.corp.test. 3600 IN A 192.0.2.40
+ENTRY_END
+
+; anything else
+ENTRY_BEGIN
+MATCH opcode
+REPLY QR AA NXDOMAIN
+ADJUST copy_id copy_query
+ENTRY_END
+
+; names of the forward zone corp.test., added with forward_add
+ENTRY_BEGIN
+MATCH opcode qtype qname
+REPLY QR AA NOERROR
+ADJUST copy_id
+SECTION QUESTION
+a.corp.test. IN A
+SECTION ANSWER
+a.corp.test. 30 IN A 192.0.2.10
+ENTRY_END
+
+ENTRY_BEGIN
+MATCH opcode qtype qname
+REPLY QR AA NOERROR
+ADJUST copy_id
+SECTION QUESTION
+b.corp.test. IN A
+SECTION ANSWER
+b.corp.test. 30 IN A 192.0.2.11
+ENTRY_END

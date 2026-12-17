@@ -74,6 +74,12 @@ typedef uint64_t rrset_id_type;
 #define PACKED_RRSET_UPSTREAM_0TTL 0x20
 /** this rrset has 0TTL from upstream and also has had grace TTL applied */
 #define PACKED_RRSET_0TTL_GRACE 0x40
+/** this rrset came through the fallback of a forward-first or stub-first
+ * zone, with cache-refresh on: other servers than the zone's own gave it. As
+ * for PACKED_RRSET_RPZ, lookups from cache ignore it, and it does not stand in
+ * the way of the zone's own rrset; only the message that it was stored with
+ * uses it. */
+#define PACKED_RRSET_FALLBACK 0x80
 
 /** number of rrs and rrsets for integer overflow protection.  More than
  * this is not really possible (64K packet has much less RRs and RRsets) in
@@ -104,6 +110,7 @@ struct packed_rrset_key {
 	 * 	o PACKED_RRSET_RPZ
 	 * 	o PACKED_RRSET_UNVERIFIED_GLUE
 	 * 	o PACKED_RRSET_UPSTREAM_0TTL (not supposed to be cached)
+	 * 	o PACKED_RRSET_FALLBACK
 	 */
 	uint32_t flags;
 	/** the rrset type in network format */

@@ -55,6 +55,9 @@
 #include "services/cache/rrset.h"
 #include "services/cache/infra.h"
 #include "services/authzone.h"
+#include "services/mesh.h"
+#include "services/outside_network.h"
+#include "services/cache_refresh.h"
 #include "util/module.h"
 #include "util/netevent.h"
 #include "util/net_help.h"
@@ -2235,6 +2238,24 @@ processLastResort(struct module_qstate* qstate, struct iter_qstate* iq,
 		}
 		iq->dp->has_parent_side_NS = 1;
 	} else if(!iq->dp->has_parent_side_NS) {
+		if(qstate->env->cache_refresh && iq->dp->conf_first) {
+			if(qstate->refresh_until) {
+				/* a cache refresh keeps the cached answer
+				 * while the zone's servers do not answer. Not
+				 * stored as a failure: a client that asks now
+				 * gets its own fallback */
+				errinf(qstate, "no answer from the zone's "
+					"servers to the cache refresh");
+				return error_response(qstate, id,
+					LDNS_RCODE_SERVFAIL);
+			}
+			/* a lookup that clients wait for. Told before an
+			 * answer is stored, or another thread would take it
+			 * for one of the zone's servers */
+			qstate->refresh_fallback = 1;
+			cache_refresh_fell_back(qstate->env->cache_refresh,
+				&qstate->qinfo, qstate->query_flags);
+		}
 		if(iq->dp->https_upstream) {
 			/* The parent-side NS are added to this delegation
 			 * point, or it is replaced when the parent is asked.
@@ -2394,6 +2415,71 @@ processLastResort(struct module_qstate* qstate, struct iter_qstate* iq,
 	return error_response_cache(qstate, id, LDNS_RCODE_SERVFAIL);
 }
 
+/** whether the query now sent or answered is for the lookup's own name,
+ * the first hop: not a CNAME target, which another upstream may answer */
+static int
+iter_is_first_hop(struct module_qstate* qstate, struct iter_qstate* iq)
+{
+	return iq->qchase.qtype == qstate->qinfo.qtype &&
+		iq->qchase.qclass == qstate->qinfo.qclass &&
+		query_dname_compare(iq->qchase.qname, qstate->qinfo.qname)
+		== 0;
+}
+
+/** For the cache refresher: mark the rrsets of an answer that came through
+ * the fallback of a forward-first or stub-first zone (refresh_fallback), so
+ * that only the message for this lookup's own question uses them. Such an
+ * answer may be wrong for the zone: it must not answer, or stand in the way
+ * of an answer for, the other types of the name or its CNAME target.
+ * @param qstate: query state.
+ * @param rep: the answer, in the region.
+ */
+static void
+iter_fallback_mark(struct module_qstate* qstate, struct reply_info* rep)
+{
+	size_t i;
+	if(!qstate->refresh_fallback)
+		return;
+	for(i=0; i<rep->rrset_count; i++) {
+		struct ub_packed_rrset_key* k = rep->rrsets[i];
+		if((k->rk.flags & PACKED_RRSET_FALLBACK))
+			continue;
+		k->rk.flags |= PACKED_RRSET_FALLBACK;
+		k->entry.hash = rrset_key_hash(&k->rk);
+	}
+}
+
+/** For the cache refresher: whether an answer may be stored under the name
+ * it is for. Not one of a lookup that used the fallback (above), if it is not
+ * for its own question: a client that asks for the CNAME target gets a lookup
+ * of its own, at the zone's servers first.
+ * @param qstate: query state.
+ * @param qinfo: the question the answer is for.
+ * @return false if it is not to be stored.
+ */
+static int
+iter_fallback_store_ok(struct module_qstate* qstate, struct query_info* qinfo)
+{
+	return !qstate->refresh_fallback ||
+		(qinfo->qtype == qstate->qinfo.qtype &&
+		qinfo->qclass == qstate->qinfo.qclass &&
+		query_dname_compare(qinfo->qname, qstate->qinfo.qname) == 0);
+}
+
+/** For the cache refresher: the lookup leaves the own query of the probe of a
+ * dead name, or goes on as an ordinary one. An empty reply is thrown away
+ * once again from here on; the probe accepts the first one. To be called
+ * before the name or the probe state changes.
+ * @param qstate: query state.
+ * @param iq: iterator query state.
+ */
+static void
+iter_refresh_probe_left(struct module_qstate* qstate, struct iter_qstate* iq)
+{
+	if(qstate->refresh_allow_probe && iter_is_first_hop(qstate, iq))
+		iq->empty_nodata_found = 0;
+}
+
 /** 
  * Try to find the NS record set that will resolve a qtype DS query. Due
  * to grandparent/grandchild reasons we did not get a proper lookup right
@@ -2413,6 +2499,9 @@ processDSNSFind(struct module_qstate* qstate, struct iter_qstate* iq, int id)
 {
 	struct module_qstate* subq = NULL;
 	verbose(VERB_ALGO, "processDSNSFind");
+	/* not one query any more, if it is the cache refresher's probe */
+	iter_refresh_probe_left(qstate, iq);
+	qstate->refresh_allow_probe = refresh_probe_none;
 
 	if(!iq->dsns_point) {
 		/* initialize */
@@ -2481,6 +2570,60 @@ check_waiting_queries(struct iter_qstate* iq, struct module_qstate* qstate,
 	}
 }
 	
+/** For the cache refresher: the probe of a dead name sends one query. After
+ * it got no reply, or one that is no answer (an error, a lame one, one that
+ * does not validate), no other query for the name is sent: not to the same
+ * server and not to another one. But if a client waits for the lookup by then,
+ * it goes on as that client's own lookup would. An answer does not come here
+ * again for the first hop, but for the referral of a stub zone's server, after
+ * which the lookup is an ordinary one.
+ * @param qstate: query state.
+ * @param iq: iterator query state.
+ * @param id: module id.
+ * @return true if nothing is to be sent: the module state is set.
+ */
+static int
+iter_refresh_probe_hold(struct module_qstate* qstate, struct iter_qstate* iq,
+	int id)
+{
+	if(qstate->refresh_allow_probe != refresh_probe_done)
+		return 0;
+	if(mesh_refresh_wanted(qstate)) {
+		iter_refresh_probe_left(qstate, iq);
+		qstate->refresh_allow_probe = refresh_probe_none;
+		return 0;
+	}
+	/* not stored as a failure in the cache: clients may ask */
+	errinf(qstate, "no answer to the probe of the cache refresh");
+	(void)error_response(qstate, id, LDNS_RCODE_SERVFAIL);
+	return 1;
+}
+
+/** For the cache refresher: a query of the lookup is done, with a reply or
+ * not. One that never left (no network, no route) did not ask the server.
+ * @param qstate: query state.
+ * @param iq: iterator query state.
+ * @param outbound: the query.
+ * @param reply: true if there is a reply.
+ */
+static void
+iter_refresh_reported(struct module_qstate* qstate, struct iter_qstate* iq,
+	struct outbound_entry* outbound, int reply)
+{
+	int sent = reply || outnet_serviced_query_sent(outbound->qsent);
+	/* the queries of a fallback were not counted */
+	if(qstate->refresh_fallback || !iter_is_first_hop(qstate, iq))
+		return;
+	if(!sent && qstate->refresh_asked > 0) {
+		qstate->refresh_asked--;
+		if(qstate->refresh_asked == 0)
+			mesh_refresh_first_hop(qstate);
+	}
+	if(qstate->refresh_allow_probe == refresh_probe_wait)
+		qstate->refresh_allow_probe = sent ? refresh_probe_done :
+			refresh_probe_send;
+}
+
 /** 
  * This is the request event state where the request will be sent to one of
  * its current query targets. This state also handles issuing target lookup
@@ -2510,6 +2653,7 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 	int sq_check_ratelimit = 1;
 	int sq_was_ratelimited = 0;
 	int can_do_promisc = 0;
+	int refresh_probe;
 
 	/* NOTE: a request will encounter this state for each target it
 	 * needs to send a query to. That is, at least one per referral,
@@ -2519,6 +2663,10 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 	verbose(VERB_ALGO, "processQueryTargets: targetqueries %d, "
 		"currentqueries %d sentcount %d", iq->num_target_queries, 
 		iq->num_current_queries, iq->sent_count);
+
+	if(qstate->refresh_allow_probe && iter_is_first_hop(qstate, iq) &&
+		iter_refresh_probe_hold(qstate, iq, id))
+		return 0;
 
 	/* Make sure that we haven't run away */
 	if(iq->referral_count > MAX_REFERRAL_COUNT) {
@@ -2642,6 +2790,12 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 		return 0;
 	}
 
+	if(qstate->refresh_allow_probe == refresh_probe_send &&
+		iter_is_first_hop(qstate, iq)) {
+		/* the cache refresher's probe is one query: for the full
+		 * name */
+		iq->minimisation_state = DONOT_MINIMISE_STATE;
+	}
 	if(iq->minimisation_state == INIT_MINIMISE_STATE
 		&& !(iq->chase_flags & BIT_RD)) {
 		/* (Re)set qinfo_out to (new) delegation point, except when
@@ -2732,7 +2886,8 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 			if(msg && FLAGS_GET_RCODE(msg->rep->flags) ==
 				LDNS_RCODE_NXDOMAIN &&
 				qstate->env->need_to_validate &&
-				qstate->env->cfg->harden_below_nxdomain) {
+				qstate->env->cfg->harden_below_nxdomain &&
+				!dns_reply_is_fallback(msg->rep)) {
 				if(msg->rep->security == sec_status_secure) {
 					iq->response = msg;
 					return final_state(iq);
@@ -2972,12 +3127,30 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 		}
 	}
 
+	if(qstate->refresh_until && *qstate->env->now >=
+		qstate->refresh_until) {
+		/* the cache refresher has counted it as timed out, and nobody
+		 * else waits. Not stored as a failure */
+		errinf(qstate, "the cache refresh is out of time");
+		return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
+	}
+	/* the check of the hop is a guard: a refresh does not take the first
+	 * hop from the cache */
+	refresh_probe = qstate->refresh_allow_probe == refresh_probe_send &&
+		iter_is_first_hop(qstate, iq);
+	if(refresh_probe)
+		iter_refresh_turn(ie, qstate->env, iq->dp, iq->qchase.qtype,
+			iq->num_target_queries, qstate->refresh_probe_addr,
+			qstate->refresh_probe_addrlen);
+
 	/* Select the next usable target, filtering out unsuitable targets. */
 	target = iter_server_selection(ie, qstate->env, iq->dp,
 		iq->dp->name, iq->dp->namelen, iq->qchase.qtype,
 		&iq->dnssec_lame_query, &iq->chase_to_rd,
 		iq->num_target_queries, qstate->blacklist,
 		qstate->prefetch_leeway);
+	if(refresh_probe)
+		iter_refresh_turn_done(iq->dp);
 
 	/* If no usable target was selected... */
 	if(!target) {
@@ -3129,6 +3302,12 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 	}
 
 	fptr_ok(fptr_whitelist_modenv_send_query(qstate->env->send_query));
+	qstate->refresh_no_backoff = refresh_probe;
+	if(refresh_probe && qstate->refresh_probe_addr) {
+		memcpy(qstate->refresh_probe_addr, &target->addr,
+			target->addrlen);
+		qstate->refresh_probe_addrlen = target->addrlen;
+	}
 	outq = (*qstate->env->send_query)(&iq->qinfo_out,
 		iq->chase_flags | (iq->chase_to_rd?BIT_RD:0),
 		/* unset CD if to forwarder(RD set) and not dnssec retry
@@ -3147,6 +3326,7 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 		(iq->dp->https_upstream?iq->dp->https_path:NULL),
 		qstate, &sq_was_ratelimited,
 		&iq->ratelimit_incremented);
+	qstate->refresh_no_backoff = 0;
 	if(!outq) {
 		if(sq_was_ratelimited) {
 			lock_basic_lock(&ie->queries_ratelimit_lock);
@@ -3167,6 +3347,16 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 	outbound_list_insert(&iq->outlist, outq);
 	iq->num_current_queries++;
 	iq->sent_count++;
+	if(qstate->env->cache_refresh && !qstate->refresh_fallback &&
+		iter_is_first_hop(qstate, iq)) {
+		if(refresh_probe) {
+			qstate->refresh_allow_probe = refresh_probe_wait;
+			/* an empty answer to it is not asked for again */
+			iq->empty_nodata_found = EMPTY_NODATA_RETRY_COUNT-1;
+		}
+		if(++qstate->refresh_asked == 1)
+			mesh_refresh_first_hop(qstate);
+	}
 	qstate->ext_state[id] = module_wait_reply;
 
 	return 0;
@@ -3182,6 +3372,81 @@ find_NS(struct reply_info* rep, size_t from, size_t to)
 			return rep->rrsets[i];
 	}
 	return NULL;
+}
+
+/**
+ * For the cache refresher: note that a server replied to the lookup's own
+ * query, with whatever it is (an error, a lame or an empty answer that is
+ * asked for again elsewhere): the network works. Not a reply of the servers
+ * that a forward-first or stub-first fallback asks. Called before the reply
+ * is judged.
+ * @param qstate: query state.
+ * @param iq: iterator query state.
+ */
+static void
+iter_note_refresh_replied(struct module_qstate* qstate,
+	struct iter_qstate* iq)
+{
+	if(qstate->refresh_replied || qstate->refresh_fallback ||
+		!qstate->reply || iq->auth_zone_response ||
+		!iter_is_first_hop(qstate, iq))
+		return;
+	qstate->refresh_replied = 1;
+	mesh_refresh_first_hop(qstate);
+}
+
+/**
+ * For the cache refresher: note that a forward zone's servers answered
+ * the lookup's own query from the network, NOERROR with a record of the
+ * name itself (its type, or the CNAME that starts a chain). Only the
+ * first hop: once a CNAME is followed, the query is for its target,
+ * which another upstream may answer.
+ * @param qstate: query state.
+ * @param iq: iterator query state.
+ * @param type: the response type.
+ */
+static void
+iter_note_refresh_answered(struct module_qstate* qstate,
+	struct iter_qstate* iq, enum response_type type)
+{
+	struct reply_info* rep = iq->response->rep;
+	size_t i;
+	/* a forward-first fallback asks other servers, and with a forwarded
+	 * root zone it sets RD too */
+	if(qstate->refresh_fallback)
+		return;
+	/* sent with RD to a forward zone's servers (an iterative lookup has
+	 * no RD), from the network. An auth zone is the only source without
+	 * a reply; the check of the reply is a guard only. So is the one of
+	 * the type: NOERROR with such a record is one of these two, but for a
+	 * truncated answer over TCP */
+	if(!(iq->chase_flags&BIT_RD) || iq->auth_zone_response ||
+		!qstate->reply)
+		return;
+	if(type != RESPONSE_TYPE_ANSWER && type != RESPONSE_TYPE_CNAME)
+		return;
+	if(FLAGS_GET_RCODE(rep->flags) != LDNS_RCODE_NOERROR)
+		return;
+	/* a target's answer can hold a record of the name itself (a CNAME
+	 * back to it); with harden-cname-follow the scrubber removes it */
+	if(!iter_is_first_hop(qstate, iq))
+		return;
+	for(i=0; i<rep->an_numrrsets; i++) {
+		struct ub_packed_rrset_key* s = rep->rrsets[i];
+		if((ntohs(s->rk.type) == qstate->qinfo.qtype ||
+			ntohs(s->rk.type) == LDNS_RR_TYPE_CNAME) &&
+			ntohs(s->rk.rrset_class) == qstate->qinfo.qclass &&
+			query_dname_compare(s->rk.dname,
+			qstate->qinfo.qname) == 0) {
+			qstate->refresh_answered = 1;
+			if(ntohs(s->rk.type) != qstate->qinfo.qtype) {
+				/* a CNAME: later hops may ask others */
+				qstate->refresh_answered = 2;
+				mesh_refresh_first_hop(qstate);
+			}
+			return;
+		}
+	}
 }
 
 /** 
@@ -3222,6 +3487,8 @@ processQueryResponse(struct module_qstate* qstate, struct iter_qstate* iq,
 		return next_state(iq, QUERYTARGETS_STATE);
 	}
 	iq->timeout_count = 0;
+	if(qstate->env->cache_refresh)
+		iter_note_refresh_replied(qstate, iq);
 	orig_empty_nodata_found = iq->empty_nodata_found;
 	type = response_type_from_server(
 		(int)((iq->chase_flags&BIT_RD) || iq->chase_to_rd),
@@ -3310,6 +3577,8 @@ processQueryResponse(struct module_qstate* qstate, struct iter_qstate* iq,
 			}
 		}
 	}
+	if(qstate->env->cache_refresh)
+		iter_note_refresh_answered(qstate, iq, type);
 	if(type == RESPONSE_TYPE_CNAME)
 		origtypecname = 1;
 	if(type == RESPONSE_TYPE_CNAME && iq->response->rep->an_numrrsets >= 1
@@ -3417,7 +3686,10 @@ processQueryResponse(struct module_qstate* qstate, struct iter_qstate* iq,
 				"expired");
 			iter_make_minimal(iq->response->rep);
 		}
-		if(!qstate->no_cache_store)
+		iter_fallback_mark(qstate, iq->response->rep);
+		if(!qstate->no_cache_store && !dns_cache_refresh_keep(qstate,
+			&iq->response->qinfo, iq->response->rep) &&
+			iter_fallback_store_ok(qstate, &iq->response->qinfo))
 			iter_dns_store(qstate->env, &iq->response->qinfo,
 				iq->response->rep,
 				iq->qchase.qtype != iq->response->qinfo.qtype,
@@ -3497,7 +3769,10 @@ processQueryResponse(struct module_qstate* qstate, struct iter_qstate* iq,
 		verbose(VERB_DETAIL, "query response was REFERRAL");
 
 		/* if hardened, only store referral if we asked for it */
-		if(!qstate->no_cache_store &&
+		/* not one that a fallback follows: a delegation below a
+		 * stub-first zone is used before the stub, and later lookups
+		 * would pass the zone's own servers by */
+		if(!qstate->no_cache_store && !qstate->refresh_fallback &&
 		(!qstate->env->cfg->harden_referral_path ||
 		    (  qstate->qinfo.qtype == LDNS_RR_TYPE_NS 
 			&& (qstate->query_flags&BIT_RD) 
@@ -3543,6 +3818,10 @@ processQueryResponse(struct module_qstate* qstate, struct iter_qstate* iq,
 		/* Reset the event state, setting the current delegation 
 		 * point to the referral. */
 		iq->deleg_msg = iq->response;
+		/* the probe of the cache refresher is answered: the rest is
+		 * an ordinary lookup */
+		iter_refresh_probe_left(qstate, iq);
+		qstate->refresh_allow_probe = refresh_probe_none;
 		/* Keep current delegation point for label comparison */
 		old_dp = iq->dp;
 		/* A referral reply is "pleasant", refund the
@@ -3600,7 +3879,9 @@ processQueryResponse(struct module_qstate* qstate, struct iter_qstate* iq,
 		 * got in the referral. This gets authoritative answer
 		 * (answer section trust level) rrset. 
 		 * right after, we detach the subs, answer goes to cache. */
-		if(qstate->env->cfg->harden_referral_path)
+		/* not for a fallback, as the referral is not stored */
+		if(qstate->env->cfg->harden_referral_path &&
+			!qstate->refresh_fallback)
 			generate_ns_check(qstate, iq, id);
 
 		/* stop current outstanding queries. 
@@ -3660,12 +3941,16 @@ processQueryResponse(struct module_qstate* qstate, struct iter_qstate* iq,
 		/* NOTE : set referral=1, so that rrsets get stored but not 
 		 * the partial query answer (CNAME only). */
 		/* prefetchleeway applied because this updates answer parts */
-		if(!qstate->no_cache_store)
+		/* not one of a fallback: nothing but the whole answer, stored
+		 * at the end, may use it */
+		if(!qstate->no_cache_store && !qstate->refresh_fallback)
 			iter_dns_store(qstate->env, &iq->response->qinfo,
 				iq->response->rep, 1, qstate->prefetch_leeway,
 				iq->dp&&iq->dp->has_parent_side_NS, NULL,
 				qstate->query_flags, qstate->qstarttime,
 				qstate->is_valrec);
+		/* the target is asked for as in an ordinary lookup */
+		iter_refresh_probe_left(qstate, iq);
 		/* set the current request's qname to the new value. */
 		iq->qchase.qname = sname;
 		iq->qchase.qname_len = snamelen;
@@ -4332,10 +4617,13 @@ processFinished(struct module_qstate* qstate, struct iter_qstate* iq,
 		iq->response->qinfo = qstate->qinfo;
 		/* the security state depends on the combination */
 		iq->response->rep->security = sec_status_unchecked;
+		iter_fallback_mark(qstate, iq->response->rep);
 		/* store message with the finished prepended items,
 		 * but only if we did recursion. The nonrecursion referral
 		 * from cache does not need to be stored in the msg cache. */
-		if(!qstate->no_cache_store && (qstate->query_flags&BIT_RD)) {
+		if(!qstate->no_cache_store && (qstate->query_flags&BIT_RD) &&
+			!dns_cache_refresh_keep(qstate, &qstate->qinfo,
+			iq->response->rep)) {
 			iter_dns_store(qstate->env, &qstate->qinfo, 
 				iq->response->rep, 0, qstate->prefetch_leeway,
 				iq->dp&&iq->dp->has_parent_side_NS,
@@ -4462,10 +4750,19 @@ process_response(struct module_qstate* qstate, struct iter_qstate* iq,
 	sldns_buffer* pkt;
 
 	verbose(VERB_ALGO, "process_response: new external response event");
+	if(qstate->env->cache_refresh)
+		iter_refresh_reported(qstate, iq, outbound,
+			event == module_event_reply ||
+			event == module_event_capsfail);
 	iq->response = NULL;
 	iq->state = QUERY_RESP_STATE;
 	if(event == module_event_noreply || event == module_event_error) {
 		if(event == module_event_noreply && iq->timeout_count >= 3 &&
+			/* queries of the cache refresher's probe that did
+			 * not leave are not timeouts; the target of its
+			 * CNAME is asked for as in an ordinary lookup */
+			(qstate->refresh_allow_probe == refresh_probe_none ||
+			!iter_is_first_hop(qstate, iq)) &&
 			qstate->env->cfg->use_caps_bits_for_id &&
 			!iq->caps_fallback && !is_caps_whitelisted(ie, iq)) {
 			/* start fallback */

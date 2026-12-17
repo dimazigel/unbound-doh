@@ -2008,6 +2008,36 @@ local_zones_answer(struct local_zones* zones, struct module_env* env,
 	return r && !qinfo->local_alias; /* see above */
 }
 
+int
+local_zones_covers(struct local_zones* zones, struct query_info* qinfo)
+{
+	struct local_zone* z;
+	int labs = dname_count_labels(qinfo->qname), r;
+	enum localzone_type t;
+	lock_rw_rdlock(&zones->lock);
+	/* as for a client without tags: a zone with a local-zone-tag
+	 * does not count, its parent zone (if any) does */
+	z = local_zones_tags_lookup(zones, qinfo->qname, qinfo->qname_len,
+		labs, qinfo->qclass, qinfo->qtype, NULL, 0, 0, 0);
+	if(!z) {
+		lock_rw_unlock(&zones->lock);
+		return 0;
+	}
+	lock_rw_rdlock(&z->lock);
+	lock_rw_unlock(&zones->lock);
+	t = z->type;
+	if(t == local_zone_nodefault || t == local_zone_noview ||
+		t == local_zone_truncate)
+		r = 0;
+	else if(t == local_zone_block_a)
+		r = (qinfo->qtype == LDNS_RR_TYPE_A);
+	else if(t == local_zone_block_aaaa)
+		r = (qinfo->qtype == LDNS_RR_TYPE_AAAA);
+	else	r = !local_zone_does_not_cover(z, qinfo, labs);
+	lock_rw_unlock(&z->lock);
+	return r;
+}
+
 const char* local_zone_type2str(enum localzone_type t)
 {
 	switch(t) {

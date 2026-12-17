@@ -108,6 +108,10 @@ struct delegpt {
 	char* https_path;
 	/** delegpt from authoritative zone that is locally hosted */
 	uint8_t auth_dp;
+	/** the servers are those of a configured forward or stub zone with
+	 * forward-first or stub-first. Never set on a delegation that was
+	 * learned */
+	uint8_t conf_first;
 	/*** no cache */
 	int no_cache;
 };
@@ -184,6 +188,14 @@ struct delegpt_addr {
 	 * option is useful to mark the address dnsseclame.
 	 * This value is not copied in addr-copy and dp-copy. */
 	uint8_t dnsseclame;
+	/** for the cache refresher (cache-refresh:): the server selection
+	 * takes this address although the infra cache holds it back as
+	 * unresponsive. Set for one selection, not copied. */
+	uint8_t allow_unresponsive;
+	/** for the cache refresher: the server selection does not take this
+	 * address, it is the turn of another one (iter_refresh_turn). Set for
+	 * one selection, not copied. */
+	uint8_t not_its_turn;
 	/** the TLS authentication name, (if not NULL) to use. */
 	char* tls_auth_name;
 };
@@ -509,5 +521,26 @@ void delegpt_usable_list_remove_addr(struct delegpt* dp,
  *	It is removed from the usable list.
  */
 void delegpt_add_to_result_list(struct delegpt* dp, struct delegpt_addr* a);
+
+/**
+ * The upstream servers key of a configured delegation point (a forward
+ * or stub zone): a hash over its server set (addresses with port and TLS
+ * name, and server names with port and TLS name, in any order) and its
+ * transport (TLS, TCP, DoH and its path). Two zones that list the same
+ * servers in another order get the same key. Platform independent. Never
+ * 0. The caller holds the lock of the structure dp is in.
+ * @param dp: delegation point.
+ * @return the servers key.
+ */
+uint32_t delegpt_servers_key(struct delegpt* dp);
+
+/**
+ * The upstream group key of a configured delegation point: the servers
+ * key and its fallback flag (forward-first, stub-first). Never 0.
+ * @param dp: delegation point.
+ * @param skey: its servers key, from delegpt_servers_key.
+ * @return the group key.
+ */
+uint32_t delegpt_upstream_key(struct delegpt* dp, uint32_t skey);
 
 #endif /* ITERATOR_ITER_DELEGPT_H */

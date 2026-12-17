@@ -1,0 +1,382 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	module-config: "iterator"
+	serve-expired: yes
+	serve-expired-client-timeout: 0
+	prefetch: no
+	cache-refresh: yes
+	cache-refresh-quiet: 0
+	cache-refresh-rate: 60
+	cache-refresh-warm-interval: 300
+	cache-refresh-always: "w.corp.test."
+	cache-refresh-always: "v.corp.test."
+	cache-refresh-always: "z.six.corp.test."
+	local-zone: "corp.test." transparent
+forward-zone:
+	name: "corp.test."
+	forward-addr: 192.0.2.53
+forward-zone:
+	name: "."
+	forward-addr: 192.0.2.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cache-refresh keeps a positive answer with a CNAME when the target has no data now, and the positive answer of the target, without the validator; a CNAME to a name with no data is refreshed as usual
+
+; w.corp.test. A is a CNAME to x.corp.test. (192.0.2.10), and v.corp.test. A
+; one to u.corp.test. (192.0.2.11). Later (off the VPN, the public view) x
+; has no A record and u does not exist. w and v are refreshed with no client
+; ask: the new answers are negative, also that of w, which still has its
+; CNAME. They are not stored, so serve-expired gives the old ones.
+; Clients asked for x and u themselves, once: those answers have expired too,
+; and the refreshes of w and v do not replace them either.
+; z.six.corp.test. AAAA is a CNAME to y.six.corp.test., which has no AAAA: a
+; negative answer, so a refresh stores the next one (the SOA serial goes from
+; 1 to 3). Only these refreshes are ok, those of w and v are kept.
+RANGE_BEGIN 0 12
+	ADDRESS 192.0.2.53
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+w.corp.test. IN A
+SECTION ANSWER
+w.corp.test. 60 IN CNAME x.corp.test.
+x.corp.test. 60 IN A 192.0.2.10
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+x.corp.test. IN A
+SECTION ANSWER
+x.corp.test. 60 IN A 192.0.2.10
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+v.corp.test. IN A
+SECTION ANSWER
+v.corp.test. 60 IN CNAME u.corp.test.
+u.corp.test. 60 IN A 192.0.2.11
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+u.corp.test. IN A
+SECTION ANSWER
+u.corp.test. 60 IN A 192.0.2.11
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+z.six.corp.test. IN AAAA
+SECTION ANSWER
+z.six.corp.test. 60 IN CNAME y.six.corp.test.
+SECTION AUTHORITY
+six.corp.test. 60 IN SOA ns.corp.test. h.corp.test. 1 3600 600 86400 60
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+y.six.corp.test. IN AAAA
+SECTION AUTHORITY
+six.corp.test. 60 IN SOA ns.corp.test. h.corp.test. 1 3600 600 86400 60
+ENTRY_END
+RANGE_END
+RANGE_BEGIN 13 1000
+	ADDRESS 192.0.2.53
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+w.corp.test. IN A
+SECTION ANSWER
+w.corp.test. 60 IN CNAME x.corp.test.
+SECTION AUTHORITY
+corp.test. 3600 IN SOA ns.corp.test. h.corp.test. 2 3600 600 86400 3600
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+x.corp.test. IN A
+SECTION AUTHORITY
+corp.test. 3600 IN SOA ns.corp.test. h.corp.test. 2 3600 600 86400 3600
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NXDOMAIN
+SECTION QUESTION
+v.corp.test. IN A
+SECTION ANSWER
+v.corp.test. 60 IN CNAME u.corp.test.
+SECTION AUTHORITY
+corp.test. 3600 IN SOA ns.corp.test. h.corp.test. 2 3600 600 86400 3600
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NXDOMAIN
+SECTION QUESTION
+u.corp.test. IN A
+SECTION AUTHORITY
+corp.test. 3600 IN SOA ns.corp.test. h.corp.test. 2 3600 600 86400 3600
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+z.six.corp.test. IN AAAA
+SECTION ANSWER
+z.six.corp.test. 60 IN CNAME y.six.corp.test.
+SECTION AUTHORITY
+six.corp.test. 60 IN SOA ns.corp.test. h.corp.test. 3 3600 600 86400 60
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+y.six.corp.test. IN AAAA
+SECTION AUTHORITY
+six.corp.test. 60 IN SOA ns.corp.test. h.corp.test. 3 3600 600 86400 60
+ENTRY_END
+RANGE_END
+
+STEP 1 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+w.corp.test. IN A
+ENTRY_END
+STEP 2 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+w.corp.test. IN A
+SECTION ANSWER
+w.corp.test. IN CNAME x.corp.test.
+x.corp.test. IN A 192.0.2.10
+ENTRY_END
+STEP 3 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+x.corp.test. IN A
+ENTRY_END
+STEP 4 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+x.corp.test. IN A
+SECTION ANSWER
+x.corp.test. IN A 192.0.2.10
+ENTRY_END
+STEP 5 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+v.corp.test. IN A
+ENTRY_END
+STEP 6 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+v.corp.test. IN A
+SECTION ANSWER
+v.corp.test. IN CNAME u.corp.test.
+u.corp.test. IN A 192.0.2.11
+ENTRY_END
+STEP 7 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+u.corp.test. IN A
+ENTRY_END
+STEP 8 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+u.corp.test. IN A
+SECTION ANSWER
+u.corp.test. IN A 192.0.2.11
+ENTRY_END
+STEP 9 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+z.six.corp.test. IN AAAA
+ENTRY_END
+STEP 10 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+z.six.corp.test. IN AAAA
+SECTION ANSWER
+z.six.corp.test. IN CNAME y.six.corp.test.
+SECTION AUTHORITY
+six.corp.test. 60 IN SOA ns.corp.test. h.corp.test. 1 3600 600 86400 60
+ENTRY_END
+STEP 11 TIME_PASSES ELAPSE 1
+STEP 12 TIME_PASSES ELAPSE 1
+STEP 13 TIME_PASSES ELAPSE 20
+STEP 14 TIME_PASSES ELAPSE 20
+STEP 15 TIME_PASSES ELAPSE 20
+STEP 16 TIME_PASSES ELAPSE 20
+STEP 17 TIME_PASSES ELAPSE 20
+STEP 18 TIME_PASSES ELAPSE 20
+STEP 19 TIME_PASSES ELAPSE 20
+STEP 20 TIME_PASSES ELAPSE 20
+STEP 21 TIME_PASSES ELAPSE 20
+STEP 22 TIME_PASSES ELAPSE 20
+STEP 23 TIME_PASSES ELAPSE 20
+STEP 24 TIME_PASSES ELAPSE 20
+STEP 25 TIME_PASSES ELAPSE 20
+STEP 26 TIME_PASSES ELAPSE 20
+STEP 27 TIME_PASSES ELAPSE 20
+STEP 28 TIME_PASSES ELAPSE 20
+STEP 29 TIME_PASSES ELAPSE 20
+STEP 30 TIME_PASSES ELAPSE 20
+STEP 31 TIME_PASSES ELAPSE 20
+STEP 32 TIME_PASSES ELAPSE 20
+STEP 33 CHECK_REFRESH_STAT sent 7
+STEP 34 CHECK_REFRESH_STAT ok 1
+STEP 35 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+x.corp.test. IN A
+ENTRY_END
+STEP 36 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+x.corp.test. IN A
+SECTION ANSWER
+x.corp.test. IN A 192.0.2.10
+ENTRY_END
+STEP 37 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+u.corp.test. IN A
+ENTRY_END
+STEP 38 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+u.corp.test. IN A
+SECTION ANSWER
+u.corp.test. IN A 192.0.2.11
+ENTRY_END
+STEP 39 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+w.corp.test. IN A
+ENTRY_END
+STEP 40 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+w.corp.test. IN A
+SECTION ANSWER
+w.corp.test. IN CNAME x.corp.test.
+x.corp.test. IN A 192.0.2.10
+ENTRY_END
+STEP 41 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+v.corp.test. IN A
+ENTRY_END
+STEP 42 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+v.corp.test. IN A
+SECTION ANSWER
+v.corp.test. IN CNAME u.corp.test.
+u.corp.test. IN A 192.0.2.11
+ENTRY_END
+STEP 43 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+z.six.corp.test. IN AAAA
+ENTRY_END
+STEP 44 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+z.six.corp.test. IN AAAA
+SECTION ANSWER
+z.six.corp.test. IN CNAME y.six.corp.test.
+SECTION AUTHORITY
+six.corp.test. 60 IN SOA ns.corp.test. h.corp.test. 3 3600 600 86400 60
+ENTRY_END
+; the background fetches of the stale answers, client lookups, stored the
+; negative answers
+STEP 45 TIME_PASSES ELAPSE 1
+STEP 46 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+w.corp.test. IN A
+ENTRY_END
+STEP 47 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+w.corp.test. IN A
+SECTION ANSWER
+w.corp.test. IN CNAME x.corp.test.
+SECTION AUTHORITY
+corp.test. 3600 IN SOA ns.corp.test. h.corp.test. 2 3600 600 86400 3600
+ENTRY_END
+STEP 48 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+v.corp.test. IN A
+ENTRY_END
+STEP 49 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NXDOMAIN
+SECTION QUESTION
+v.corp.test. IN A
+SECTION ANSWER
+v.corp.test. IN CNAME u.corp.test.
+SECTION AUTHORITY
+corp.test. 3600 IN SOA ns.corp.test. h.corp.test. 2 3600 600 86400 3600
+ENTRY_END
+SCENARIO_END

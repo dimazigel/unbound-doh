@@ -110,6 +110,8 @@ struct worker {
 	struct comm_point* cmd_com;
 	/** timer for statistics */
 	struct comm_timer* stat_timer;
+	/** timer of the cache refresher, worker 0 only, or NULL */
+	struct comm_timer* refresh_timer;
 	/** ratelimit for errors, time value */
 	time_t err_limit_time;
 	/** ratelimit for errors, packet count */
@@ -180,5 +182,12 @@ void worker_send_cmd(struct worker* worker, enum worker_commands cmd);
  * @param worker: the worker to init
  */
 void worker_stats_clear(struct worker* worker);
+
+/**
+ * A client query on worker 0 pushed a cache refresh entry: bring the
+ * refresher's timer forward when it sleeps longer than a second.
+ * @param worker: worker 0.
+ */
+void worker_cache_refresh_kick(struct worker* worker);
 
 #endif /* DAEMON_WORKER_H */

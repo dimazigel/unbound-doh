@@ -1,0 +1,99 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	outbound-msg-retry: 5
+	infra-host-ttl: 86400
+	serve-expired: yes
+	serve-expired-client-timeout: 0
+	prefetch: no
+	cache-refresh: yes
+	cache-refresh-quiet: 0
+	cache-refresh-file:
+TEMPFILE_NAME group_net.state
+TEMPFILE_CONTENTS group_net.state
+; unbound cache-refresh v1
+; saved 1
+v0.corp.test. 1 1 0 20 20480 20 1 1 60 14 0 0
+TEMPFILE_END
+	local-zone: "corp.test." transparent
+forward-zone:
+	name: "corp.test."
+	forward-first: yes
+	forward-addr: 192.0.2.53
+forward-zone:
+	name: "."
+	forward-addr: 192.0.2.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cache-refresh: changes of the network: a refresh that is out of time is not cached as a failure
+; corp.test. is forwarded to 192.0.2.53, which is silent, with
+; forward-first: yes. v0.corp.test. is known from the state file, with no
+; cached answer. Its refresh at t=1 waits for a reply; after 15 s it counts
+; as failed. At t=19 its query times out. It sends nothing more and ends as
+; a failure, which is not stored in the cache: a client that asks one second
+; later gets a lookup of its own, and through the fallback the answer of
+; ".".
+
+RANGE_BEGIN 0 10000000
+	ADDRESS 192.0.2.1
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+v0.corp.test. IN A
+SECTION ANSWER
+v0.corp.test. 3600 IN A 203.0.113.10
+ENTRY_END
+RANGE_END
+RANGE_BEGIN 21 10000000
+	ADDRESS 192.0.2.53
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA SERVFAIL
+SECTION QUESTION
+v0.corp.test. IN A
+ENTRY_END
+RANGE_END
+
+STEP 1 TIME_PASSES ELAPSE 1
+STEP 2 TIME_PASSES ELAPSE 1
+STEP 3 TIME_PASSES ELAPSE 1
+STEP 4 TIME_PASSES ELAPSE 1
+STEP 5 TIME_PASSES ELAPSE 1
+STEP 6 TIME_PASSES ELAPSE 1
+STEP 7 TIME_PASSES ELAPSE 1
+STEP 8 TIME_PASSES ELAPSE 1
+STEP 9 TIME_PASSES ELAPSE 1
+STEP 10 TIME_PASSES ELAPSE 1
+STEP 11 TIME_PASSES ELAPSE 1
+STEP 12 TIME_PASSES ELAPSE 1
+STEP 13 TIME_PASSES ELAPSE 1
+STEP 14 TIME_PASSES ELAPSE 1
+STEP 15 TIME_PASSES ELAPSE 1
+STEP 16 TIME_PASSES ELAPSE 1
+STEP 17 TIME_PASSES ELAPSE 1
+STEP 18 TIME_PASSES ELAPSE 1
+STEP 19 TIME_PASSES ELAPSE 1
+STEP 20 TIMEOUT
+STEP 21 CHECK_NO_OUT_QUERY
+STEP 22 TIME_PASSES ELAPSE 1
+STEP 23 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+v0.corp.test. IN A
+ENTRY_END
+STEP 24 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH opcode qname qtype rcode answer
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+v0.corp.test. IN A
+SECTION ANSWER
+v0.corp.test. 0 IN A 203.0.113.10
+ENTRY_END
+SCENARIO_END

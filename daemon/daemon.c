@@ -82,6 +82,7 @@
 #include "services/outside_network.h"
 #include "services/cache/rrset.h"
 #include "services/cache/infra.h"
+#include "services/cache_refresh.h"
 #include "services/localzone.h"
 #include "services/view.h"
 #include "services/modstack.h"
@@ -1239,6 +1240,13 @@ daemon_cleanup(struct daemon* daemon)
 		worker_delete(daemon->workers[i]);
 	free(daemon->workers);
 	daemon->workers = NULL;
+	if(daemon->cache_refresh) {
+		/* at reload and exit, with no worker running: the summary
+		 * of the time since the last one, and the state file */
+		time_t now = time(NULL);
+		cache_refresh_summary(daemon->cache_refresh, now);
+		(void)cache_refresh_save(daemon->cache_refresh, now);
+	}
 	/* Unless we're trying to keep the cache, worker alloc_caches should be
 	 * cleared and freed here. We do this after deleting workers to
 	 * guarantee that the alloc caches are valid throughout the lifetime
@@ -1286,7 +1294,10 @@ daemon_delete(struct daemon* daemon)
 		edns_known_options_delete(daemon->env);
 		edns_strings_delete(daemon->env->edns_strings);
 		auth_zones_delete(daemon->env->auth_zones);
+		daemon->env->cache_refresh = NULL;
 	}
+	cache_refresh_delete(daemon->cache_refresh);
+	daemon->cache_refresh = NULL;
 	ub_randfree(daemon->rand);
 	alloc_clear(&daemon->superalloc);
 	acl_list_delete(daemon->acl);
@@ -1352,9 +1363,61 @@ daemon_delete(struct daemon* daemon)
 #endif
 }
 
+/**
+ * Create, keep or free the cache refresher for the config. Called with
+ * no worker alive, at start and at every reload.
+ * @param daemon: the daemon.
+ * @param cfg: the config.
+ * @param cleared: the message cache was cleared (always at start).
+ */
+static void
+daemon_setup_cache_refresh(struct daemon* daemon, struct config_file* cfg,
+	int cleared)
+{
+	int want = cfg->cache_refresh;
+	if(want && cfg->module_conf &&
+		strstr(cfg->module_conf, "subnetcache")) {
+		log_warn("cache-refresh is not used with subnetcache in "
+			"module-config");
+		want = 0;
+	}
+	if(daemon->cache_refresh && (!want ||
+		daemon->cache_refresh->max_names != (size_t)(
+		cfg->cache_refresh_max_names < 16 ? 16 :
+		(cfg->cache_refresh_max_names > 1000000 ? 1000000 :
+		cfg->cache_refresh_max_names)))) {
+		cache_refresh_delete(daemon->cache_refresh);
+		daemon->cache_refresh = NULL;
+	}
+	if(want && !daemon->cache_refresh) {
+		daemon->cache_refresh = cache_refresh_create(cfg);
+		if(!daemon->cache_refresh)
+			log_err("cache-refresh: out of memory, not used");
+		else	verbose(VERB_OPS, "cache-refresh: tracking up to %d "
+				"names, %d/min", (int)daemon->cache_refresh->
+				max_names, cfg->cache_refresh_rate);
+	}
+	if(daemon->cache_refresh) {
+		cache_refresh_apply_cfg(daemon->cache_refresh, cfg);
+		/* the state file name as the process opens it, read on the
+		 * first tick once per process */
+		cache_refresh_set_file(daemon->cache_refresh, cfg);
+		/* a reload kept the table: after one that cleared the
+		 * cache the most asked names are fetched first; no worker
+		 * runs now, so the whole table can be walked */
+		cache_refresh_reload(daemon->cache_refresh, cleared,
+			time(NULL));
+	}
+	daemon->env->cache_refresh = daemon->cache_refresh;
+}
+
 void daemon_apply_cfg(struct daemon* daemon, struct config_file* cfg)
 {
 	int new_num = cfg->num_threads?cfg->num_threads:1;
+	/* whether the message cache is empty now: cleared at the cleanup
+	 * (start, or a reload that does not keep it), by the critical
+	 * change check, or created anew at another size */
+	int cleared = !daemon->reuse_cache;
 
         daemon->cfg = cfg;
 	config_apply(cfg);
@@ -1387,11 +1450,13 @@ void daemon_apply_cfg(struct daemon* daemon, struct config_file* cfg)
 		log_warn("cannot reuse caches due to critical config change");
 		slabhash_clear(&daemon->env->rrset_cache->table);
 		slabhash_clear(daemon->env->msg_cache);
+		cleared = 1;
 		daemon_clear_allocs(daemon);
 	}
 
 	if(!slabhash_is_size(daemon->env->msg_cache, cfg->msg_cache_size,
 	   	cfg->msg_cache_slabs)) {
+		cleared = 1;
 		slabhash_delete(daemon->env->msg_cache);
 		daemon->env->msg_cache = slabhash_create(cfg->msg_cache_slabs,
 			HASH_DEFAULT_STARTARRAY, cfg->msg_cache_size,
@@ -1407,4 +1472,5 @@ void daemon_apply_cfg(struct daemon* daemon, struct config_file* cfg)
 	if((daemon->env->infra_cache = infra_adjust(daemon->env->infra_cache,
 		cfg))==0)
 		fatal_exit("malloc failure updating config settings");
+	daemon_setup_cache_refresh(daemon, cfg, cleared);
 }

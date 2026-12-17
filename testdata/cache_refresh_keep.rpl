@@ -1,0 +1,227 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	access-control: 127.0.0.1/32 allow_snoop
+	serve-expired: yes
+	serve-expired-client-timeout: 0
+	cache-refresh: yes
+	cache-refresh-quiet: 0
+	prefetch: no
+	cache-refresh-rate: 60
+	cache-refresh-warm-interval: 300
+	cache-refresh-always: "corp.test."
+	local-zone: "corp.test." transparent
+forward-zone:
+	name: "corp.test."
+	forward-addr: 216.0.0.1
+	forward-first: yes
+forward-zone:
+	name: "."
+	forward-addr: 216.0.0.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cache-refresh keeps a positive answer: a refresh no client asked for does not store a negative answer over it (off the VPN), a client ask does; a cached negative answer is refreshed as usual
+
+; a.corp.test. A: 192.0.2.1 at first (on the VPN), then NXDOMAIN (off
+; it, the public answer). Asked once, under cache-refresh-always: warm
+; refreshes with no client ask. They get NXDOMAIN and do not store it,
+; so serve-expired still gives 192.0.2.1; the stale answer's background
+; fetch (a client ask) stores the NXDOMAIN as usual.
+; b.corp.test. AAAA: no data (serial 1), then no data (serial 3): a
+; negative answer refreshed over a negative one is stored.
+; c.corp.test. A: 192.0.2.3, then no data: kept like the NXDOMAIN.
+RANGE_BEGIN 0 6
+	ADDRESS 216.0.0.1
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+a.corp.test. IN A
+SECTION ANSWER
+a.corp.test. 60 IN A 192.0.2.1
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+b.corp.test. IN AAAA
+SECTION AUTHORITY
+corp.test. 60 IN SOA ns.corp.test. h.corp.test. 1 3600 600 86400 60
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+c.corp.test. IN A
+SECTION ANSWER
+c.corp.test. 60 IN A 192.0.2.3
+ENTRY_END
+RANGE_END
+RANGE_BEGIN 7 1000
+	ADDRESS 216.0.0.1
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NXDOMAIN
+SECTION QUESTION
+a.corp.test. IN A
+SECTION AUTHORITY
+corp.test. 3600 IN SOA ns.corp.test. h.corp.test. 2 3600 600 86400 3600
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+b.corp.test. IN AAAA
+SECTION AUTHORITY
+corp.test. 60 IN SOA ns.corp.test. h.corp.test. 3 3600 600 86400 60
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+c.corp.test. IN A
+SECTION AUTHORITY
+corp.test. 60 IN SOA ns.corp.test. h.corp.test. 4 3600 600 86400 60
+ENTRY_END
+RANGE_END
+
+STEP 1 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+a.corp.test. IN A
+ENTRY_END
+STEP 2 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+a.corp.test. IN A
+SECTION ANSWER
+a.corp.test. IN A 192.0.2.1
+ENTRY_END
+STEP 3 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+b.corp.test. IN AAAA
+ENTRY_END
+STEP 4 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+b.corp.test. IN AAAA
+SECTION AUTHORITY
+corp.test. IN SOA ns.corp.test. h.corp.test. 1 3600 600 86400 60
+ENTRY_END
+STEP 5 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+c.corp.test. IN A
+ENTRY_END
+STEP 6 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+c.corp.test. IN A
+SECTION ANSWER
+c.corp.test. IN A 192.0.2.3
+ENTRY_END
+STEP 7 TIME_PASSES ELAPSE 20
+STEP 8 TIME_PASSES ELAPSE 20
+STEP 9 TIME_PASSES ELAPSE 20
+STEP 10 TIME_PASSES ELAPSE 20
+STEP 11 TIME_PASSES ELAPSE 20
+STEP 12 TIME_PASSES ELAPSE 20
+STEP 13 TIME_PASSES ELAPSE 20
+STEP 14 TIME_PASSES ELAPSE 20
+STEP 15 TIME_PASSES ELAPSE 20
+STEP 16 TIME_PASSES ELAPSE 20
+STEP 17 TIME_PASSES ELAPSE 20
+STEP 18 TIME_PASSES ELAPSE 20
+STEP 19 TIME_PASSES ELAPSE 20
+STEP 20 TIME_PASSES ELAPSE 20
+STEP 21 TIME_PASSES ELAPSE 20
+STEP 22 TIME_PASSES ELAPSE 20
+STEP 23 TIME_PASSES ELAPSE 20
+STEP 24 TIME_PASSES ELAPSE 20
+STEP 25 TIME_PASSES ELAPSE 20
+STEP 26 TIME_PASSES ELAPSE 20
+; t=400: the warm refreshes have run (no data serial 3 for b, stored;
+; NXDOMAIN for a and no data for c, kept). b first: the stale answer's background fetch
+; for a stores the SOA of the NXDOMAIN, which b's answer shares
+STEP 27 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+b.corp.test. IN AAAA
+ENTRY_END
+STEP 28 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+b.corp.test. IN AAAA
+SECTION AUTHORITY
+corp.test. IN SOA ns.corp.test. h.corp.test. 3 3600 600 86400 60
+ENTRY_END
+STEP 29 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+c.corp.test. IN A
+ENTRY_END
+STEP 30 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+c.corp.test. IN A
+SECTION ANSWER
+c.corp.test. IN A 192.0.2.3
+ENTRY_END
+STEP 31 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+a.corp.test. IN A
+ENTRY_END
+STEP 32 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+a.corp.test. IN A
+SECTION ANSWER
+a.corp.test. IN A 192.0.2.1
+ENTRY_END
+; the stale answer's background fetch, a client lookup, stored the
+; NXDOMAIN
+STEP 33 TIME_PASSES ELAPSE 1
+STEP 34 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+a.corp.test. IN A
+ENTRY_END
+STEP 35 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NXDOMAIN
+SECTION QUESTION
+a.corp.test. IN A
+SECTION AUTHORITY
+corp.test. IN SOA ns.corp.test. h.corp.test. 2 3600 600 86400 3600
+ENTRY_END
+SCENARIO_END

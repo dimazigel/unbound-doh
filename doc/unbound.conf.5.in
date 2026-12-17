@@ -4149,6 +4149,717 @@ Default: \fB10\fP
 .UNINDENT
 .INDENT 0.0
 .TP
+.B cache\-refresh: \fI<yes or no>\fP 
+Refresh popular cache entries in the background, shortly before they
+expire, so that clients get current answers instead of expired ones.
+The names come from client queries only: every recursion query that
+reaches the cache (hit or miss) counts for its name, type and class.
+Queries answered by local zones, RPZ, downstream auth zones, access
+control or adblock rules are not counted, names under \fBarpa.\fP and
+names with an underscore are not tracked, and the refresh queries
+themselves are never counted.
+.sp
+A name is refreshed before each expiry while clients ask for it about
+once per TTL or more often (see
+\fBcache\-refresh\-active\-factor\fP),
+and it stops being refreshed when they stop asking.
+Other tracked names, asked at least
+\fBcache\-refresh\-min\-hits\fP
+times, are refreshed about every
+\fBcache\-refresh\-warm\-interval\fP
+with the slots the names refreshed before each expiry leave free (the
+spare tier), so that an answer asked for only now and then is not
+hours old.
+A name that clients ask for so often that
+\fBprefetch\fP renews it (more often than a
+tenth of its TTL, and they did so within the last tenth) is refreshed
+only at the very end, about 3 seconds before it expires, if prefetch
+has not renewed it.
+Refreshes go out one at a time, earliest expiry first, at most
+\fBcache\-refresh\-rate\fP lookups per
+minute and never in bursts.
+A refresh that cannot be sent before the entry expires is dropped; the
+expired entry is then served and refreshed as without this option
+(see \fBserve\-expired\fP and
+\fBprefetch\fP); a name asked often enough
+for the spare tier gets its spare refreshes meanwhile.
+When each refresh fires it is checked again: names that an
+\fBadblock\fP list blocks (by name, or by the
+CNAME target or address in the cached answer), names in local zones
+(as a client without tags sees them; the zones of a
+\fBview\fP are not looked at, so a name that a
+global local zone answers is not refreshed even when a view resolves
+it), downstream auth zones and
+forward or stub zones with \fBno\-cache\fP, and
+entries that a client or prefetch has renewed already are skipped (but
+see below for probes, and for answers of a fallback).
+A name whose answer was blocked is not fetched again into an empty
+cache.
+A refresh never replaces an answer with records by a negative one
+(NXDOMAIN or no data, also at the end of a CNAME chain) unless a client
+asks for the name meanwhile: such an answer often only holds where the
+lookup was made from (a VPN that is down, a split horizon).
+The answer is not stored and the name is tried again later, as after
+a failure; a client query fetches and stores it as usual.
+For such a name it does not replace a good cached answer of the target of
+its CNAME by a negative one either.
+The exception is a name whose CNAME now points to another name: that CNAME
+is stored, and the old answer can be lost with it.
+Only a cached answer that came through the fallback of a zone (see
+below) is replaced by any answer of the zone\(aqs own servers.
+Adblock rules are checked without a client address: a \fB$client\fP
+rule that names clients does not apply, one that only excludes clients
+(\fB~\fP) does; each client is still checked when it is answered.
+A name whose refresh fails is tried again after 30 seconds, doubling up
+to the warm interval (15 minutes when the spare tier is off); for
+a name whose cached answer has expired, the recovery of its upstream can
+end that wait sooner (see below).
+Names are grouped by the upstream they resolve through: the servers
+of the forward or stub zone that covers them, as the resolver picks
+it.
+Zones with the same servers and the same forward\-first (or
+stub\-first) setting share a group; names under no forward or stub
+zone, under the root zone, or under a zone with the same servers as
+the root zone are the default group.
+Each group has its own pause, described next, and the failures of
+one group never pause or probe another, nor lower the share of names
+that are refreshed: when the servers of a forward zone are reachable
+only on a VPN that is down, only the names of that zone pause, and
+the other names are refreshed as before.
+The groups share the refresh rate and the
+\fBcache\-refresh\-max\-inflight\fP
+limit, but the groups other than the default may hold at most one
+fewer than that limit (when it is above 1), so servers that do not
+answer at all hold the other groups\(aq refreshes back by at most the 15
+seconds a refresh may take, and never the default group\(aqs.
+With a limit of 1 there is no such share: servers that do not answer
+hold every refresh back, up to 15 seconds each, until their group
+pauses.
+Past 14 groups, the others share one: the first 14 sets of servers
+seen get a group of their own, and when one of those is no longer
+used the names are grouped again.
+A name whose cached answer is a CNAME into a name with another
+upstream (a public name into a corporate zone, or a corporate name
+into a public one) is refreshed with its own group, but it waits
+while the group of the CNAME target is paused or probing, and a
+default name waits while the other groups hold their share of the
+in\-flight limit (also when no name of the target\(aqs zone is tracked).
+A probe of a name that was not due, described below, does not wait.
+Which upstream failed a refresh of such a name is not known: the
+failure counts for the group that is not the default (the target\(aqs
+group for a default name, the name\(aqs own group for a corporate name
+whose target is public; see below for a probe whose first query was
+answered), never for the default.
+It counts for no group when the other upstream of the chain fails
+itself (its last refresh failed, or it is paused: during a DoH outage
+the corporate names whose answer is a CNAME to a public name do not
+pause the corporate group), or when no name of the target\(aqs zone is
+tracked.
+Nor does it count for the group of a name in a forward zone whose CNAME
+leads into another forward or stub zone, when the servers of its own
+zone answered the first query: the other zone failed.
+This holds while the cached answer still has that CNAME, so not after a
+client\(aqs lookup failed and the failure took its place
+(with serve\-expired: no).
+Such a name is tried again after its own wait, also when the other zone
+is back; \fBflush_infra all\fP has it tried at once if the last refresh of
+the group failed.
+When a probe of a name that was not due fails, the name\(aqs own group
+pauses again whatever the other upstream does (but not for a name that
+is left out, see below).
+When the refreshes of five different names of a group fail in a row,
+or of ten of its last twenty, its upstream is taken to be down: its
+refreshes pause for 30
+seconds, doubling up to 15 minutes (see below for when it doubles),
+and then one refresh probes it (a name whose refresh has not failed, if there is
+one, preferring one that is not under
+\fBcache\-refresh\-always\fP).
+The pause doubles when the probe, or one of the failures that take
+upstream to be down again, got no reply at all (a failure of the
+network, see below), or is of a name whose refresh had not failed since
+its last success.
+When only names that failed before fail again, with a reply such as
+SERVFAIL, refreshes pause for the last pause again, not a doubled one.
+So while the servers do not reply at all the pause grows to 15 minutes,
+and while they reply with errors and no new name is asked it stays at
+the length it had.
+One probe goes out per pause.
+But when the name that is tried has a CNAME that leads into another
+upstream that fails too, the next due name is tried at once, until none
+is due.
+The pauses start over with the shortest one once upstream has answered
+for 15 minutes without a new pause, when the machine wakes (a forward jump of the
+clock, or the end of a pause without clients), at a \fBreload\fP, and,
+for the upstreams that it probes, after \fBflush_infra all\fP of
+\fI\%unbound\-control(8)\fP, which ends the
+pauses early (see there).
+For the default group only a probe ends a pause: client queries
+that succeed do not, so after a long outage refreshes start again
+normally up to 18 minutes (the longest pause, 15 minutes, plus its
+random spread) after upstream answers again, a few minutes more when
+the first probe joined a lookup from before that, or later when none
+of its names is due by then; clients are answered meanwhile as without
+the refresher.
+For any other group a client query also ends its pause, as a
+probe that succeeded does, when the answer it gets for one of the
+group\(aqs names was fetched from the group\(aqs own servers after the
+pause began (a name asked for the first time too): its refreshes
+start again seconds after such a client query once its upstream
+answers again (an answer loaded from
+\fBcachedb\fP can end it early; the next
+failures pause it again).
+An answer built from records cached before the pause began does not
+end it, even when its message is new: the name\(aqs own record must have
+been stored again, or a lookup of the name itself must have been
+answered by the servers of its forward zone.
+With serve\-expired and a
+\fBserve\-expired\-client\-timeout\fP
+of 0, the background lookup that a client query starts for an expired
+name skips the cache and asks those servers for the name itself, and
+their answer ends the pause seconds after the client asked, even when
+it only repeats the cached records; so does a prefetch, which a client
+query starts only in the last tenth of the answer\(aqs TTL.
+With a client timeout above 0 (the default) the client\(aqs own lookup is
+resolved first and uses the cache as any lookup does: it asks the
+group\(aqs servers only for the records that expired.
+For a name that is a CNAME to a name with another upstream (an
+internal name pointing at a public host) the answer is built from
+the cached CNAME and the other upstream alone while that CNAME is
+cached, so unless such a background lookup asks for the name it ends
+the pause only by its probe, or once the CNAME has expired and was
+fetched again from the group\(aqs servers: up to the CNAME\(aqs TTL after the
+upstream answers again.
+Only the servers of a forward zone count here: an answer of a stub
+zone\(aqs servers, asked without recursion, does not end the pause this
+way.
+An answer that came through the fallback of a forward\-first or
+stub\-first zone never ends it (but see below for the dns64 module).
+A CNAME within the group\(aqs upstream (to a name of the same servers)
+ends it when its target was fetched again.
+A reload during an outage keeps it: once upstream answers again the
+refreshes return to the full rate slowly, as after a pause.
+A name counts once until its refresh succeeds again, or until
+upstream has recovered, so one failing name does not pause the others
+and a second outage is seen like the first.
+A name that failed in two such periods in a row without a success (a
+name that its servers answer with an error, or one that they never
+answer while they answer others) is left out: it no longer counts and
+is not the probe (but see below for a group with only such names); it
+is still tried on its own schedule whenever refreshes are not paused,
+and counts again once it resolves, by a refresh or a client query; an
+answer that came through the fallback of a forward\-first or stub\-first
+zone does not count for that (but see below for the dns64 module).
+A refresh that gets no reply at all from servers that its name shares
+with others (the servers of its group; for the default group, those
+that the name is forwarded to) is taken as a failure of the network,
+not of the name: it counts toward the pause, but it does not bring the
+name closer to being left out.
+If the same servers replied to another refresh meanwhile, or, for the
+group of a forward zone, answered a client query for a tracked name
+with records, the failure is the name\(aqs own.
+.sp
+A refresh in a group other than the default does not use the fallback
+of \fBforward\-first\fP or
+\fBstub\-first\fP: while the zone\(aqs own servers do
+not answer, the cached answer is kept.
+AAAA names with the dns64 module are an exception, see below.
+Client queries still use it; a refresh in progress that a client query
+joined uses it as well, and then counts as failed.
+The answer that a client query got that way is fetched again from the
+zone\(aqs own servers once they answer, also for a name that was asked
+only once and while the answer is still fresh; the new answer replaces
+all of it, also a CNAME with a longer TTL.
+Until then it is used for the name and type that were asked only: a query
+for the target of its CNAME, or for another type of the name, gets a
+lookup of its own, at the zone\(aqs own servers first, and an NXDOMAIN is
+not used for the names below it (see
+\fBharden\-below\-nxdomain\fP).
+The delegations that such a lookup follows are not cached, so a query
+for a name below the same child zone starts at the zone\(aqs own servers
+too.
+The refresh does not wait for the upstream of the CNAME in that answer.
+For a name that is left out this is done at its own next try.
+In a stub\-first zone an answer that a client query gets from the zone\(aqs
+own servers does not bring a name with such an answer back when it is left
+out, and does not end the pause: the next probe does, or
+\fBflush_infra all\fP\&.
+A zone whose servers are gone for good is therefore fetched only for
+clients.
+With the dns64 module these rules on the fallback do not hold for AAAA
+names: when the refresh of one fails or finds no AAAA record, the module
+looks up the A record, and that lookup does use the fallback, or an
+answer of the fallback that is still cached.
+The refresh then counts as a success.
+So the group may not pause while its servers are gone, such a refresh can
+end a pause and can replace the good cached answer, and the AAAA answer
+made from the public address may stay after the servers are back, also
+after \fBflush_infra all\fP, until the TTL of that A record ends.
+Refreshes of the default group, for example with forward\-first on the
+root zone, and of a stub zone with
+\fBstub\-prime: yes\fP use the fallback
+as client queries do.
+For such a stub zone what the fallback gave is like any other answer: it
+can replace a good cached one, can end a pause, and is not fetched again
+before it is due.
+.sp
+Refreshes wait for a probe after every pause, start and reload, so
+while every name of the default group that is due is left out, none
+goes out, these included: refreshes start again when another name
+comes due, or when a client query for one of them resolves.
+A group other than the default does not wait like that after a pause,
+when the machine wakes, or after \fBflush_infra all\fP: when none of its
+names is due, the probe is the one whose refresh failed longest ago
+of those that can be refreshed and are not left out.
+A name that was asked too few times (see
+\fBcache\-refresh\-min\-hits\fP), is
+blocked, is in a local zone by now, has a TTL under 20 seconds, or was
+only ever answered as not existing (NXDOMAIN) cannot; but one whose
+cached answer came through the fallback can, unless it is blocked or
+local.
+This probe is an ordinary lookup, that asks the other servers too, and
+when it fails the next pause starts.
+So the refreshes of such a group normally start again at most about 18
+minutes after its servers answer, also when no client asks for one of
+its names (but clients must ask for something, see
+\fBcache\-refresh\-quiet\fP).
+It can take longer when one of the servers stays silent: the probe may
+have waited for that one.
+With \fBinfra\-keep\-probing: no\fP this
+is more likely, because servers that did not answer are then not asked
+until their entry in the infra cache expires (see
+\fBinfra\-host\-ttl\fP).
+It can also take longer, up to about an hour, with names that the servers
+always answer with an error: such a name that is due is the probe before
+a name that is not due, and its failure starts another pause.
+And it does not hold for a group in which fewer than five names fail: it
+does not pause, and so has no such probe.
+Each of its names, also one whose answer came through the fallback, is
+then tried again after its own wait, which grows up to
+\fBcache\-refresh\-warm\-interval\fP,
+or when a client asks for it and the cached answer has expired;
+\fBflush_infra all\fP has them tried at once if the last refresh of the
+group failed.
+.sp
+When every name of such a group that can be refreshed is left out, one
+of these is the probe: the one that failed longest ago, at most once
+every 15 minutes, and once when the machine wakes and after
+\fBflush_infra all\fP\&.
+So after a long time its refreshes start again without a client query,
+the names under
+\fBcache\-refresh\-always\fP
+included: at the next wake, or within about 15 minutes of the return of
+its servers (a pause that still runs ends first), and up to 15 minutes
+later for each name probed before that is gone for good, and for each
+of the group\(aqs servers asked before that gives no answer while another
+one does; a client query for one of them that its own servers answer
+ends the wait sooner, as above.
+While the servers are gone the probes of either kind cost about four
+lookups an hour for the group (a few more at first, while the pauses
+are short), and one at each wake.
+Both kinds are sent even when the cached answer is fresh.
+The probe of a name that is left out is also sent to servers that are
+held back because they did not answer (see
+\fBinfra\-keep\-probing\fP).
+Such a probe is one query to one server, that waits 5 seconds for an
+answer (longer over a stream if the timeouts for that are set higher).
+When it gets none, or an error (SERVFAIL, REFUSED), it is not sent again
+and no other server is asked, unless a client or another lookup waits for
+the name by then.
+Only the same query without EDNS, to a server that rejects EDNS, or over
+TCP, after a truncated reply, can follow; and, as for any lookup, the
+queries for the target of a CNAME, for the servers a stub zone\(aqs server
+refers to, and for the keys of a signed zone.
+With the dns64 module, an AAAA name that got no answer is then looked up
+for its A record, which is an ordinary lookup: it is sent again and asks
+the other servers too, and in a forward\-first or stub\-first zone it uses
+the fallback (see above).
+In a zone without a fallback the A record can come from the cache: then
+this probe, and any refresh of an AAAA name, counts as a success though no
+server answered, so the group may not pause, or its pause may end too
+early.
+With
+\fBuse\-caps\-for\-id\fP
+a server that does not keep the case of the name fails the probe, unless
+its zone is in
+\fBcaps\-exempt\fP\&.
+The next such probe of the group asks another server than the last one
+that failed, in the order of the addresses, so all of them are asked in
+as many probes; with one server of several away that is up to about 15
+minutes more for each such server.
+It takes another name as well. So when some names are gone for good and a
+server is away at the same time, the good names can keep meeting the
+server that is away, in a regular pattern (every second name is gone, one
+of two servers is away): then the wait lasts until a client query, or
+until the pattern changes, as it does when a probe could not be sent.
+After a restart the first server is any of them.
+When it gets no reply, that does not count in the infra cache, so it does
+not change which client queries are sent to these servers.
+The infra cache is kept per server and zone: when several zones with the
+same servers share the group, the names of the other zones are fetched
+again only once the servers are no longer held back there (up to
+\fBinfra\-host\-ttl\fP, 15 minutes by
+default), and then at the next try of their refresh.
+Such a probe that sent no query, because no address of the servers is known,
+the network refused it (no network or no route, as right after a wake), or
+a lookup of the name was already waiting for an answer, does not
+count for the 15 minutes or as the one of the wake, nor as the turn of
+its server; it is tried again after one minute.
+It is counted in num.refresh.dropped only, and logged at verbosity 1 the
+first time and at verbosity 2 while it repeats.
+When the probe of a name that is left out fails, no pause starts and the
+failure does not count toward one, but it is in the statistics; the next
+one takes another name that is left out, if there is one.
+.sp
+For any probe of a group other than the default, when the name is a
+CNAME to a name with another upstream, the answer of the group\(aqs own
+servers (of a forward zone) to the first query counts, also when the
+target then fails.
+That is not seen for a stub zone: there such a probe fails, so while the
+target\(aqs upstream is down it can keep the group paused.
+The failure history is kept across a reload, as is the time of the
+last probe of a name that is left out, and in
+\fBcache\-refresh\-file\fP
+across a restart, after which the first probe of a name that is left
+out goes out after one minute.
+.sp
+Within the rate, names whose cached answer can still be refreshed
+before it expires go first, the soonest expiry first; names refreshed
+before each expiry whose cached answer already expired or was evicted
+(for example the names of a VPN that is down) are fetched again only
+when none of those is waiting.
+Once the probe is answered, the rate starts at a quarter of
+\fBcache\-refresh\-rate\fP and doubles
+every 30 seconds, and the spare refreshes that came due while
+upstream was down are spread over one and a half times the length of
+the outage (also when the machine slept through part of it), at most
+half the warm interval.
+In a group other than the default, the names whose cached answer has
+expired, or came through the fallback, are not spread: they are all
+fetched again at that rising rate, the most asked first, also when no
+client asks for them and without the rest of their wait after a failed
+refresh.
+This is done once the group\(aqs upstream answers again after a pause, after
+the machine woke, or after \fBflush_infra all\fP, not after a start or a
+\fBreload\fP that was not during an outage.
+Names that are left out are not among them.
+Nor are those that cannot be refreshed, unless their answer came through
+the fallback.
+\fBcache\-refresh\-refill\fP does not
+limit them.
+At start and at \fBreload\fP the first refresh is a probe as well,
+followed by the full rate.
+The tracked names survive a \fBreload\fP; after one that clears the
+cache the most asked names are fetched again first (see
+\fBcache\-refresh\-refill\fP).
+With \fBcache\-refresh\-file\fP they
+also survive a restart.
+A forward jump of the clock (sleep, or a clock step), seen when the
+timer runs more than 60 seconds late, starts again with a probe and the
+ramp, as does the end of a pause without clients (see
+\fBcache\-refresh\-quiet\fP; after a
+sleep longer than that, nothing goes out until the first client
+query).
+In the default group, names refreshed before each expiry that expired
+meanwhile are fetched again only once a client asks for them, so no
+backlog is sent; in the other groups the expired names are fetched
+again once the probe is answered, as after an outage.
+Entries still fresh whose refresh came due meanwhile are spread out
+up to their expiry, and the other spare refreshes that came due
+meanwhile are spread over one and a half times the length of the sleep
+or pause, at most half the warm interval.
+When the clock steps back, the build with mini\-event (without libevent)
+runs its timer late by the size of the step, as for its other timers;
+the next client query on the first thread sets it again.
+.sp
+The refresher runs on the first thread.
+Its queries do not count against
+\fBnum\-queries\-per\-thread\fP,
+and when that thread is full of client queries no new refresh is
+started, and refreshes waiting on its jostle list (see
+\fBjostle\-timeout\fP) can be dropped to
+make room.
+It is not used when \fBsubnetcache\fP is in the
+\fBmodule\-config\fP\&.
+Without thread support (\fBnum\-threads\fP processes), only the queries
+of the first process are counted (unbound\-checkconf warns).
+With more threads, every client query takes one shared lock for a
+short count; a new name is allocated outside it.
+Its counters are the \fBnum.refresh.*\fP, \fBnum.expired.over_*\fP,
+\fBrefresh.*\fP and \fBmem.refresh\fP statistics of \fI\%unbound\-control(8)\fP,
+printed only when it is on.
+They are reset with the other counters: by \fBstats\fP and by
+\fBstatistics\-interval\fP unless
+\fBstatistics\-cumulative\fP is
+yes, and by \fBflush_stats\fP\&.
+At \fBverbosity\fP 1 a summary line is logged
+every hour (every
+\fBstatistics\-interval\fP when that
+is set and shorter), and at \fBreload\fP and exit for the time since the
+last one; with more than one upstream group in use it ends with the
+number of groups, those paused, the failures in groups other than
+the default and the pauses that client answers ended.
+Its \fBstale>10m\fP, \fBstale>1h\fP and \fBstale>2h\fP count the answers of
+the first thread only; \fBtotal.num.expired.over_*\fP has all threads.
+When more than 5 % of the refreshes of the default group that
+finished in that time failed or timed out, and at least 20 finished,
+a warning line follows.
+The counts in the summary are its own: a resetting \fBstats\fP command
+does not change them.
+At verbosity 4 each refresh and skip is logged.
+Turning it on or off, or changing
+\fBcache\-refresh\-max\-names\fP
+or \fBcache\-refresh\-file\fP,
+needs a restart or \fBreload\fP (\fBfast_reload\fP refuses the change);
+\fBfast_reload\fP and \fBset_option\fP apply the other cache\-refresh
+options (\fBset_option\fP refuses these three).
+.sp
+Default: no
+.UNINDENT
+.INDENT 0.0
+.TP
+.B cache\-refresh\-rate: \fI<number>\fP 
+The maximum number of refresh lookups per minute (1 to 6000).
+Refreshes are spaced at least 60/number seconds apart, with random
+extra delay of up to half that.
+One lookup can send more than one query upstream, for example when a
+server does not answer and another is tried.
+.sp
+Default: 120
+.UNINDENT
+.INDENT 0.0
+.TP
+.B cache\-refresh\-max\-inflight: \fI<number>\fP 
+The maximum number of refresh lookups in progress at the same time
+(1 to 64).
+A lookup that takes longer than 15 seconds no longer counts against
+this limit (it is counted as failed).
+.sp
+Default: 4
+.UNINDENT
+.INDENT 0.0
+.TP
+.B cache\-refresh\-max\-names: \fI<number>\fP 
+The number of names (name, type and class) whose client queries are
+tracked (16 to 1000000).
+When the table is full, names asked only once are removed first, then
+the name asked least recently.
+Each name takes about 200 bytes.
+A change needs a restart or \fBreload\fP, and starts with an empty table;
+with \fBcache\-refresh\-file\fP the
+new table is filled from the file written at the \fBreload\fP\&.
+.sp
+Default: 4096
+.UNINDENT
+.INDENT 0.0
+.TP
+.B cache\-refresh\-min\-hits: \fI<number>\fP 
+The number of client queries, in different seconds, a name needs
+before it is refreshed.
+Names under
+\fBcache\-refresh\-always\fP need
+one.
+An answer that came through the fallback of a forward\-first or
+stub\-first zone is replaced also for a name asked less often (see
+\fBcache\-refresh\fP).
+.sp
+Default: 2
+.UNINDENT
+.INDENT 0.0
+.TP
+.B cache\-refresh\-active\-factor: \fI<number>\fP 
+A name is refreshed before each expiry while clients ask for it often
+enough: while both the typical time between its queries and the time
+since its last query are below this number times its TTL (1 to 100).
+With the default, a name with a TTL of 60 seconds is refreshed until 4
+minutes after its last query.
+This is the most: while the rate cannot keep up (refreshes are dropped
+because their entry expired first), the factor in use is lowered by a
+quarter each minute, down to the \fBcache\-refresh\-lead\fP share of
+the TTL, so that fewer names are refreshed before every expiry; it rises
+again by 0.25 a minute while these names use less than about 60 % of
+the rate (refreshes are spaced at random, so about 80 % of the rate
+goes out at most; the rest is left to the spare tier).
+Drops while refreshes are paused or many are in progress do not lower
+it.
+The factor in use (times 100) is the \fBrefresh.factor\fP statistic.
+.sp
+Default: 4
+.UNINDENT
+.INDENT 0.0
+.TP
+.B cache\-refresh\-lead: \fI<percent>\fP 
+How early a refresh may be sent, as a percentage of the TTL before the
+entry expires (1 to 50).
+The window is at least 10 seconds and at most half the TTL, and opens
+up to 5 seconds earlier at random; after a refresh of an entry whose
+window is longer than a minute, up to half the window less 25 seconds
+earlier, so that names refreshed together come due apart.
+Entries with a TTL under 20 seconds are not refreshed.
+.sp
+Default: 10
+.UNINDENT
+.INDENT 0.0
+.TP
+.B cache\-refresh\-idle: \fI<seconds>\fP 
+A name is no longer tracked once no client has asked for it for this
+long (60 to 31536000).
+.sp
+Default: 259200 (3 days)
+.UNINDENT
+.INDENT 0.0
+.TP
+.B cache\-refresh\-half\-life: \fI<seconds>\fP 
+The half\-life of the query count kept for each name (60 to
+31536000).
+.sp
+Default: 86400
+.UNINDENT
+.INDENT 0.0
+.TP
+.B cache\-refresh\-quiet: \fI<seconds>\fP 
+When no client query at all has come for this long, no refreshes are
+sent: without clients (a machine asleep or offline) there is no load
+to keep the cache for.
+The next client query ends the pause; refreshes start again with one
+probe and the ramp (see
+\fBcache\-refresh\fP).
+In the default group, names refreshed before each expiry that expired
+in the pause are fetched again only once a client asks for them, and
+spare refreshes that came due in the pause are spread out.
+In the other groups the names that expired in the pause are fetched
+again once the probe is answered, and only the spare refreshes of names
+whose answer has not expired are spread out.
+Only queries the refresher counts end the pause (see
+\fBcache\-refresh\fP).
+0 never pauses.
+.sp
+Default: 600
+.UNINDENT
+.INDENT 0.0
+.TP
+.B cache\-refresh\-warm\-interval: \fI<seconds>\fP 
+Tracked names that clients do not ask for often enough to be refreshed
+before each expiry, and names under
+\fBcache\-refresh\-always\fP, are
+refreshed about this often (0 to 31536000): each name at a random
+point between 75 % and 125 % of it after its last refresh (a new name
+between 50 % and 100 %), the most asked first, and only with the
+slots the names refreshed before each expiry leave free.
+A name whose cached answer is still fresh is not refreshed before its
+refresh window.
+It is also the longest wait before a name whose refreshes fail is
+tried again.
+0 turns this off.
+.sp
+Default: 7200
+.UNINDENT
+.INDENT 0.0
+.TP
+.B cache\-refresh\-refill: \fI<number>\fP 
+After a \fBreload\fP that clears the cache, and after a start that reads
+\fBcache\-refresh\-file\fP, this many
+of the most asked names are fetched again first, the most asked first, one at a time at
+the paced rate, after the first refresh (the probe) has been answered
+and after the names refreshed before each expiry (0 to 1000000).
+The other tracked names get a new refresh time spread over one
+\fBcache\-refresh\-warm\-interval\fP\&.
+A name whose answer was blocked is not fetched into the empty cache.
+0 spreads all of them.
+The names that are fetched again after an outage (see
+\fBcache\-refresh\fP) are not limited by
+this.
+.sp
+Default: 400
+.UNINDENT
+.INDENT 0.0
+.TP
+.B cache\-refresh\-always: \fI<domain name>\fP 
+Names at or under this domain are refreshed about every
+\fBcache\-refresh\-warm\-interval\fP
+after one client query (they do not need
+\fBcache\-refresh\-min\-hits\fP),
+however rarely they are asked.
+This is best effort: when the names refreshed before each expiry use
+up the rate, the one such name that has waited longest goes first once
+it has waited more than half a warm interval, at most once a minute
+(a sleep does not restart its wait).
+They are kept in a part of the table of their own, so names asked more
+often or a burst of new names do not push them out (only a table full
+of such names does, see
+\fBcache\-refresh\-max\-names\fP).
+They are still dropped after
+\fBcache\-refresh\-idle\fP without a
+client query.
+Can be given more than once.
+A change of this list by a \fBreload\fP that clears the cache applies to
+every tracked name at once; by \fBfast_reload\fP, \fBset_option\fP or a
+reload that keeps the cache, it applies to the names already tracked
+within about a minute, with no client query; a name that it adds is then
+refreshed at its next turn.
+A name whose refreshes failed keeps its wait before the next try, up to
+about one warm interval, after the network is back: it is refreshed
+again at that try (a client query for it meanwhile fetches it as
+usual).
+In an upstream group other than the default that was paused, that wait
+ends once the upstream answers again, if the name\(aqs cached answer has
+expired by then and the name is not left out (see
+\fBcache\-refresh\fP).
+Useful for forward zones whose addresses change.
+.UNINDENT
+.INDENT 0.0
+.TP
+.B cache\-refresh\-file: \fI<filename>\fP 
+A file that keeps the tracked names over a restart: their query
+counts, the times of their last query and refresh, and their TTL.
+It is written every 30 minutes, at \fBreload\fP and at exit, as a new
+file that then replaces the old one, readable by the user Unbound
+runs as only (mode 0600), because it shows which names were looked
+up.
+It is read once after the start, on the first run of the refresher.
+A \fBreload\fP that keeps the table (the names are still in memory then)
+does not read it again, unless it names another file: that file is
+read on the next run and merged into the table, after the old one was
+written at the \fBreload\fP\&.
+A \fBreload\fP that changes
+\fBcache\-refresh\-max\-names\fP
+or turns the refresher on makes a new table and reads the file.
+A stop or \fBreload\fP before the file was read leaves it as it is.
+A file that exists but cannot be opened (for example no permission)
+is not written over: a warning is logged, the read is tried again
+every minute, and the file is written only after it was read.
+Names without a client query in
+\fBcache\-refresh\-idle\fP are left
+out, and at most
+\fBcache\-refresh\-max\-names\fP
+are read, the most asked first; those are then fetched as after a
+\fBreload\fP that clears the cache (see
+\fBcache\-refresh\-refill\fP).
+A name whose answer was blocked stays marked, so it is not fetched
+into the empty cache.
+Whether the refreshes of a name failed is kept as well, so a name that
+failed before the restart is not taken for a new sign that upstream is
+down when it fails with a reply again (see
+\fBcache\-refresh\fP); it is tried once
+more after the start, and a success clears it.
+A line that cannot be read (too long, cut short, a NUL byte, out of
+range) is skipped, a file without its first line is not read; problems
+are logged and never stop Unbound.
+A file without that first line is replaced at the next write, so its
+content is lost, whatever it was.
+The new file is flushed to disk before it replaces the old one.
+The name is relative to the
+\fBdirectory\fP and inside the
+\fBchroot\fP, and the directory must be writable
+by the \fBusername\fP (the new file is made
+there); unbound\-checkconf warns only when the directory does not
+exist, otherwise a write error is logged at each write.
+Empty means no file.
+A change needs a restart or \fBreload\fP\&.
+.sp
+Default: ""
+.UNINDENT
+.INDENT 0.0
+.TP
 .B ede\-serve\-expired: \fI<yes or no>\fP 
 If enabled, Unbound will attach an Extended DNS Error (\fI\%RFC 8914\fP) \fICode 3
 \- Stale Answer\fP as EDNS0 option to the expired response.
@@ -4416,6 +5127,8 @@ servers are unreachable, instead it is tried without this stub section.
 This can lead to using less specific configured forward/stub/auth zones if
 any, or end up to otherwise normal recursive resolution for that particular
 query.
+Background refreshes do not do this, see \fBcache\-refresh\fP for the
+exceptions.
 .sp
 Default: \fBno\fP
 .UNINDENT
@@ -4541,6 +5254,8 @@ enabled Unbound will fall back to less specific resolution.
 This can lead to using less specific configured forward/stub/auth zones if
 any, or end up to otherwise normal recursive resolution for that particular
 query.
+Background refreshes do not do this, see \fBcache\-refresh\fP for the
+exceptions.
 .sp
 Default: \fBno\fP
 .UNINDENT

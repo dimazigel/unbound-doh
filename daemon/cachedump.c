@@ -117,6 +117,8 @@ dump_rrset(struct config_strlist_head* txt, struct ub_packed_rrset_key* k,
 	if(!k || !d) return;
 	if(k->id == 0) return; /* deleted */
 	if(d->ttl < now) return; /* expired */
+	if((k->rk.flags & PACKED_RRSET_FALLBACK))
+		return; /* loaded again it would be like any other rrset */
 
 	/* meta line */
 	spool_txt_printf(txt, ";rrset%s " ARG_LL "d %u %u %d %d\n",

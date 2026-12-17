@@ -1,0 +1,139 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	access-control: 127.0.0.1/32 allow_snoop
+	serve-expired: yes
+	serve-expired-client-timeout: 0
+	cache-refresh: yes
+	cache-refresh-quiet: 0
+	prefetch: no
+	cache-refresh-rate: 60
+	cache-refresh-warm-interval: 300
+	cache-refresh-always: "corp.test."
+	local-zone: "corp.test." transparent
+forward-zone:
+	name: "corp.test."
+	forward-addr: 216.0.0.1
+	forward-first: yes
+forward-zone:
+	name: "."
+	forward-addr: 216.0.0.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cache-refresh keeps a positive answer: the name whose negative answer was not stored is tried again after the failure backoff, not a warm interval later
+
+; a.corp.test. A: 192.0.2.1, then NXDOMAIN with no client asking: the
+; warm refresh at 320 s gets NXDOMAIN, not stored; the next try comes
+; after 30 s x U[0.8,1.2], as after a failure (a success would wait for
+; the next warm slot, 225 s or more). The client still gets 192.0.2.1.
+RANGE_BEGIN 0 4
+	ADDRESS 216.0.0.1
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+a.corp.test. IN A
+SECTION ANSWER
+a.corp.test. 60 IN A 192.0.2.1
+ENTRY_END
+RANGE_END
+
+STEP 1 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+a.corp.test. IN A
+ENTRY_END
+STEP 2 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+a.corp.test. IN A
+SECTION ANSWER
+a.corp.test. IN A 192.0.2.1
+ENTRY_END
+STEP 5 TIME_PASSES ELAPSE 20
+STEP 6 TIME_PASSES ELAPSE 20
+STEP 7 TIME_PASSES ELAPSE 20
+STEP 8 TIME_PASSES ELAPSE 20
+STEP 9 TIME_PASSES ELAPSE 20
+STEP 10 TIME_PASSES ELAPSE 20
+STEP 11 TIME_PASSES ELAPSE 20
+STEP 12 TIME_PASSES ELAPSE 20
+STEP 13 TIME_PASSES ELAPSE 20
+STEP 14 TIME_PASSES ELAPSE 20
+STEP 15 TIME_PASSES ELAPSE 20
+STEP 16 TIME_PASSES ELAPSE 20
+STEP 17 TIME_PASSES ELAPSE 20
+STEP 18 TIME_PASSES ELAPSE 20
+STEP 19 TIME_PASSES ELAPSE 20
+STEP 20 TIME_PASSES ELAPSE 20
+; t=320: the warm refresh
+STEP 21 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qname qtype opcode
+SECTION QUESTION
+a.corp.test. IN A
+ENTRY_END
+STEP 22 REPLY
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NXDOMAIN
+SECTION QUESTION
+a.corp.test. IN A
+SECTION AUTHORITY
+corp.test. 3600 IN SOA ns.corp.test. h.corp.test. 2 3600 600 86400 3600
+ENTRY_END
+STEP 23 CHECK_NO_OUT_QUERY
+STEP 24 TIME_PASSES ELAPSE 20
+STEP 25 CHECK_NO_OUT_QUERY
+; t=360: tried again within the backoff (24 to 36 s)
+STEP 26 TIME_PASSES ELAPSE 20
+STEP 27 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qname qtype opcode
+SECTION QUESTION
+a.corp.test. IN A
+ENTRY_END
+STEP 28 REPLY
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NXDOMAIN
+SECTION QUESTION
+a.corp.test. IN A
+SECTION AUTHORITY
+corp.test. 3600 IN SOA ns.corp.test. h.corp.test. 2 3600 600 86400 3600
+ENTRY_END
+STEP 29 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+a.corp.test. IN A
+ENTRY_END
+STEP 30 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+a.corp.test. IN A
+SECTION ANSWER
+a.corp.test. IN A 192.0.2.1
+ENTRY_END
+; the stale answer's background fetch
+STEP 31 REPLY
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NXDOMAIN
+SECTION QUESTION
+a.corp.test. IN A
+SECTION AUTHORITY
+corp.test. 3600 IN SOA ns.corp.test. h.corp.test. 2 3600 600 86400 3600
+ENTRY_END
+SCENARIO_END

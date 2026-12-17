@@ -1,0 +1,65 @@
+; nameserver test file, the server of corp.test.
+; The TTL is a few seconds above the least one that is refreshed (20): the
+; refresher can look at an answer a little after it was stored, and then takes
+; the time that is left for the TTL.
+$TTL 25
+
+ENTRY_BEGIN
+MATCH opcode qtype qname
+REPLY QR AA RA NOERROR
+ADJUST copy_id
+SECTION QUESTION
+c0.corp.test. IN A
+SECTION ANSWER
+c0.corp.test. 25 IN A 192.0.2.20
+ENTRY_END
+
+ENTRY_BEGIN
+MATCH opcode qtype qname
+REPLY QR AA RA NOERROR
+ADJUST copy_id
+SECTION QUESTION
+c1.corp.test. IN A
+SECTION ANSWER
+c1.corp.test. 25 IN A 192.0.2.21
+ENTRY_END
+
+ENTRY_BEGIN
+MATCH opcode qtype qname
+REPLY QR AA RA NOERROR
+ADJUST copy_id
+SECTION QUESTION
+c2.corp.test. IN A
+SECTION ANSWER
+c2.corp.test. 25 IN A 192.0.2.22
+ENTRY_END
+
+ENTRY_BEGIN
+MATCH opcode qtype qname
+REPLY QR AA RA NOERROR
+ADJUST copy_id
+SECTION QUESTION
+c3.corp.test. IN A
+SECTION ANSWER
+c3.corp.test. 25 IN A 192.0.2.23
+ENTRY_END
+
+ENTRY_BEGIN
+MATCH opcode qtype qname
+REPLY QR AA RA NOERROR
+ADJUST copy_id
+SECTION QUESTION
+c4.corp.test. IN A
+SECTION ANSWER
+c4.corp.test. 25 IN A 192.0.2.24
+ENTRY_END
+
+ENTRY_BEGIN
+MATCH opcode qtype qname
+REPLY QR AA RA NOERROR
+ADJUST copy_id
+SECTION QUESTION
+c5.corp.test. IN A
+SECTION ANSWER
+c5.corp.test. 25 IN A 192.0.2.25
+ENTRY_END

@@ -83,6 +83,7 @@ struct delegpt* delegpt_copy(struct delegpt* dp, struct regional* region)
 		return NULL;
 	copy->bogus = dp->bogus;
 	copy->has_parent_side_NS = dp->has_parent_side_NS;
+	copy->conf_first = dp->conf_first;
 	copy->ssl_upstream = dp->ssl_upstream;
 	copy->tcp_upstream = dp->tcp_upstream;
 	copy->https_upstream = dp->https_upstream;
@@ -268,6 +269,8 @@ delegpt_add_addr(struct delegpt* dp, struct regional* region,
 	a->bogus = bogus;
 	a->lame = lame;
 	a->dnsseclame = 0;
+	a->allow_unresponsive = 0;
+	a->not_its_turn = 0;
 	if(tls_auth_name) {
 		a->tls_auth_name = regional_strdup(region, tls_auth_name);
 		if(!a->tls_auth_name)
@@ -775,6 +778,8 @@ int delegpt_add_addr_mlc(struct delegpt* dp, struct sockaddr_storage* addr,
 	a->bogus = bogus;
 	a->lame = lame;
 	a->dnsseclame = 0;
+	a->allow_unresponsive = 0;
+	a->not_its_turn = 0;
 	if(tls_auth_name) {
 		a->tls_auth_name = strdup(tls_auth_name);
 		if(!a->tls_auth_name) {
@@ -828,4 +833,150 @@ size_t delegpt_get_mem(struct delegpt* dp)
 	for(ns=dp->nslist; ns; ns=ns->next)
 		s += sizeof(*ns)+ns->namelen;
 	return s;
+}
+
+/** seed of the upstream keys: fixed, so a key is the same in every run
+ * and on every platform */
+#define DP_KEY_SEED 0x7b1d2a63U
+
+/** hash bytes into a key: FNV-1a with a final mix. Not hashlittle, whose
+ * initial value is random per process: a key must be the same in every
+ * run (it seeds the group's pause jitter, and replays repeat) */
+static uint32_t
+dp_key_hash(const void* k, size_t len, uint32_t h)
+{
+	const uint8_t* p = (const uint8_t*)k;
+	size_t i;
+	h ^= 0x811c9dc5U;
+	for(i=0; i<len; i++) {
+		h ^= p[i];
+		h *= 0x01000193U;
+	}
+	h ^= h >> 16;
+	h *= 0x85ebca6bU;
+	h ^= h >> 13;
+	h *= 0xc2b2ae35U;
+	h ^= h >> 16;
+	return h;
+}
+
+/** hash a TLS authentication name into a key, NULL as empty */
+static uint32_t
+dp_key_tls(const char* tls, uint32_t h)
+{
+	if(!tls)
+		return dp_key_hash("", 1, h);
+	return dp_key_hash(tls, strlen(tls)+1, h);
+}
+
+/** the key of one server address: family, address bytes, port, TLS
+ * name. Not the raw sockaddr, whose layout differs by platform */
+static uint32_t
+dp_key_addr(struct delegpt_addr* a)
+{
+	uint8_t buf[2+16+2];
+	size_t len = 0;
+	if(a->addr.ss_family == AF_INET6 && a->addrlen >=
+		(socklen_t)sizeof(struct sockaddr_in6)) {
+		struct sockaddr_in6* s6 = (struct sockaddr_in6*)&a->addr;
+		uint16_t port = ntohs(s6->sin6_port);
+		buf[0] = 0; buf[1] = 6;
+		memmove(buf+2, &s6->sin6_addr, 16);
+		buf[18] = (uint8_t)(port>>8); buf[19] = (uint8_t)(port&0xff);
+		len = 20;
+	} else if(a->addr.ss_family == AF_INET && a->addrlen >=
+		(socklen_t)sizeof(struct sockaddr_in)) {
+		struct sockaddr_in* s4 = (struct sockaddr_in*)&a->addr;
+		uint16_t port = ntohs(s4->sin_port);
+		buf[0] = 0; buf[1] = 4;
+		memmove(buf+2, &s4->sin_addr, 4);
+		buf[6] = (uint8_t)(port>>8); buf[7] = (uint8_t)(port&0xff);
+		len = 8;
+	} else {
+		/* another family: only its number */
+		buf[0] = 0xff;
+		buf[1] = (uint8_t)a->addr.ss_family;
+		len = 2;
+	}
+	return dp_key_tls(a->tls_auth_name, dp_key_hash(buf, len,
+		DP_KEY_SEED));
+}
+
+/** the key of one server name: lowercased wire name, port, TLS name */
+static uint32_t
+dp_key_ns(struct delegpt_ns* ns)
+{
+	uint8_t buf[LDNS_MAX_DOMAINLEN+1+3];
+	size_t len = ns->namelen;
+	if(len > LDNS_MAX_DOMAINLEN+1)
+		len = LDNS_MAX_DOMAINLEN+1;
+	buf[0] = 1; /* a name, never equal to an address */
+	memmove(buf+1, ns->name, len);
+	query_dname_tolower(buf+1);
+	buf[len+1] = (uint8_t)((ns->port>>8)&0xff);
+	buf[len+2] = (uint8_t)(ns->port&0xff);
+	return dp_key_tls(ns->tls_auth_name, dp_key_hash(buf, len+3,
+		DP_KEY_SEED));
+}
+
+/** add an element key to a sorted array (insertion sort) */
+static void
+dp_key_insert(uint32_t* arr, size_t* n, size_t max, uint32_t v)
+{
+	size_t i;
+	if(*n >= max)
+		return;
+	i = *n;
+	while(i > 0 && arr[i-1] > v) {
+		arr[i] = arr[i-1];
+		i--;
+	}
+	arr[i] = v;
+	(*n)++;
+}
+
+/** the most server elements hashed into a key; more are ignored */
+#define DP_KEY_MAX 64
+
+uint32_t
+delegpt_servers_key(struct delegpt* dp)
+{
+	uint32_t arr[DP_KEY_MAX], h;
+	uint8_t tr[4];
+	size_t n = 0, i;
+	struct delegpt_addr* a;
+	struct delegpt_ns* ns;
+	for(a = dp->target_list; a; a = a->next_target)
+		dp_key_insert(arr, &n, DP_KEY_MAX, dp_key_addr(a));
+	for(ns = dp->nslist; ns; ns = ns->next)
+		dp_key_insert(arr, &n, DP_KEY_MAX, dp_key_ns(ns));
+	/* the sorted elements, as bytes: the same on every platform */
+	h = DP_KEY_SEED;
+	for(i=0; i<n; i++) {
+		uint8_t b[4];
+		b[0] = (uint8_t)(arr[i]>>24); b[1] = (uint8_t)(arr[i]>>16);
+		b[2] = (uint8_t)(arr[i]>>8); b[3] = (uint8_t)arr[i];
+		h = dp_key_hash(b, 4, h);
+	}
+	tr[0] = dp->ssl_upstream;
+	tr[1] = dp->tcp_upstream;
+	tr[2] = dp->https_upstream;
+	tr[3] = (uint8_t)n;
+	h = dp_key_hash(tr, 4, h);
+	if(dp->https_path)
+		h = dp_key_hash(dp->https_path, strlen(dp->https_path)+1, h);
+	return h ? h : 1;
+}
+
+uint32_t
+delegpt_upstream_key(struct delegpt* dp, uint32_t skey)
+{
+	uint8_t b[5];
+	uint32_t h;
+	b[0] = (uint8_t)(skey>>24); b[1] = (uint8_t)(skey>>16);
+	b[2] = (uint8_t)(skey>>8); b[3] = (uint8_t)skey;
+	/* forward-first and stub-first: has_parent_side_NS is 0 */
+	b[4] = (uint8_t)(dp->has_parent_side_NS ? 0 : 1);
+	h = dp_key_hash(b, 5, DP_KEY_SEED);
+	return h ? h : 1;
 }

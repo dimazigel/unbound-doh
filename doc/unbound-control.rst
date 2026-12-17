@@ -379,6 +379,11 @@ There are several commands that the server understands.
 @@UAHL@unbound-control.commands@dump_cache@@
     The contents of the cache is printed in a text format to stdout.
     You can redirect it to a file to store the cache in a file.
+    With :ref:`cache-refresh: yes<unbound.conf.cache-refresh>`, the records of
+    an answer that came through the fallback of a forward-first or stub-first
+    zone are left out: only the msg line is printed, and load_cache does not
+    load it.
+    cache_lookup shows them.
     Not supported in remote Unbounds in multi-process operation.
 
 
@@ -487,6 +492,22 @@ There are several commands that the server understands.
     If a specific IP address, the entry for that address is removed from the
     cache.
     It contains EDNS, ping and lameness data.
+
+    With :ref:`cache-refresh<unbound.conf.cache-refresh>`, all also makes
+    every upstream whose refreshes are paused be probed at once, and its
+    pauses start over with the shortest one; so is an upstream group other
+    than the default that is not paused but whose last refresh failed.
+    The default group is probed once one of its names is due that is not
+    left out.
+    While refreshes also wait for a client (see
+    :ref:`cache-refresh-quiet<unbound.conf.cache-refresh-quiet>`), the probe
+    goes out after the next query.
+    A script that notices a change of network (another Wi-Fi, a VPN that went
+    down, a login page that was passed) can use it to end such pauses early.
+    A probe that is already on its way is kept.
+    Use
+    :ref:`flush_requestlist<unbound-control.commands.flush_requestlist>`
+    before it, not after: it would drop the probe.
 
 
 @@UAHL@unbound-control.commands@dump_infra@@
@@ -871,6 +892,142 @@ number of statistic counters:
     number of replies that served an expired cache entry.
 
 
+@@UAHL@unbound-control.stats@threadX.num.expired.over_10m@@
+    number of replies that served an expired cache entry more than 10 minutes past its expiry (part of num.expired). Printed only when cache-refresh is on, also when the threads do not run the refresher.
+
+
+@@UAHL@unbound-control.stats@threadX.num.expired.over_1h@@
+    the same, more than 1 hour past its expiry.
+
+
+@@UAHL@unbound-control.stats@threadX.num.expired.over_2h@@
+    the same, more than 2 hours past its expiry.
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.sent@@
+    number of cache refresh lookups sent (see cache-refresh in unbound.conf(5)), new ones and ones merged into a lookup in progress. Only the first thread runs the refresher; the other threads report 0. The cache refresh statistics are printed only when cache-refresh is on.
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.ok@@
+    number of cache refreshes that got an answer (NOERROR, NXDOMAIN or YXDOMAIN, not DNSSEC bogus).
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.fail@@
+    number of cache refreshes that failed (SERVFAIL, DNSSEC bogus, REFUSED) or took longer than 15 seconds, or that a client query joined and that then used the fallback of forward-first or stub-first (upstream groups other than the default).
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.skipped_blocked@@
+    number of cache refreshes skipped because an adblock list blocks the name or its cached answer.
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.skipped_local@@
+    number of cache refreshes skipped because a local zone, a downstream auth zone or a no-cache forward or stub zone answers the name.
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.skipped_fresh@@
+    number of cache refreshes skipped because a client query or prefetch renewed the entry already.
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.late@@
+    number of cache refreshes dropped because the entry expired before the rate limit allowed them.
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.late_inflight@@
+    number of cache refreshes dropped because the entry expired while the limit of refreshes in progress was reached (a slow upstream).
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.late_breaker@@
+    number of cache refreshes dropped because the entry expired while refreshes were paused: upstream failures (backoff), no client queries (cache-refresh-quiet) or a clock jump.
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.backoff@@
+    number of pauses of the refreshes that were started, because upstream failed for several names or because the probe after a pause failed: one long outage counts several; the default upstream group only, see num.refresh.backoff_group.
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.kept@@
+    number of cache refreshes that no client asked for and that got a negative answer (NXDOMAIN or no data) where the cached answer had records; the negative answer was not stored (for example a name that resolves only on a VPN that is down), and the name is tried again later.
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.joined@@
+    of num.refresh.sent, the refreshes merged into a lookup in progress (no extra upstream query).
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.refill@@
+    of num.refresh.sent, the refreshes of a name with nothing in the cache (after a restart with cache-refresh-file, a reload that cleared the cache, or an eviction).
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.ok_spare@@
+    of num.refresh.ok, the refreshes issued from the spare tier (the warm refreshes, the refill, the names fetched again after an outage and cache-refresh-always names).
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.timeout@@
+    of num.refresh.fail, the refreshes still in progress after 15 seconds.
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.dropped@@
+    number of cache refreshes the mesh refused (no room, out of memory) or that were aborted (a reload, a clock jump), and the probes of a name that is left out after failures (see cache-refresh) that sent no query, which are not in num.refresh.sent; the name is looked at again.
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.late_outcome@@
+    number of refresh answers that came after their refresh had timed out or was aborted; already counted then.
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.skipped_other@@
+    number of cache refreshes skipped because the cached answer is negative or has a TTL under 20 seconds, or a lookup for the name failed in the last seconds.
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.useful_active@@
+    number of refreshes of names refreshed before each expiry that a client asked for before the refreshed entry expired.
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.useful_spare@@
+    the same for refreshes from the spare tier.
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.evicted@@
+    number of names removed from the table because it was full (see cache-refresh-max-names).
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.backoff_group@@
+    number of pauses of the refreshes of upstream groups other than the default that were started, because the upstream failed for several names or because the probe after a pause failed (see cache-refresh): one long outage counts several, about four an hour.
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.fail_group@@
+    of num.refresh.fail, the failures in upstream groups other than the default.
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.done_group@@
+    number of finished refreshes (ok, kept or failed) in upstream groups other than the default.
+
+
+@@UAHL@unbound-control.stats@threadX.num.refresh.resumed@@
+    number of pauses of an upstream group ended early by a client query that got an answer for one of its names (an outage only: the wait for a probe after a wake, a start or a reload with no outage before is not counted).
+
+
+@@UAHL@unbound-control.stats@threadX.refresh.tracked@@
+    number of names (name, type and class) the cache refresher tracks.
+
+
+@@UAHL@unbound-control.stats@threadX.refresh.state@@
+    state of the cache refresher, for the default upstream group: 1 running, 2 ramping up after a pause, 3 probing upstream with a single refresh, 4 paused after upstream failures, 5 paused without client queries.
+
+
+@@UAHL@unbound-control.stats@threadX.refresh.factor@@
+    the active factor in use, times 100; lower than cache-refresh-active-factor while the rate cannot keep up with the active names.
+
+
+@@UAHL@unbound-control.stats@threadX.refresh.inflight@@
+    number of cache refreshes in progress.
+
+
+@@UAHL@unbound-control.stats@threadX.refresh.groups@@
+    number of upstream groups in use, the default included (see cache-refresh).
+
+
+@@UAHL@unbound-control.stats@threadX.refresh.groups_open@@
+    number of upstream groups other than the default whose refreshes are paused or wait for a probe.
+
+
 @@UAHL@unbound-control.stats@threadX.num.queries_timed_out@@
     number of queries that are dropped because they waited in the UDP socket
     buffer for too long.
@@ -1024,6 +1181,142 @@ number of statistic counters:
     summed over threads.
 
 
+@@UAHL@unbound-control.stats@total.num.expired.over_10m@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.expired.over_1h@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.expired.over_2h@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.sent@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.ok@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.fail@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.skipped_blocked@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.skipped_local@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.skipped_fresh@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.late@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.late_inflight@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.late_breaker@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.backoff@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.kept@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.joined@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.refill@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.ok_spare@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.timeout@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.dropped@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.late_outcome@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.skipped_other@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.useful_active@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.useful_spare@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.evicted@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.backoff_group@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.fail_group@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.done_group@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.num.refresh.resumed@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.refresh.tracked@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.refresh.state@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.refresh.factor@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.refresh.inflight@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.refresh.groups@@
+    summed over threads.
+
+
+@@UAHL@unbound-control.stats@total.refresh.groups_open@@
+    summed over threads.
+
+
 @@UAHL@unbound-control.stats@total.num.queries_timed_out@@
     summed over threads.
 
@@ -1131,6 +1424,10 @@ Extended Statistics
     Memory in bytes used by QUIC.
     Containing connection information, stream information, queries read and
     responses written back to the clients.
+
+@@UAHL@unbound-control.stats@mem.refresh@@
+    Memory in bytes used by the cache refresher's table (see cache-refresh in
+    unbound.conf(5)); printed only when it is on, with the other mem lines.
 
 @@UAHL@unbound-control.stats@histogram@@.<sec>.<usec>.to.<sec>.<usec>
     Shows a histogram, summed over all threads.

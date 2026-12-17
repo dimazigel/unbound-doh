@@ -48,6 +48,7 @@ struct query_info;
 struct reply_info;
 struct regional;
 struct delegpt;
+struct module_qstate;
 
 /** Flags to control behavior of dns_cache_store() and dns_cache_store_msg().
  *  Must be an unsigned 32-bit value larger than 0xffff */
@@ -98,6 +99,49 @@ int dns_cache_store(struct module_env* env, struct query_info* qinf,
         struct reply_info* rep, int is_referral, time_t leeway, int pside,
 	struct regional* region, uint32_t flags, time_t qstarttime,
 	int is_valrec);
+
+/**
+ * Whether an answer has an rrset that came through the fallback of a
+ * forward-first or stub-first zone, with cache-refresh on
+ * (PACKED_RRSET_FALLBACK). Such an answer is for its own question only: an
+ * NXDOMAIN is not to be used for the names below it.
+ * @param rep: the answer, in a region: a copy of the cached one, whose
+ *	rrsets may change when they are not locked.
+ * @return true if it has.
+ */
+int dns_reply_is_fallback(struct reply_info* rep);
+
+/**
+ * Whether an answer has no data for its question: NXDOMAIN, or NOERROR with
+ * no rrset of the type asked for at the end of the CNAME chain, if any (the
+ * CNAME itself is the data for type CNAME, and any rrset is for type ANY).
+ * Other rcodes are not negative answers.
+ * @param qinf: the question.
+ * @param rep: the answer, in a region, or the cached one with its rrsets
+ *	locked.
+ * @return true if it is negative.
+ */
+int dns_reply_is_negative(struct query_info* qinf, struct reply_info* rep);
+
+/**
+ * Whether a final answer of a cache refresh must not be stored: the
+ * refresh (cache-refresh:) had no client demand, the cached answer it
+ * renews was positive, and the new answer for its own query is negative
+ * (dns_reply_is_negative). Such an answer is often only where the lookup
+ * was made from (a split horizon, a VPN that is down); a client lookup
+ * stores it as usual. Marks the state (refresh_keep 2) when it says no.
+ * Also for a negative answer for another query of that refresh, such as the
+ * target of its CNAME, if the cache has a positive one for it; the state is
+ * not marked then.
+ * Not covered: the iterator stores a CNAME rrset when it follows it. If that
+ * points to another name now, the cached answer has lost its chain.
+ * @param qstate: the query state; its refresh_keep is looked at.
+ * @param qinf: the query the answer would be stored for.
+ * @param rep: the answer.
+ * @return 1 if it must not be stored.
+ */
+int dns_cache_refresh_keep(struct module_qstate* qstate,
+	struct query_info* qinf, struct reply_info* rep);
 
 /**
  * Store message in the cache. Stores in message cache and rrset cache.

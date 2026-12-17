@@ -67,6 +67,12 @@
 #include "sldns/str2wire.h"
 #include "daemon/remote.h"
 #include "daemon/daemon.h"
+#include "daemon/worker.h"
+#include "services/cache_refresh.h"
+#include "iterator/iter_fwd.h"
+#include "iterator/iter_delegpt.h"
+#include "iterator/iter_utils.h"
+#include "services/cache/rrset.h"
 #include "util/timeval_func.h"
 #include <signal.h>
 struct worker;
@@ -158,8 +164,19 @@ repevt_string(enum replay_event_type t)
 	case repevt_assign:	 return "ASSIGN";
 	case repevt_traffic:	 return "TRAFFIC";
 	case repevt_infra_rtt:	 return "INFRA_RTT";
+	case repevt_flush_infra: return "FLUSH_INFRA";
 	case repevt_flush_message: return "FLUSH_MESSAGE";
 	case repevt_expire_message: return "EXPIRE_MESSAGE";
+	case repevt_back_noquery: return "CHECK_NO_OUT_QUERY";
+	case repevt_cache_refresh_reload: return "CACHE_REFRESH_RELOAD";
+	case repevt_check_expired_over: return "CHECK_EXPIRED_OVER";
+	case repevt_check_refresh_stale: return "CHECK_REFRESH_STALE";
+	case repevt_check_refresh_tracked: return "CHECK_REFRESH_TRACKED";
+	case repevt_cache_refresh_fwd_add: return "CACHE_REFRESH_FORWARD_ADD";
+	case repevt_cache_refresh_fwd_remove:
+		return "CACHE_REFRESH_FORWARD_REMOVE";
+	case repevt_check_refresh_group: return "CHECK_REFRESH_GROUP";
+	case repevt_check_refresh_stat: return "CHECK_REFRESH_STAT";
 	default:		 return "UNKNOWN";
 	}
 }
@@ -388,6 +405,20 @@ fill_buffer_with_reply(sldns_buffer* buffer, struct entry* entry, uint8_t* q,
 	sldns_buffer_flip(buffer);
 }
 
+/** The probe of the cache refresher is answered: the infra cache learns that
+ * the server works, as in serviced_udp_callback. The other queries do not
+ * update it here. */
+static void
+fake_probe_answered(struct replay_runtime* runtime, struct fake_pending* pend)
+{
+	if(!pend->no_backoff)
+		return;
+	if(!infra_rtt_update(runtime->infra, &pend->addr, pend->addrlen,
+		pend->zone, pend->zonelen, pend->qtype, 50, 0,
+		runtime->now_secs))
+		fatal_exit("infra_rtt_update failed");
+}
+
 /**
  * Perform range entry on pending message.
  * @param runtime: runtime buffer size preference.
@@ -417,6 +448,7 @@ answer_callback_from_entry(struct replay_runtime* runtime,
 	repinfo.c = &c;
 	repinfo.remote_addrlen = pend->addrlen;
 	memcpy(&repinfo.remote_addr, &pend->addr, pend->addrlen);
+	fake_probe_answered(runtime, pend);
 	if(!pend->serviced) {
 		if(entry && entry->reply_list->next &&
 			pend->tcp_pkt_counter < count_reply_packets(entry)) {
@@ -544,6 +576,8 @@ fake_pending_callback(struct replay_runtime* runtime,
 	repinfo.c = &c;
 	repinfo.remote_addrlen = p->addrlen;
 	memcpy(&repinfo.remote_addr, &p->addr, p->addrlen);
+	if(!error)
+		fake_probe_answered(runtime, p);
 	if(!p->serviced) {
 		if(todo->match && todo->match->reply_list->next && !error &&
 			p->tcp_pkt_counter < count_reply_packets(todo->match)) {
@@ -794,6 +828,299 @@ do_expire_message(struct replay_runtime* runtime)
 	}
 }
 
+/** What a reload that clears the cache does to the cache refresher: the
+ * table stays, the caches are emptied, the refill event runs, the timer
+ * is set again and the breaker starts with a probe. The workers and
+ * their meshes stay, so nothing may be in flight. */
+static void
+do_cache_refresh_reload(struct replay_runtime* runtime)
+{
+	struct daemon* d = runtime->daemon;
+	struct timeval tv;
+	long long now_ms;
+	if(!d || !d->cache_refresh || d->num < 1 || !d->workers ||
+		!d->workers[0]->refresh_timer)
+		fatal_exit("testbound: CACHE_REFRESH_RELOAD without "
+			"cache-refresh");
+	if(d->cache_refresh->inflight != 0)
+		fatal_exit("testbound: CACHE_REFRESH_RELOAD with refreshes "
+			"in flight");
+	log_info("testbound: cache refresh reload, cache cleared");
+	slabhash_clear(&d->env->rrset_cache->table);
+	slabhash_clear(d->env->msg_cache);
+	now_ms = (long long)runtime->now_tv.tv_sec*1000 +
+		(long long)runtime->now_tv.tv_usec/1000;
+	cache_refresh_timer_started(d->cache_refresh, -1);
+	cache_refresh_reload(d->cache_refresh, 1, runtime->now_secs);
+	cache_refresh_timer_started(d->cache_refresh, now_ms + 1000);
+	tv.tv_sec = 1;
+	tv.tv_usec = 0;
+	comm_timer_set(d->workers[0]->refresh_timer, &tv);
+}
+
+/** what unbound-control flush_infra all does: empty the infra cache, tell
+ * the cache refresher and bring its timer forward */
+static void
+do_flush_infra_all(struct replay_runtime* runtime)
+{
+	struct daemon* d = runtime->daemon;
+	log_info("testbound: flush_infra all");
+	slabhash_clear(runtime->infra->hosts);
+	if(d && d->cache_refresh && d->num >= 1 && d->workers) {
+		cache_refresh_servers_flushed(d->cache_refresh,
+			runtime->now_secs);
+		worker_cache_refresh_kick(d->workers[0]);
+	}
+}
+
+/** check the counts of answers served expired, by how long past their
+ * expiry: worker 0 (the cache path) plus its mesh (the client timeout
+ * path), as the num.expired.over_* statistics add them */
+static void
+do_check_expired_over(struct replay_runtime* runtime,
+	struct replay_moment* mom, int refresh)
+{
+	struct daemon* d = runtime->daemon;
+	const char* what = refresh ? "CHECK_REFRESH_STALE" :
+		"CHECK_EXPIRED_OVER";
+	struct worker* w;
+	long long want[3], got[3];
+	int i;
+	if(!d || d->num < 1 || !d->workers || !mom->string ||
+		sscanf(mom->string, "%lld %lld %lld", &want[0], &want[1],
+		&want[2]) != 3)
+		fatal_exit("testbound: STEP %d %s: needs three counts",
+			mom->time_step, what);
+	if(refresh && !d->cache_refresh)
+		fatal_exit("testbound: STEP %d %s without cache-refresh",
+			mom->time_step, what);
+	w = d->workers[0];
+	got[0] = w->stats.ans_expired_over_10m +
+		(long long)w->env.mesh->ans_expired_over[0];
+	got[1] = w->stats.ans_expired_over_1h +
+		(long long)w->env.mesh->ans_expired_over[1];
+	got[2] = w->stats.ans_expired_over_2h +
+		(long long)w->env.mesh->ans_expired_over[2];
+	if(refresh) {
+		/* as a tick of the refresher hands them over */
+		cache_refresh_stale_counts(d->cache_refresh, got);
+		for(i=0; i<3; i++)
+			got[i] = d->cache_refresh->stale_cur[i];
+	}
+	log_info("testbound: %s 10m %lld 1h %lld 2h %lld", what, got[0],
+		got[1], got[2]);
+	if(got[0] != want[0] || got[1] != want[1] || got[2] != want[2])
+		fatal_exit("testbound: STEP %d %s: got %lld %lld %lld, "
+			"wanted %lld %lld %lld", mom->time_step, what,
+			got[0], got[1], got[2], want[0], want[1], want[2]);
+}
+
+/** check the number of names the cache refresher tracks */
+static void
+do_check_refresh_tracked(struct replay_runtime* runtime,
+	struct replay_moment* mom)
+{
+	struct daemon* d = runtime->daemon;
+	size_t got;
+	long long want;
+	if(!d || !d->cache_refresh || !mom->string ||
+		sscanf(mom->string, "%lld", &want) != 1)
+		fatal_exit("testbound: STEP %d CHECK_REFRESH_TRACKED: needs "
+			"cache-refresh and a count", mom->time_step);
+	lock_basic_lock(&d->cache_refresh->lock);
+	got = d->cache_refresh->count;
+	lock_basic_unlock(&d->cache_refresh->lock);
+	log_info("testbound: CHECK_REFRESH_TRACKED %d", (int)got);
+	if((long long)got != want)
+		fatal_exit("testbound: STEP %d CHECK_REFRESH_TRACKED: got %d, "
+			"wanted %lld", mom->time_step, (int)got, want);
+}
+
+/** the daemon and worker 0 for a cache refresher step */
+static struct worker*
+cr_step_worker(struct replay_runtime* runtime, struct replay_moment* mom,
+	const char* what)
+{
+	struct daemon* d = runtime->daemon;
+	if(!d || !d->cache_refresh || d->num < 1 || !d->workers ||
+		!mom->string)
+		fatal_exit("testbound: STEP %d %s: needs cache-refresh and "
+			"arguments", mom->time_step, what);
+	return d->workers[0];
+}
+
+/** add or remove a forward zone at run time, as forward_add and
+ * forward_remove do, under the forwards write lock */
+static void
+do_cache_refresh_fwd(struct replay_runtime* runtime,
+	struct replay_moment* mom, int add)
+{
+	const char* what = add ? "CACHE_REFRESH_FORWARD_ADD" :
+		"CACHE_REFRESH_FORWARD_REMOVE";
+	struct worker* w = cr_step_worker(runtime, mom, what);
+	struct iter_forwards* fwd = w->env.fwds;
+	char buf[1024], *p, *tok;
+	uint8_t* nm;
+	size_t nmlen = 0;
+	struct delegpt* dp;
+	(void)strlcpy(buf, mom->string, sizeof(buf));
+	p = buf;
+	tok = strsep(&p, " \t");
+	if(!tok || !*tok || !(nm = sldns_str2wire_dname(tok, &nmlen)))
+		fatal_exit("testbound: STEP %d %s: bad zone", mom->time_step,
+			what);
+	if(!add) {
+		log_info("testbound: forward_remove %s", tok);
+		lock_rw_wrlock(&fwd->lock);
+		forwards_delete_zone(fwd, LDNS_RR_CLASS_IN, nm, 1);
+		lock_rw_unlock(&fwd->lock);
+		free(nm);
+		return;
+	}
+	if(!(dp = delegpt_create_mlc(nm)))
+		fatal_exit("out of memory");
+	while((tok = strsep(&p, " \t")) != NULL) {
+		struct sockaddr_storage addr;
+		socklen_t addrlen;
+		if(!*tok)
+			continue;
+		if(!extstrtoaddr(tok, &addr, &addrlen, UNBOUND_DNS_PORT))
+			fatal_exit("testbound: STEP %d %s: bad address %s",
+				mom->time_step, what, tok);
+		if(!delegpt_add_addr_mlc(dp, &addr, addrlen, 0, 0, NULL, -1))
+			fatal_exit("out of memory");
+	}
+	dp->has_parent_side_NS = 1;
+	log_info("testbound: forward_add %s", mom->string);
+	lock_rw_wrlock(&fwd->lock);
+	if(!forwards_add_zone(fwd, LDNS_RR_CLASS_IN, dp, 1))
+		fatal_exit("out of memory");
+	lock_rw_unlock(&fwd->lock);
+	free(nm);
+}
+
+/** check an upstream group of the cache refresher */
+static void
+do_check_refresh_group(struct replay_runtime* runtime,
+	struct replay_moment* mom)
+{
+	static const char* states[] = { "closed", "open", "probe", "ramp" };
+	struct worker* w = cr_step_worker(runtime, mom, "CHECK_REFRESH_GROUP");
+	struct cache_refresh* cr = runtime->daemon->cache_refresh;
+	char zone[256], state[32], sent[32], opens[32], late[32];
+	int n, gi = -1, i;
+	struct query_info qi;
+	struct iter_upstream up;
+	struct cr_group* g;
+	sent[0] = 0;
+	late[0] = 0;
+	n = sscanf(mom->string, "%255s %31s %31s %31s %31s", zone, state,
+		opens, sent, late);
+	if(n < 3)
+		fatal_exit("testbound: STEP %d CHECK_REFRESH_GROUP: needs a "
+			"zone, a state and a count", mom->time_step);
+	memset(&qi, 0, sizeof(qi));
+	qi.qname = sldns_str2wire_dname(zone, &qi.qname_len);
+	if(!qi.qname)
+		fatal_exit("testbound: bad zone %s", zone);
+	qi.qtype = LDNS_RR_TYPE_A;
+	qi.qclass = LDNS_RR_CLASS_IN;
+	iter_stub_fwd_upstream_env(&w->env, &qi, 0, NULL, &up);
+	free(qi.qname);
+	lock_basic_lock(&cr->lock);
+	if(up.key == 0)
+		gi = CR_GROUP_DEFAULT;
+	else {
+		for(i=1; i<CR_GROUPS-1; i++)
+			if(cr->grp[i].used && cr->grp[i].key == up.key)
+				gi = i;
+		if(gi < 0 && cr->grp[CR_GROUPS-1].used)
+			gi = CR_GROUPS-1;
+	}
+	if(gi < 0) {
+		lock_basic_unlock(&cr->lock);
+		fatal_exit("testbound: STEP %d CHECK_REFRESH_GROUP: no group "
+			"for %s", mom->time_step, zone);
+	}
+	g = &cr->grp[gi];
+	log_info("testbound: CHECK_REFRESH_GROUP %s group %d state %s opens "
+		"%d sent %d ok %d fail %d late %d resumed %d members %d", zone,
+		gi, states[g->br->state], (int)g->opens, (int)g->sent,
+		(int)g->ok, (int)g->fail, (int)g->late, (int)g->resumed,
+		(int)g->members);
+	/* "*" matches anything (a generator's first run logs the values) */
+	if((strcmp(state, "*") != 0 &&
+		strcmp(states[g->br->state], state) != 0) ||
+		(strcmp(opens, "*") != 0 && (long long)g->opens != atoll(opens)) ||
+		(n >= 4 && strcmp(sent, "-") != 0 && strcmp(sent, "*") != 0 &&
+		 (long long)g->sent != atoll(sent)) ||
+		(n >= 5 && strcmp(late, "-") != 0 && strcmp(late, "*") != 0 &&
+		 (long long)g->late != atoll(late))) {
+		lock_basic_unlock(&cr->lock);
+		fatal_exit("testbound: STEP %d CHECK_REFRESH_GROUP %s: wanted "
+			"%s", mom->time_step, zone, mom->string);
+	}
+	lock_basic_unlock(&cr->lock);
+}
+
+/** check one counter of the cache refresher */
+static void
+do_check_refresh_stat(struct replay_runtime* runtime,
+	struct replay_moment* mom)
+{
+	struct cache_refresh* cr;
+	char name[64], wantstr[32];
+	long long got;
+	struct cr_stats* st;
+	(void)cr_step_worker(runtime, mom, "CHECK_REFRESH_STAT");
+	cr = runtime->daemon->cache_refresh;
+	if(sscanf(mom->string, "%63s %31s", name, wantstr) != 2)
+		fatal_exit("testbound: STEP %d CHECK_REFRESH_STAT: needs a "
+			"name and a value", mom->time_step);
+	lock_basic_lock(&cr->lock);
+	st = &cr->st;
+	if(strcmp(name, "backoff") == 0) got = (long long)st->backoff;
+	else if(strcmp(name, "backoff_group") == 0)
+		got = (long long)st->backoff_group;
+	else if(strcmp(name, "late") == 0) got = (long long)st->late;
+	else if(strcmp(name, "late_breaker") == 0)
+		got = (long long)st->late_breaker;
+	else if(strcmp(name, "resumed") == 0) got = (long long)st->resumed;
+	else if(strcmp(name, "fail_group") == 0)
+		got = (long long)st->fail_group;
+	else if(strcmp(name, "done_group") == 0)
+		got = (long long)st->done_group;
+	else if(strcmp(name, "sent") == 0) got = (long long)st->sent;
+	else if(strcmp(name, "ok") == 0) got = (long long)st->ok;
+	else if(strcmp(name, "fail") == 0) got = (long long)st->fail;
+	else if(strcmp(name, "fail_cname") == 0)
+		got = (long long)st->fail_cname;
+	else if(strcmp(name, "timeout") == 0) got = (long long)st->timeout;
+	else if(strcmp(name, "late_inflight") == 0)
+		got = (long long)st->late_inflight;
+	else if(strcmp(name, "factor") == 0) got = (long long)cr->factor_eff;
+	else if(strcmp(name, "groups") == 0)
+		got = (long long)cr->ngroups_used;
+	else if(strcmp(name, "dead") == 0) {
+		struct cr_entry* e;
+		size_t b;
+		got = 0;
+		for(b=0; b<cr->nbins; b++)
+			for(e = cr->bins[b]; e; e = e->hnext)
+				got += cr_entry_dead(e);
+	}
+	else {
+		lock_basic_unlock(&cr->lock);
+		fatal_exit("testbound: STEP %d CHECK_REFRESH_STAT: unknown "
+			"counter %s", mom->time_step, name);
+	}
+	lock_basic_unlock(&cr->lock);
+	log_info("testbound: CHECK_REFRESH_STAT %s %lld", name, got);
+	if(strcmp(wantstr, "*") != 0 && got != atoll(wantstr))
+		fatal_exit("testbound: STEP %d CHECK_REFRESH_STAT %s: got %lld, "
+			"wanted %s", mom->time_step, name, got, wantstr);
+}
+
 /** perform exponential backoff on the timeout */
 static void
 expon_timeout_backoff(struct replay_runtime* runtime)
@@ -803,6 +1130,7 @@ expon_timeout_backoff(struct replay_runtime* runtime)
 	uint8_t edns_lame_known;
 	int last_rtt, rto;
 	if(!p) return; /* no pending packet to backoff */
+	if(p->no_backoff) return; /* as serviced_udp_callback */
 	if(!infra_host(runtime->infra, &p->addr, p->addrlen, p->zone,
 		p->zonelen, runtime->now_secs, &vs, &edns_lame_known, &rtt))
 		return;
@@ -821,6 +1149,28 @@ advance_moment(struct replay_runtime* runtime)
 	if(!runtime->now)
 		runtime->now = runtime->scenario->mom_first;
 	else 	runtime->now = runtime->now->mom_next;
+}
+
+/**
+ * Check that no query to the network is pending (that matches the entry
+ * of the moment, if it has one). Pending queries that a RANGE answers
+ * are answered before the step is done.
+ * @param runtime: scenario runtime information.
+ * @param mom: the moment.
+ */
+static void
+check_no_out_query(struct replay_runtime* runtime, struct replay_moment* mom)
+{
+	struct fake_pending* p;
+	for(p = runtime->pending_list; p; p = p->next) {
+		if(mom->match && !find_match(mom->match, p->pkt, p->pkt_len,
+			p->transport))
+			continue;
+		log_pkt("pending msg", p->pkt, p->pkt_len);
+		log_addr(0, "pending to", &p->addr, p->addrlen);
+		fatal_exit("testbound: STEP %d CHECK_NO_OUT_QUERY: a query "
+			"was sent", mom->time_step);
+	}
 }
 
 /**
@@ -871,9 +1221,15 @@ do_moment_and_advance(struct replay_runtime* runtime)
 		log_err("No query matching the current moment was sent.");
 		fatal_exit("testbound: back query not matched");
 		break;
+	case repevt_back_noquery:
+		check_no_out_query(runtime, runtime->now);
+		advance_moment(runtime);
+		break;
 	case repevt_error:
 		mom = runtime->now;
 		advance_moment(runtime);
+		if(runtime->pending_list)
+			runtime->pending_list->unsent = 1;
 		fake_pending_callback(runtime, mom, NETEVENT_CLOSED);
 		break;
 	case repevt_time_passes:
@@ -895,8 +1251,44 @@ do_moment_and_advance(struct replay_runtime* runtime)
 	case repevt_traffic:
 		advance_moment(runtime);
 		break;
+	case repevt_cache_refresh_reload:
+		do_cache_refresh_reload(runtime);
+		advance_moment(runtime);
+		break;
+	case repevt_check_expired_over:
+		do_check_expired_over(runtime, runtime->now, 0);
+		advance_moment(runtime);
+		break;
+	case repevt_check_refresh_stale:
+		do_check_expired_over(runtime, runtime->now, 1);
+		advance_moment(runtime);
+		break;
+	case repevt_check_refresh_tracked:
+		do_check_refresh_tracked(runtime, runtime->now);
+		advance_moment(runtime);
+		break;
+	case repevt_cache_refresh_fwd_add:
+		do_cache_refresh_fwd(runtime, runtime->now, 1);
+		advance_moment(runtime);
+		break;
+	case repevt_cache_refresh_fwd_remove:
+		do_cache_refresh_fwd(runtime, runtime->now, 0);
+		advance_moment(runtime);
+		break;
+	case repevt_check_refresh_group:
+		do_check_refresh_group(runtime, runtime->now);
+		advance_moment(runtime);
+		break;
+	case repevt_check_refresh_stat:
+		do_check_refresh_stat(runtime, runtime->now);
+		advance_moment(runtime);
+		break;
 	case repevt_infra_rtt:
 		do_infra_rtt(runtime);
+		advance_moment(runtime);
+		break;
+	case repevt_flush_infra:
+		do_flush_infra_all(runtime);
 		advance_moment(runtime);
 		break;
 	case repevt_flush_message:
@@ -919,7 +1311,7 @@ run_scenario(struct replay_runtime* runtime)
 {
 	struct entry* entry = NULL;
 	struct fake_pending* pending = NULL;
-	int max_rounds = 5000;
+	int max_rounds = 20000;
 	int rounds = 0;
 	runtime->now = runtime->scenario->mom_first;
 	log_info("testbound: entering fake runloop");
@@ -1407,6 +1799,7 @@ struct serviced_query* outnet_serviced_query(struct outside_network* outnet,
 	pend->pkt = NULL;
 	pend->runtime = runtime;
 	pend->serviced = 1;
+	pend->no_backoff = qstate->refresh_no_backoff;
 	pend->pkt_len = sldns_buffer_limit(pend->buffer);
 	pend->pkt = memdup(sldns_buffer_begin(pend->buffer), pend->pkt_len);
 	if(!pend->pkt) fatal_exit("out of memory");
@@ -1431,6 +1824,11 @@ struct serviced_query* outnet_serviced_query(struct outside_network* outnet,
 	pend->next = runtime->pending_list;
 	runtime->pending_list = pend;
 	return (struct serviced_query*)pend;
+}
+
+int outnet_serviced_query_sent(struct serviced_query* sq)
+{
+	return !((struct fake_pending*)sq)->unsent;
 }
 
 void outnet_serviced_query_stop(struct serviced_query* sq, void* cb_arg)

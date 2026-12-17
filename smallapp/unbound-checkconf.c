@@ -967,6 +967,40 @@ morechecks(struct config_file* cfg)
 		fatal_exit("verbosity value < 0");
 	if(cfg->num_threads <= 0 || cfg->num_threads > 10000)
 		fatal_exit("num_threads value weird");
+#ifdef THREADS_DISABLED
+	if(cfg->cache_refresh && cfg->num_threads > 1)
+		fprintf(stderr, "unbound-checkconf: warning: cache-refresh: "
+			"yes without thread support: only the queries of the "
+			"first of the num-threads: %d processes are counted.\n",
+			cfg->num_threads);
+#endif
+	if(cfg->cache_refresh) {
+		/* the cache refresher skips a name it cannot parse; say so
+		 * here. With cache-refresh: no the list is not used, as in
+		 * the daemon */
+		struct config_strlist* p;
+		for(p = cfg->cache_refresh_always; p; p = p->next) {
+			uint8_t nm[LDNS_MAX_DOMAINLEN+1];
+			size_t len = sizeof(nm);
+			if(sldns_str2wire_dname_buf(p->str, nm, &len) != 0)
+				fatal_exit("cache-refresh-always: cannot parse "
+					"domain name %s", p->str);
+		}
+	}
+	if(cfg->cache_refresh) {
+		if(!cfg->serve_expired)
+			fprintf(stderr, "unbound-checkconf: warning: "
+				"cache-refresh: yes without serve-expired: yes: "
+				"a name whose refresh fails or comes too late "
+				"expires, and the next client query waits for "
+				"the upstream.\n");
+		if(cfg->module_conf && strstr(cfg->module_conf,
+			"subnetcache"))
+			fprintf(stderr, "unbound-checkconf: warning: "
+				"cache-refresh: yes with subnetcache in "
+				"module-config: the cache refresher stays "
+				"off.\n");
+	}
 	if(!cfg->do_ip4 && !cfg->do_ip6)
 		fatal_exit("ip4 and ip6 are both disabled, pointless");
 	if(!cfg->do_ip4 && cfg->prefer_ip4)
@@ -1012,6 +1046,20 @@ morechecks(struct config_file* cfg)
 				fatal_exit("logfile directory does not exist");
 			free(ad);
 		}
+	}
+	if(cfg->cache_refresh && cfg->cache_refresh_file &&
+		cfg->cache_refresh_file[0]) {
+		/* not fatal: the daemon logs a warning and runs without */
+		char* ad = fname_after_chroot(cfg->cache_refresh_file, cfg, 1);
+		char* bd;
+		if(!ad) fatal_exit("out of memory");
+		bd = basedir(ad);
+		if(bd && !is_dir(bd))
+			fprintf(stderr, "unbound-checkconf: warning: "
+				"cache-refresh-file: directory %s does not "
+				"exist; the state file will not be written.\n",
+				bd);
+		free(ad);
 	}
 
 	check_chroot_filelist("file with root-hints",

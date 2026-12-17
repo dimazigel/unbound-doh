@@ -73,6 +73,40 @@
  *	o QUERY - followed by entry
  *	o CHECK_ANSWER - followed by entry
  *	o CHECK_OUT_QUERY - followed by entry (if copy-id it is also reply).
+ *	o CACHE_REFRESH_RELOAD - what a reload that clears the cache does to
+ *		the cache refresher: the message and rrset caches are cleared,
+ *		the refill event runs and the scheduler restarts with a probe.
+ *		Workers are not recreated; nothing may be in flight.
+ *	o CHECK_EXPIRED_OVER n10m n1h n2h - fails unless the answers served
+ *		expired more than 10 min, 1 h and 2 h past their expiry
+ *		(worker 0 and its mesh, num.expired.over_*) are these counts.
+ *	o CHECK_REFRESH_STALE n10m n1h n2h - as CHECK_EXPIRED_OVER, for the
+ *		counts the cache refresher's summary adds up (over statistics
+ *		resets); the counts are handed to it first, as a tick does.
+ *	o CACHE_REFRESH_FORWARD_ADD zone addr [addr ...] - add a forward
+ *		zone (forward-only) at run time, as unbound-control
+ *		forward_add does.
+ *	o CACHE_REFRESH_FORWARD_REMOVE zone - remove a forward zone at run
+ *		time, as unbound-control forward_remove does.
+ *	o CHECK_REFRESH_GROUP zone state opens [sent [late]] - fails unless the
+ *		cache refresher's upstream group of zone (the one a name at
+ *		zone resolves through; "." is the default group) is in state
+ *		(closed, open, probe, ramp) and opened opens times; sent, if
+ *		given and not "-", is its count of refreshes issued, and late,
+ *		if given and not "-", its count of late drops.
+ *	o CHECK_REFRESH_STAT name value - fails unless the cache refresher
+ *		counter name (backoff, backoff_group, late, late_breaker,
+ *		resumed, fail_group, done_group, sent, ok, fail, and others) is
+ *		value. dead is the number of names that are left out because
+ *		they failed in several pauses.
+ *		In both, "*" matches any value; the step then only logs it
+ *		(a replay generator's first run).
+ *	o CHECK_REFRESH_TRACKED n - fails unless the cache refresher tracks
+ *		n names.
+ *	o CHECK_NO_OUT_QUERY [MATCHING] - fails if a query to the network is
+ *		pending; with MATCHING, followed by entry, only if a pending
+ *		query matches it. Queries that a RANGE answers are answered
+ *		before the step.
  *	o REPLY - followed by entry
  *	o TIMEOUT
  *	o TIME_PASSES ELAPSE [seconds] - increase 'now' time counter, can be
@@ -84,10 +118,14 @@
  *	o CHECK_AUTOTRUST [id] - followed by FILE_BEGIN [to match] FILE_END.
  *		The file contents is macro expanded before match.
  *	o CHECK_TEMPFILE [fname] - followed by FILE_BEGIN [to match] FILE_END
- *	o INFRA_RTT [ip] [dp] [rtt] - update infra cache entry with rtt.
+ *	o INFRA_RTT [ip] [dp] [rtt] - update infra cache entry with rtt, -1
+ *		counts a query that got no answer.
+ *	o FLUSH_INFRA - empties the infra cache and tells the cache refresher,
+ *		as unbound-control flush_infra all does.
  *	o FLUSH_MESSAGE name type class - flushes entry in message cache.
  *	o EXPIRE_MESSAGE name type class - expires entry in message cache.
- *	o ERROR
+ *	o ERROR - the first pending query fails as one that did not leave, as
+ *		without a network or a route.
  * ; following entry starts on the next line, ENTRY_BEGIN.
  * ; more STEP items
  * SCENARIO_END
@@ -219,10 +257,31 @@ struct replay_moment {
 		repevt_assign,
 		/** store infra rtt cache entry: addr and string (int) */
 		repevt_infra_rtt,
+		/** flush the infra cache, as flush_infra all */
+		repevt_flush_infra,
 		/** flush message cache entry */
 		repevt_flush_message,
 		/** expire message cache entry */
 		repevt_expire_message,
+		/** test fails if a query to the network is pending (that
+		 * matches the entry, if one is given) */
+		repevt_back_noquery,
+		/** cache refresher reload with the cache cleared */
+		repevt_cache_refresh_reload,
+		/** check the served-expired age counts */
+		repevt_check_expired_over,
+		/** check the cache refresher's served-expired counts */
+		repevt_check_refresh_stale,
+		/** check the number of names the cache refresher tracks */
+		repevt_check_refresh_tracked,
+		/** add a forward zone at run time (forward_add) */
+		repevt_cache_refresh_fwd_add,
+		/** remove a forward zone at run time (forward_remove) */
+		repevt_cache_refresh_fwd_remove,
+		/** check the state of a cache refresher upstream group */
+		repevt_check_refresh_group,
+		/** check one cache refresher counter */
+		repevt_check_refresh_stat,
 		/** cause traffic to flow */
 		repevt_traffic
 	}
@@ -367,6 +426,11 @@ struct fake_pending {
 	enum transport_type transport;
 	/** if this is a serviced query */
 	int serviced;
+	/** the query did not leave (STEP ERROR) */
+	int unsent;
+	/** the probe of the cache refresher: a timeout does not count in the
+	 * infra cache */
+	int no_backoff;
 	/** if we are handling a multi pkt tcp stream, non 0 and the pkt nr*/
 	int tcp_pkt_counter;
 	/** the runtime structure this is part of */

@@ -65,6 +65,8 @@
 #include "respip/respip.h"
 #include "services/authzone.h"
 #include "adblock/adblock.h"
+#include "services/cache_refresh.h"
+#include "libunbound/worker.h"
 #include "services/listen_dnsport.h"
 #include "util/timeval_func.h"
 
@@ -231,6 +233,8 @@ mesh_create(struct module_stack* stack, struct module_env* env)
 	mesh->stats_jostled = 0;
 	mesh->stats_dropped = 0;
 	mesh->ans_expired = 0;
+	memset(&mesh->ans_expired_over[0], 0,
+		sizeof(mesh->ans_expired_over));
 	mesh->ans_cachedb = 0;
 	mesh->num_queries_discard_timeout = 0;
 	mesh->num_queries_replyaddr_limit = 0;
@@ -353,7 +357,13 @@ mesh_serve_expired_lookup(struct module_qstate* qstate,
 
 	key = (struct msgreply_entry*)e->key;
 	data = (struct reply_info*)e->data;
-	if(TTL_IS_EXPIRED(data->ttl, timenow)) *is_expired = 1;
+	if(TTL_IS_EXPIRED(data->ttl, timenow)) {
+		*is_expired = 1;
+		/* tomsg makes the TTLs relative: the age is taken here */
+		if(qstate->serve_expired_data)
+			qstate->serve_expired_data->expired_age =
+				timenow - data->ttl;
+	}
 	msg = tomsg(qstate->env, &key->key, data, qstate->region, timenow,
 		qstate->env->cfg->serve_expired, qstate->env->scratch);
 	if(!msg)
@@ -464,6 +474,20 @@ mesh_remove_callback_without_accounting(struct mesh_state* s,
 	}
 }
 
+/** demand for a lookup appeared (a client, a callback, a prefetch or
+ * a super state joins it): a cache refresh in it stores any answer, takes
+ * its time and may use the fallback of forward-first, as a client lookup
+ * does */
+static void
+mesh_refresh_demand(struct mesh_state* s)
+{
+	if(!s)
+		return;
+	if(s->s.refresh_keep == 1)
+		s->s.refresh_keep = 0;
+	s->s.refresh_until = 0;
+}
+
 void mesh_new_client(struct mesh_area* mesh, struct query_info* qinfo,
 	struct respip_client_info* cinfo, uint16_t qflags,
 	struct edns_data* edns, struct comm_reply* rep, uint16_t qid,
@@ -501,6 +525,7 @@ void mesh_new_client(struct mesh_area* mesh, struct query_info* qinfo,
 	}
 	if(!unique)
 		s = mesh_area_find(mesh, cinfo, qinfo, mesh_flags, 0, 0);
+	mesh_refresh_demand(s);
 	/* does this create a new reply state? */
 	if(!s || s->list_select == mesh_no_list) {
 		int space = mesh_make_new_space(mesh, rep->c->buffer);
@@ -707,6 +732,7 @@ mesh_new_callback(struct mesh_area* mesh, struct query_info* qinfo,
 	uint16_t mesh_flags = qflags&(BIT_RD|BIT_CD);
 	if(!unique)
 		s = mesh_area_find(mesh, NULL, qinfo, mesh_flags, 0, 0);
+	mesh_refresh_demand(s);
 
 	/* there are no limits on the number of callbacks */
 
@@ -816,6 +842,7 @@ static void mesh_schedule_prefetch(struct mesh_area* mesh,
 			sock_list_insert(&s->s.blacklist, NULL, 0, s->s.region);
 		if(s->s.prefetch_leeway < leeway)
 			s->s.prefetch_leeway = leeway;
+		mesh_refresh_demand(s);
 		return;
 	}
 	if(!mesh_make_new_space(mesh, NULL)) {
@@ -869,6 +896,140 @@ static void mesh_schedule_prefetch(struct mesh_area* mesh,
 	}
 
 	mesh_run(mesh, s, module_event_new, NULL);
+}
+
+int mesh_new_refresh(struct mesh_area* mesh, struct query_info* qinfo,
+	uint16_t qflags, time_t leeway, int keep, struct sockaddr_storage* probe,
+	socklen_t probelen, int own, int slot, uint32_t gen)
+{
+	uint16_t mesh_flags = BIT_RD|(qflags&BIT_CD);
+	struct mesh_state* s = mesh_area_find(mesh, NULL, qinfo,
+		mesh_flags, 0, 0);
+#ifdef UNBOUND_DEBUG
+	struct rbnode_type* n;
+#endif
+	if(s) {
+		/* a state that has finished (a subquery kept alive by its
+		 * super states) fetches nothing more: joining it would
+		 * report an abort, and its answer is in the cache already */
+		if(s->refresh_done || (s->s.curmod == 0 &&
+			s->s.ext_state[0] == module_finished))
+			return CR_ISSUE_DROPPED;
+		/* in progress (a client, a prefetch): report its outcome,
+		 * and leave the lookup as it is, as mesh_schedule_prefetch
+		 * does. A refresh slot it has already (the name was evicted
+		 * from the table, asked and fired again) is released first
+		 * as aborted; its entry is gone */
+		if(s->refresh_slot) {
+			if(mesh->env->cache_refresh)
+				(void)cache_refresh_done(mesh->env->cache_refresh,
+					(int)s->refresh_slot - 1,
+					s->refresh_gen, -1, *mesh->env->now);
+			s->refresh_slot = 0;
+		}
+		s->refresh_slot = (uint8_t)(slot+1);
+		s->refresh_gen = gen;
+		s->refresh_own = (uint8_t)(own != 0);
+		if(s->s.refresh_until)
+			/* an older refresh, whose slot timed out: it has the
+			 * time of the new slot */
+			s->s.refresh_until = *mesh->env->now +
+				CR_SLOT_DEADLINE;
+		s->refresh_done = 0;
+		if(s->s.refresh_asked)
+			mesh_refresh_first_hop(&s->s);
+		return CR_ISSUE_JOINED;
+	}
+	if(!mesh_make_new_space(mesh, NULL)) {
+		verbose(VERB_ALGO, "Too many queries. dropped cache refresh.");
+		mesh->stats_dropped ++;
+		return CR_ISSUE_DROPPED;
+	}
+	s = mesh_state_create(mesh->env, qinfo, NULL, mesh_flags, 0, 0);
+	if(!s) {
+		log_err("cache refresh mesh_state_create: out of memory");
+		return CR_ISSUE_DROPPED;
+	}
+#ifdef UNBOUND_DEBUG
+	n =
+#else
+	(void)
+#endif
+	rbtree_insert(&mesh->all, &s->node);
+	log_assert(n != NULL);
+	mesh->num_detached_states++;
+	sock_list_insert(&s->s.blacklist, NULL, 0, s->s.region);
+	s->s.prefetch_leeway = leeway;
+	if(s->list_select == mesh_no_list) {
+		if(mesh->num_forever_states < mesh->max_forever_states) {
+			mesh->num_forever_states ++;
+			mesh_list_insert(s, &mesh->forever_first,
+				&mesh->forever_last);
+			s->list_select = mesh_forever_list;
+		} else {
+			mesh_list_insert(s, &mesh->jostle_first,
+				&mesh->jostle_last);
+			s->list_select = mesh_jostle_list;
+		}
+	}
+	s->refresh_slot = (uint8_t)(slot+1);
+	s->refresh_gen = gen;
+	s->refresh_own = (uint8_t)(own != 0);
+	if(own)
+		s->s.refresh_until = *mesh->env->now + CR_SLOT_DEADLINE;
+	/* no client asked: a negative answer does not replace the
+	 * positive one in the cache */
+	s->s.refresh_keep = keep ? 1 : 0;
+	if(probe) {
+		s->s.refresh_allow_probe = refresh_probe_send;
+		/* out of memory: NULL, it asks any server */
+		s->s.refresh_probe_addr = regional_alloc_init(s->s.region,
+			probe, sizeof(*probe));
+		if(s->s.refresh_probe_addr)
+			s->s.refresh_probe_addrlen = probelen;
+	}
+	/* the state may be finished and deleted inside: do not touch it
+	 * afterwards */
+	mesh_run(mesh, s, module_event_new, NULL);
+	return CR_ISSUE_NEW;
+}
+
+void mesh_refresh_first_hop(struct module_qstate* qstate)
+{
+	struct mesh_state* s = qstate->mesh_info;
+	/* the address while the query of the probe is out */
+	int addr = qstate->refresh_allow_probe == refresh_probe_wait &&
+		qstate->refresh_probe_addr;
+	if(!s || !s->refresh_slot || !qstate->env->cache_refresh)
+		return;
+	cache_refresh_first_hop(qstate->env->cache_refresh,
+		(int)s->refresh_slot - 1, s->refresh_gen,
+		qstate->refresh_asked != 0,
+		qstate->refresh_answered == 2,
+		addr ? qstate->refresh_probe_addr : NULL,
+		addr ? qstate->refresh_probe_addrlen : 0);
+	if(qstate->refresh_replied)
+		cache_refresh_replied(qstate->env->cache_refresh,
+			(int)s->refresh_slot - 1, s->refresh_gen,
+			*qstate->env->now);
+}
+
+int mesh_refresh_wanted(struct module_qstate* qstate)
+{
+	struct mesh_state* s = qstate->mesh_info;
+	return s && (s->reply_list || s->cb_list || s->super_set.count != 0);
+}
+
+int mesh_refresh_rcode(int return_rcode, struct reply_info* rep)
+{
+	if(return_rcode)
+		return return_rcode;
+	if(!rep)
+		return LDNS_RCODE_SERVFAIL;
+	if(rep->security == sec_status_bogus ||
+		rep->security == sec_status_secure_sentinel_fail)
+		return LDNS_RCODE_SERVFAIL;
+	return (int)FLAGS_GET_RCODE(rep->flags);
 }
 
 #ifdef CLIENT_SUBNET
@@ -1140,6 +1301,21 @@ mesh_state_cleanup(struct mesh_state* mstate)
 	if(!mstate)
 		return;
 	mesh = mstate->s.env->mesh;
+	/* report the outcome of a cache refresh; every deletion path
+	 * comes here, finished or not */
+	if(mstate->refresh_slot) {
+		/* refresh states live on worker 0, whose timer is brought
+		 * forward to look at the result */
+		if(mstate->s.env->cache_refresh &&
+			cache_refresh_done(mstate->s.env->cache_refresh,
+				(int)mstate->refresh_slot - 1,
+				mstate->refresh_gen, mstate->refresh_done ?
+				mstate->refresh_rcode : -1,
+				*mstate->s.env->now) && mstate->s.env->worker)
+			worker_cache_refresh_kick(
+				(struct worker*)mstate->s.env->worker);
+		mstate->refresh_slot = 0;
+	}
 	/* Stop and delete the serve expired timer */
 	if(mstate->s.serve_expired_data && mstate->s.serve_expired_data->timer) {
 		comm_timer_delete(mstate->s.serve_expired_data->timer);
@@ -1331,6 +1507,7 @@ int mesh_add_sub(struct module_qstate* qstate, struct query_info* qinfo,
 		*newq = &(*sub)->s;
 	} else {
 		*newq = NULL;
+		mesh_refresh_demand(*sub);
 		if(mesh_detect_cycle_found(qstate, *sub)) {
 			verbose(VERB_ALGO, "attach failed, cycle detected");
 			return 0;
@@ -1568,6 +1745,11 @@ mesh_send_reply(struct mesh_state* m, int rcode, struct reply_info* rep,
 			adblock_log_block(ab, &am, &qi,
 				&r->query_reply.client_addr,
 				r->query_reply.client_addrlen);
+			/* the table is keyed on the resolved name, after a
+			 * local alias, as the hot path counts it */
+			if(m->s.env->cache_refresh)
+				cache_refresh_blocked(m->s.env->cache_refresh,
+					&m->s.qinfo, r->qflags);
 			b = adblock_blocked_reply(ab, &qi, &am, m->s.region,
 				0);
 			if(b) {
@@ -1838,6 +2020,41 @@ void mesh_query_done(struct mesh_state* mstate)
 	if(mstate->s.serve_expired_data) {
 		comm_timer_delete(mstate->s.serve_expired_data->timer);
 		mstate->s.serve_expired_data->timer = NULL;
+	}
+	/* a lookup that a forward zone's servers answered for the name
+	 * itself: a name of a paused upstream group may end its pause
+	 * (35.17). Not a cache refresh of our own: its outcome reports */
+	if(mstate->s.refresh_fallback && mstate->s.env->cache_refresh) {
+		/* it left the zone's servers: the answer, stored by now, may
+		 * come from others, and proves nothing about them */
+		cache_refresh_fell_back(mstate->s.env->cache_refresh,
+			&mstate->s.qinfo, mstate->s.query_flags);
+	} else if(mstate->s.refresh_answered && !mstate->refresh_slot &&
+		mstate->s.env->cache_refresh) {
+		mstate->s.refresh_answered = 0;
+		if(cache_refresh_answered(mstate->s.env->cache_refresh,
+			&mstate->s.qinfo, mstate->s.query_flags,
+			*mstate->s.env->now) && mstate->s.env->worker)
+			worker_cache_refresh_kick(
+				(struct worker*)mstate->s.env->worker);
+	}
+	/* the real outcome of a cache refresh, before serve-expired puts
+	 * a stale answer in its place */
+	if(mstate->refresh_slot) {
+		mstate->refresh_rcode = mesh_refresh_rcode(
+			mstate->s.return_rcode, rep);
+		if(mstate->s.refresh_keep == 2 &&
+			(mstate->refresh_rcode == LDNS_RCODE_NOERROR ||
+			mstate->refresh_rcode == LDNS_RCODE_NXDOMAIN))
+			/* a negative answer was not stored. One that ends
+			 * as a failure (bogus after the last validator
+			 * restart) stays a failure for the breaker */
+			mstate->refresh_rcode = CR_RCODE_KEPT;
+		if(mstate->s.refresh_fallback && mstate->refresh_own)
+			/* a client joined, and got the fallback of its zone:
+			 * the zone's own servers did not answer */
+			mstate->refresh_rcode = LDNS_RCODE_SERVFAIL;
+		mstate->refresh_done = 1;
 	}
 	if(mstate->s.return_rcode == LDNS_RCODE_SERVFAIL ||
 		(rep && FLAGS_GET_RCODE(rep->flags) == LDNS_RCODE_SERVFAIL)) {
@@ -2257,6 +2474,11 @@ mesh_continue(struct mesh_area* mesh, struct mesh_state* mstate,
 				mstate->s.minfo[mstate->s.curmod] = NULL;
 			}
 			mstate->s.curmod = curmod;
+			/* a cache refresh whose negative answer was not
+			 * stored, judged bogus: the answer of the retry is
+			 * looked at again, not skipped */
+			if(mstate->s.refresh_keep == 2)
+				mstate->s.refresh_keep = 1;
 		}
 		*ev = module_event_pass;
 		return 1;
@@ -2457,6 +2679,8 @@ mesh_stats_clear(struct mesh_area* mesh)
 	mesh->ans_bogus = 0;
 	mesh->val_ops = 0;
 	mesh->ans_expired = 0;
+	memset(&mesh->ans_expired_over[0], 0,
+		sizeof(mesh->ans_expired_over));
 	mesh->ans_cachedb = 0;
 	memset(&mesh->ans_rcode[0], 0, sizeof(size_t)*UB_STATS_RCODE_NUM);
 	memset(&mesh->rpz_action[0], 0, sizeof(size_t)*UB_STATS_RPZ_ACTION_NUM);
@@ -2617,6 +2841,7 @@ mesh_serve_expired_callback(void* arg)
 		|| qstate->env->cfg->ignore_cd) && qstate->env->need_to_validate;
 	int i = 0, for_count;
 	int is_expired;
+	time_t exp_age = 0;
 	if(!qstate->serve_expired_data) return;
 	verbose(VERB_ALGO, "Serve expired: Trying to reply with expired data");
 	comm_timer_delete(qstate->serve_expired_data->timer);
@@ -2634,8 +2859,11 @@ mesh_serve_expired_callback(void* arg)
 	for(for_count = 0; for_count < 2; for_count++) {
 		fptr_ok(fptr_whitelist_serve_expired_lookup(
 			qstate->serve_expired_data->get_cached_answer));
+		qstate->serve_expired_data->expired_age = 0;
 		msg = (*qstate->serve_expired_data->get_cached_answer)(qstate,
 			lookup_qinfo, &is_expired);
+		exp_age = is_expired ?
+			qstate->serve_expired_data->expired_age : 0;
 		if(!msg || (FLAGS_GET_RCODE(msg->rep->flags) != LDNS_RCODE_NOERROR
 			&& FLAGS_GET_RCODE(msg->rep->flags) != LDNS_RCODE_NXDOMAIN
 			&& FLAGS_GET_RCODE(msg->rep->flags) != LDNS_RCODE_YXDOMAIN)) {
@@ -2774,6 +3002,12 @@ mesh_serve_expired_callback(void* arg)
 	/* Account for each reply sent. */
 	if(i > 0) {
 		mesh->ans_expired += i;
+		if(exp_age > 600)
+			mesh->ans_expired_over[0] += i;
+		if(exp_age > 3600)
+			mesh->ans_expired_over[1] += i;
+		if(exp_age > 7200)
+			mesh->ans_expired_over[2] += i;
 		if(actinfo.addrinfo && qstate->env->cfg->stat_extended &&
 			actinfo.rpz_used) {
 			if(actinfo.rpz_disabled)

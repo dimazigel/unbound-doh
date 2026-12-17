@@ -1022,6 +1022,16 @@ void worker_probe_timer_cb(void* ATTR_UNUSED(arg))
 	log_assert(0);
 }
 
+void worker_cache_refresh_timer_cb(void* ATTR_UNUSED(arg))
+{
+	log_assert(0);
+}
+
+void worker_cache_refresh_kick(struct worker* ATTR_UNUSED(worker))
+{
+	/* no cache refresh here */
+}
+
 void worker_start_accept(void* ATTR_UNUSED(arg))
 {
 	log_assert(0);

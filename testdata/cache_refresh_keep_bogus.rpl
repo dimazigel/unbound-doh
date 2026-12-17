@@ -1,0 +1,157 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	trust-anchor: "example.com. DS 55566 8 2 9c148338951ce1c3b5cd3da532f3d90dfcf92595148022f2c2fd98e5deee90af"
+	trust-anchor-signaling: no
+	val-override-date: 20201020135527
+	access-control: 127.0.0.1/32 allow_snoop
+	serve-expired: yes
+	serve-expired-client-timeout: 0
+	cache-refresh: yes
+	cache-refresh-quiet: 0
+	prefetch: no
+	cache-refresh-rate: 60
+	cache-refresh-warm-interval: 300
+	cache-refresh-always: "example.com."
+stub-zone:
+	name: "example.com."
+	stub-addr: 192.0.2.53
+CONFIG_END
+
+SCENARIO_BEGIN Test cache-refresh keeps a positive answer only while the answer is negative: a negative answer judged bogus is fetched again, and the secure positive answer of the retry is stored
+
+; www.example.com. A, signed, asked once under cache-refresh-always.
+; The warm refresh at 320 s (no client ask) gets an NXDOMAIN whose
+; signed NSEC shows the name exists: not stored (keep), then judged
+; bogus (signed, so not DNSSEC lame for the iterator); the validator
+; blacklists the server and fetches again, and the retry gets the
+; signed positive answer. It is stored: the refresh is a success (no
+; retry at the failure backoff, 24 to 36 s later), and a client ask
+; is answered from the cache with the fresh TTL, no upstream query.
+RANGE_BEGIN 0 1000
+	ADDRESS 192.0.2.53
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR AA NOERROR
+SECTION QUESTION
+example.com. IN DNSKEY
+SECTION ANSWER
+example.com.	3600	IN	DNSKEY	256 3 8 AwEAAdug/L739i0mgN2nuK/bhxu3wFn5Ud9nK2+XUmZQlPUEZUC5YZvm1rfMmEWTGBn87fFxEu/kjFZHJ55JLzqsbbpVHLbmKCTT2gYR2FV2WDKROGKuYbVkJIXdKAjJ0ONuK507NinYvlWXIoxHn22KAWOd9wKgSTNHBlmGkX+ts3hh ;{id = 55566 (zsk), size = 1024b}
+example.com.	3600	IN	RRSIG	DNSKEY 8 2 3600 20201116135527 20201019135527 55566 example.com. fsdnVg38PKQTH2mDOwkXL6Jre7JP7Gf8WI3CvIbmeYQUJtAlpcSbZkS3wInm3kKMxOuT55BWzndQzpfmpo91OqJjG27W0k9301NMLUwFprA6b9HK+iPAT0JpYPDPzcm1bQdarLzLS+eD/GPwmyVSX7Gze+08VfE8m8sOW2r7UjA=
+ENTRY_END
+RANGE_END
+RANGE_BEGIN 0 4
+	ADDRESS 192.0.2.53
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR AA NOERROR
+SECTION QUESTION
+www.example.com. IN A
+SECTION ANSWER
+www.example.com.	60	IN	A	127.0.0.1
+www.example.com.	60	IN	RRSIG	A 8 3 3600 20201116135527 20201019135527 55566 example.com. AaIeICaPjV50TDrpbyOn94+hs8EYIMTmN4pYqj7e8GIGimqQIk5jgpwSx6SOoOF+uOqkf9GKHkQTn5YVGaeXwEQleg7mPTmMYKAOk06Y7MFUO1Vwt1Vt7Wo+Cpa3x2a1CmEkfFOi4WqP43VJnUtjjKmXoKRz3VUmqByyJYUAGbQ=
+ENTRY_END
+RANGE_END
+
+STEP 1 QUERY
+ENTRY_BEGIN
+REPLY RD DO
+SECTION QUESTION
+www.example.com. IN A
+ENTRY_END
+STEP 2 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA AD DO NOERROR
+SECTION QUESTION
+www.example.com. IN A
+SECTION ANSWER
+www.example.com.	60	IN	A	127.0.0.1
+www.example.com.	60	IN	RRSIG	A 8 3 3600 20201116135527 20201019135527 55566 example.com. AaIeICaPjV50TDrpbyOn94+hs8EYIMTmN4pYqj7e8GIGimqQIk5jgpwSx6SOoOF+uOqkf9GKHkQTn5YVGaeXwEQleg7mPTmMYKAOk06Y7MFUO1Vwt1Vt7Wo+Cpa3x2a1CmEkfFOi4WqP43VJnUtjjKmXoKRz3VUmqByyJYUAGbQ=
+ENTRY_END
+STEP 5 TIME_PASSES ELAPSE 20
+STEP 6 TIME_PASSES ELAPSE 20
+STEP 7 TIME_PASSES ELAPSE 20
+STEP 8 TIME_PASSES ELAPSE 20
+STEP 9 TIME_PASSES ELAPSE 20
+STEP 10 TIME_PASSES ELAPSE 20
+STEP 11 TIME_PASSES ELAPSE 20
+STEP 12 TIME_PASSES ELAPSE 20
+STEP 13 TIME_PASSES ELAPSE 20
+STEP 14 TIME_PASSES ELAPSE 20
+STEP 15 TIME_PASSES ELAPSE 20
+STEP 16 TIME_PASSES ELAPSE 20
+STEP 17 TIME_PASSES ELAPSE 20
+STEP 18 TIME_PASSES ELAPSE 20
+STEP 19 TIME_PASSES ELAPSE 20
+STEP 20 TIME_PASSES ELAPSE 20
+; t=320: the warm refresh gets an NXDOMAIN that its NSEC denies
+STEP 30 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qname qtype opcode
+SECTION QUESTION
+www.example.com. IN A
+ENTRY_END
+STEP 31 REPLY
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR AA NXDOMAIN
+SECTION QUESTION
+www.example.com. IN A
+SECTION AUTHORITY
+example.com.	3600	IN	SOA	ns.example.com. hostmaster.example.com. 200154054 28800 7200 604800 3600
+example.com.	3600	IN	RRSIG	SOA 8 2 3600 20201116135527 20201019135527 55566 example.com. gcFHT/Q4iDZ78CK6fyY2HZr8sRtgH2Rna9fEs06RW0gqMnfDntweoIaBamOZ7NlAP84aY2bZeanmEccmkHexByUpodCoKQ4NzVXctLr0TO4PVoFyfUfj62fjhM56SF8ioDxsoDQcPtYXcjNQjwfntWofMqHCMxrb9LzbgePzhOM=
+www.example.com.	3600	IN	NSEC	example.com. A RRSIG NSEC 
+www.example.com.	3600	IN	RRSIG	NSEC 8 3 3600 20201116135527 20201019135527 55566 example.com. meg/t6nIBqQZ0d5/dT7uu/3CuP4vE+HxqFQaj2fjUNceA/6C7QIQnqQ5Kyblg+XijDkQX0yvyFNHYdgF16UDgFT7tlNUCHk1SpF5BWzV4c4tBEhxASTz7UQo111O3Tyd6CldPzO/Se15Ud0/ZYltHEqWTfY5nJoXC/OJD9V2QOI=
+ENTRY_END
+; bogus: fetched again, the signed answer
+STEP 32 CHECK_OUT_QUERY
+ENTRY_BEGIN
+MATCH qname qtype opcode
+SECTION QUESTION
+www.example.com. IN A
+ENTRY_END
+STEP 33 REPLY
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR AA NOERROR
+SECTION QUESTION
+www.example.com. IN A
+SECTION ANSWER
+www.example.com.	60	IN	A	127.0.0.1
+www.example.com.	60	IN	RRSIG	A 8 3 3600 20201116135527 20201019135527 55566 example.com. AaIeICaPjV50TDrpbyOn94+hs8EYIMTmN4pYqj7e8GIGimqQIk5jgpwSx6SOoOF+uOqkf9GKHkQTn5YVGaeXwEQleg7mPTmMYKAOk06Y7MFUO1Vwt1Vt7Wo+Cpa3x2a1CmEkfFOi4WqP43VJnUtjjKmXoKRz3VUmqByyJYUAGbQ=
+ENTRY_END
+STEP 34 CHECK_NO_OUT_QUERY
+STEP 35 TIME_PASSES ELAPSE 10
+STEP 36 CHECK_NO_OUT_QUERY
+STEP 37 TIME_PASSES ELAPSE 10
+STEP 38 CHECK_NO_OUT_QUERY
+STEP 39 TIME_PASSES ELAPSE 10
+STEP 40 CHECK_NO_OUT_QUERY
+STEP 41 TIME_PASSES ELAPSE 10
+STEP 42 CHECK_NO_OUT_QUERY
+; t=360: the answer stored at 320, 20 s of its TTL left
+STEP 50 QUERY
+ENTRY_BEGIN
+REPLY RD DO
+SECTION QUESTION
+www.example.com. IN A
+ENTRY_END
+STEP 51 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA AD DO NOERROR
+SECTION QUESTION
+www.example.com. IN A
+SECTION ANSWER
+www.example.com.	20	IN	A	127.0.0.1
+www.example.com.	20	IN	RRSIG	A 8 3 3600 20201116135527 20201019135527 55566 example.com. AaIeICaPjV50TDrpbyOn94+hs8EYIMTmN4pYqj7e8GIGimqQIk5jgpwSx6SOoOF+uOqkf9GKHkQTn5YVGaeXwEQleg7mPTmMYKAOk06Y7MFUO1Vwt1Vt7Wo+Cpa3x2a1CmEkfFOi4WqP43VJnUtjjKmXoKRz3VUmqByyJYUAGbQ=
+ENTRY_END
+STEP 52 CHECK_NO_OUT_QUERY
+SCENARIO_END

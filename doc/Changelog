@@ -1,3 +1,130 @@
+16 December 2026: unbound-doh fork
+	- cache-refresh: a refresh does not store a CNAME to a name that has
+	  no data now over an answer with data, like NXDOMAIN and no data
+	  without a CNAME. Nor does it store a negative answer for the target
+	  of the CNAME over a good cached one. An AAAA name whose CNAME leads
+	  to a name with an A record only is refreshed as before. A CNAME
+	  that points to another name now is stored, as before.
+	- cache-refresh: an upstream group whose first names in line are left
+	  out no longer sends a name of another group, or one that is not due,
+	  as its probe, but the next of its own in line.
+	- cache-refresh: the timer no longer runs ten times a second in a pause
+	  without clients that starts while an upstream is paused, or while a
+	  ramping group waits for the slots of other groups.
+	- unbound-control set_option refuses cache-refresh,
+	  cache-refresh-max-names and cache-refresh-file also when the name is
+	  given without its colon.
+	- unbound.conf(5): a state file without its first line is replaced, as
+	  the log now says; when a change of cache-refresh-always applies; the
+	  stale counts of the summary line are those of the first thread.
+	- Fix the link of unbound-dnstap-socket without link time optimisation,
+	  and the dependencies of the cache-refresh objects in the Makefile.
+
+15 December 2026: unbound-doh fork
+	- cache-refresh: upstreams that go away and come back (a VPN, a
+	  login page, another network). A refresh in a group other than the
+	  default does not use the fallback of forward-first or stub-first,
+	  and sends nothing more once its 15 seconds are over, unless a
+	  client joined it. An answer that a client got through the fallback
+	  does not end the group's pause, and is fetched again from the
+	  zone's own servers. Not so for AAAA names with the dns64 module:
+	  its lookup of the A record does use the fallback, or the cache,
+	  and the refresh counts as a success. So the group may not pause,
+	  and an AAAA answer made from the fallback's A record may stay
+	  until the TTL of that record ends.
+	- cache-refresh: a refresh without any reply from servers that did
+	  not answer anyone else meanwhile is a failure of the network: it
+	  counts for the pause, which doubles when its probe ends so, but
+	  the name comes no closer to being left out. A name that fails
+	  with a reply is treated as before.
+	- cache-refresh: the probe after a pause, a wake or flush_infra all
+	  of a group other than the default can be any name that can be
+	  refreshed and is not left out, also one that is not due. It is an
+	  ordinary lookup. A name that cannot be refreshed (asked once,
+	  blocked, only answered with NXDOMAIN) no longer stops the probe of
+	  a group whose other names are left out.
+	- cache-refresh: after an outage, a wake or a pause without clients
+	  the expired names of a group other than the default are fetched
+	  again, also when no client asks; cache-refresh-refill does not
+	  limit them.
+	- cache-refresh: the pauses start over with the shortest one after
+	  15 minutes without a new one, not at the end of the ramp.
+	- unbound-control flush_infra all makes the paused upstream groups
+	  probe at once, and the groups other than the default whose last
+	  refresh failed. The log says how many upstreams wait for a probe.
+	- cache-refresh: an answer that came through the fallback of a
+	  forward-first or stub-first zone other than the root is cached for
+	  the name and type that were asked only. It does not answer for the
+	  target of its CNAME or for another type, and the answer of the
+	  zone's own servers replaces all of it, also when that has no CNAME.
+	  Its NXDOMAIN is not used for the names below (harden-below-nxdomain).
+	  So no part of it ends a pause or stays after the servers are back
+	  (but for AAAA names with the dns64 module, see above).
+	  The delegations that such a lookup follows are not cached, and its
+	  CNAME does not make the refresh wait for another upstream. All this
+	  is not for a stub zone with stub-prime: yes. dump_cache leaves the
+	  records of such an answer out.
+	- cache-refresh: a name that only the fallback answered so far can be
+	  the probe of its group, also once it is left out. One that is in a
+	  local zone, or blocked by its name, by now no longer holds the
+	  probe back.
+	- cache-refresh: a probe that joins an older refresh of its name
+	  gives it time to ask again.
+	- cache-refresh: a refresh that fails in the forward or stub zone
+	  that the name's CNAME leads into, after the servers of its own
+	  forward zone answered, does not count for its own group, while the
+	  cached answer still has that CNAME. flush_infra all has that group
+	  probed if its last refresh failed so.
+
+14 December 2026: unbound-doh fork
+	- cache-refresh: refresh popular cache entries shortly before they
+	  expire, one at a time, from client queries only (off by default,
+	  cache-refresh: no). Names that an adblock list blocks, local zones,
+	  downstream auth zones and no-cache zones are skipped. Per-name
+	  backoff, a circuit breaker for upstream outages, a pause without
+	  clients, clock jump handling and an adaptive active factor.
+	- cache-refresh-file: the tracked names survive a restart (a text
+	  file, integers only, mode 0600, written every 30 minutes and at
+	  reload and exit, read once after the start, and again only when
+	  a reload names another file or recreates the table:
+	  cache-refresh-max-names changed, or cache-refresh turned on).
+	- Statistics num.refresh.*, num.expired.over_10m, over_1h, over_2h,
+	  refresh.* and mem.refresh, printed only when cache-refresh is on,
+	  reset with the other counters (statistics-cumulative applies),
+	  and an hourly summary log line at verbosity 1 with a warning when
+	  more than 5 % of at least 20 finished refreshes failed.
+	- unbound-checkconf warns for cache-refresh without serve-expired,
+	  with subnetcache, without thread support and num-threads above 1,
+	  and for a state file directory that does not exist.
+	- Names whose cached answer can still be refreshed in time go
+	  before refetches of expired or evicted ones. A cache-refresh value
+	  set out of its range with set_option is clamped with a warning.
+	- cache-refresh: one circuit breaker per upstream group. Names are
+	  grouped by the servers of the forward or stub zone they resolve
+	  through (zones with the same servers and forward-first setting
+	  share a group; no zone, the root zone or the root's servers is
+	  the default group). A group's failures pause only that group,
+	  and a client answer for a name of a paused group (not the
+	  default) that its servers sent after the pause began ends its
+	  pause; for a CNAME into another upstream that is once the CNAME
+	  was fetched again, or once a lookup of the name itself (the
+	  background fetch of serve-expired or prefetch) was answered by
+	  the forward zone's servers. A group other than the default whose
+	  names all failed in two pauses in a row probes the one that
+	  failed longest ago, at most every 15 minutes and once at a wake,
+	  so it recovers without a client query; also when its servers are
+	  held back in the infra cache, which it does not change unless
+	  they answer. It is one query, also when the reply is an error,
+	  and the next one asks another server of the group. One that did
+	  not leave (no route) is tried again after a minute, and is
+	  counted as dropped only. Names of a forward-no-cache or
+	  stub-no-cache zone get no group. forward_add, forward_remove, stub_add,
+	  stub_remove and fast_reload regroup the names. Statistics
+	  num.refresh.backoff_group, fail_group, done_group, resumed,
+	  refresh.groups and refresh.groups_open; the summary line gets
+	  the group fields when more than one group is in use, and its
+	  failure warning counts the default group only.
+
 9 December 2026: Yorgos
 	- Release of 1.26.3 with the following security fixes.
 	- Fix CVE-2026-129515, Crash on empty CNAME RRset on ANY and RRSIG

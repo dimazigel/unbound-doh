@@ -1232,6 +1232,9 @@ doh_h2_basic_test(struct outside_network* outnet)
 	unit_assert(doh_h2_test_attach(hc, &q3.doh));
 	unit_assert(hc->num_queries == 3 && q1.doh.stream_id == 0);
 	unit_assert(q1.doh.h2_cold && q3.doh.h2_cold);
+	/* the connection is being opened for them: they count as sent */
+	unit_assert(outnet_serviced_query_sent(&q1.sq) &&
+		outnet_serviced_query_sent(&q3.sq));
 	unit_assert(doh_h2_test_open(hc));
 	unit_assert(hc->state == doh_h2_open && hc->mem > 0);
 	unit_assert(q1.doh.stream_id == 1 && q2.doh.stream_id == 3 &&
@@ -2388,6 +2391,8 @@ doh_h2_stream_cap_test(struct outside_network* outnet)
 	unit_assert(outnet->doh_start_timer);
 	h2t_q_init(&qw, outnet, "wait.example.", "dns16.example");
 	doh_h2_test_wait_add(hc, &qw.doh);
+	/* it waits for a stream: not sent */
+	unit_assert(!outnet_serviced_query_sent(&qw.sq));
 	h2t_exchange(hc, &srv);
 	unit_assert(!comm_timer_is_set(outnet->doh_start_timer));
 	l = h2t_answer(&q1, a);

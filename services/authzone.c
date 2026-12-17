@@ -4024,6 +4024,40 @@ auth_error_encode(struct query_info* qinfo, struct module_env* env,
 		sldns_buffer_read_u16_at(buf, 2), edns);
 }
 
+int auth_zones_downstream_covers(struct auth_zones* az,
+	struct query_info* qinfo)
+{
+	struct auth_zone* z;
+	int r;
+	lock_rw_rdlock(&az->lock);
+	if(!az->have_downstream) {
+		lock_rw_unlock(&az->lock);
+		return 0;
+	}
+	if(qinfo->qtype == LDNS_RR_TYPE_DS) {
+		uint8_t* delname = qinfo->qname;
+		size_t delnamelen = qinfo->qname_len;
+		dname_remove_label(&delname, &delnamelen);
+		z = auth_zones_find_zone(az, delname, delnamelen,
+			qinfo->qclass);
+	} else {
+		z = auth_zones_find_zone(az, qinfo->qname, qinfo->qname_len,
+			qinfo->qclass);
+	}
+	if(!z) {
+		lock_rw_unlock(&az->lock);
+		return 0;
+	}
+	lock_rw_rdlock(&z->lock);
+	lock_rw_unlock(&az->lock);
+	r = z->for_downstream;
+	if(r && (z->zone_expired || (z->zonemd_check &&
+		z->zonemd_callback_env)) && z->fallback_enabled)
+		r = 0; /* falls through to recursion */
+	lock_rw_unlock(&z->lock);
+	return r;
+}
+
 int auth_zones_downstream_answer(struct auth_zones* az, struct module_env* env,
 	struct query_info* qinfo, struct edns_data* edns,
 	struct comm_reply* repinfo, struct sldns_buffer* buf,

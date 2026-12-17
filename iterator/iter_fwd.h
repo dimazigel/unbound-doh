@@ -64,6 +64,9 @@ struct iter_forwards {
 	 * contents of type iter_forward_zone.
 	 */
 	rbtree_type* tree;
+	/** generation, bumped by every change of the tree, under the write
+	 * lock (the cache refresher regroups its names when it changes) */
+	uint32_t gen;
 };
 
 /**

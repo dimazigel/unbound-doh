@@ -92,5 +92,7 @@ void doh_test(void);
 void infra_test(void);
 /** unit test for the adblock filter engine */
 void adblock_test(void);
+/** unit test for the cache refresher */
+void cache_refresh_test(void);
 
 #endif /* TESTCODE_UNITMAIN_H */

@@ -156,6 +156,55 @@ void infra_test(void)
 			now, &vs, &edns_lame, &to) );
 	unit_assert( vs == 0 && to == init && edns_lame == 0 );
 
+	/* what a query that must not count in the backoff is told: no entry is
+	 * made, and one that is there keeps its TTL, timeout, probe delay and
+	 * counters, also when it has expired */
+	{
+		struct sockaddr_storage two;
+		socklen_t twolen;
+		struct rtt_info ri;
+		struct infra_data before;
+		struct lruhash_entry* le;
+		uint8_t known;
+		int j, dl, tA, tAAAA, tother;
+		unit_assert(ipstrtoaddr("127.0.0.2", 53, &two, &twolen));
+		vs = 7;
+		infra_host_peek(slab, &two, twolen, zone, zonelen, now, &vs,
+			&known);
+		unit_assert(vs == 0 && known == 0);
+		unit_assert(infra_get_host_rto(slab, &two, twolen, zone,
+			zonelen, &ri, &dl, now, &tA, &tAAAA, &tother) == -1);
+		unit_assert(infra_edns_update(slab, &two, twolen, zone,
+			zonelen, -1, now));
+		for(j=0; j<20; j++) {
+			unit_assert(infra_host(slab, &two, twolen, zone,
+				zonelen, now, &vs, &edns_lame, &to));
+			unit_assert(infra_rtt_update(slab, &two, twolen, zone,
+				zonelen, LDNS_RR_TYPE_A, -1, to, now));
+		}
+		le = infra_lookup_nottl(slab, &two, twolen, zone, zonelen, 0);
+		unit_assert(le);
+		before = *(struct infra_data*)le->data;
+		lock_rw_unlock(&le->lock);
+		unit_assert(before.rtt.rto >= USEFUL_SERVER_TOP_TIMEOUT &&
+			before.probedelay > now && before.timeout_A > 0);
+		for(j=0; j<2; j++) {
+			/* 1: it has expired, its EDNS state is not used */
+			time_t t = j ? before.ttl + 1 : now;
+			vs = 7;
+			known = 7;
+			infra_host_peek(slab, &two, twolen, zone, zonelen, t,
+				&vs, &known);
+			unit_assert(vs == (j ? 0 : -1) && known == (j ? 0 : 1));
+			le = infra_lookup_nottl(slab, &two, twolen, zone,
+				zonelen, 1);
+			unit_assert(le);
+			unit_assert(memcmp(&before, le->data, sizeof(before))
+				== 0);
+			lock_rw_unlock(&le->lock);
+		}
+	}
+
 	/* simulate no lame answer */
 	unit_assert( infra_set_lame(slab, &one, onelen,
 		zone, zonelen,  now, 0, 0, LDNS_RR_TYPE_A) );

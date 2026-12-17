@@ -53,6 +53,7 @@ struct module_env;
 struct rrset_cache;
 struct acl_list;
 struct local_zones;
+struct cache_refresh;
 struct views;
 struct ub_randstate;
 struct daemon_remote;
@@ -153,6 +154,9 @@ struct daemon {
 	struct rbtree_type* allow_proxy_tree;
 	/** local authority zones */
 	struct local_zones* local_zones;
+	/** the cache refresher (cache-refresh:), or NULL. Survives
+	 * reloads; created and freed only when no worker exists */
+	struct cache_refresh* cache_refresh;
 	/** last time of statistics printout */
 	struct timeval time_last_stat;
 	/** time when daemon started */

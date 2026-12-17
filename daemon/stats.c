@@ -48,6 +48,7 @@
 #include "daemon/stats.h"
 #include "daemon/worker.h"
 #include "daemon/daemon.h"
+#include "services/cache_refresh.h"
 #include "services/mesh.h"
 #include "services/outside_network.h"
 #include "services/listen_dnsport.h"
@@ -277,6 +278,12 @@ server_stats_compile(struct worker* worker, struct ub_stats_info* s, int reset)
 	s->svr.val_ops += (long long)worker->env.mesh->val_ops;
 	s->svr.ans_rcode_nodata += (long long)worker->env.mesh->ans_nodata;
 	s->svr.ans_expired += (long long)worker->env.mesh->ans_expired;
+	s->svr.ans_expired_over_10m +=
+		(long long)worker->env.mesh->ans_expired_over[0];
+	s->svr.ans_expired_over_1h +=
+		(long long)worker->env.mesh->ans_expired_over[1];
+	s->svr.ans_expired_over_2h +=
+		(long long)worker->env.mesh->ans_expired_over[2];
 	for(i=0; i<UB_STATS_RCODE_NUM; i++)
 		s->svr.ans_rcode[i] += (long long)worker->env.mesh->ans_rcode[i];
 	for(i=0; i<UB_STATS_RPZ_ACTION_NUM; i++)
@@ -291,6 +298,85 @@ server_stats_compile(struct worker* worker, struct ub_stats_info* s, int reset)
 		(long long)worker->env.mesh->num_queries_wait_limit;
 	s->svr.num_dns_error_reports +=
 		(long long)worker->env.mesh->num_dns_error_reports;
+	/* the cache refresher's counters, on the thread that runs it */
+	if(worker->env.cache_refresh && worker->thread_num == 0) {
+		struct cr_stats crs;
+		size_t tracked = 0;
+		int state = 0, factor = 0, inflight = 0;
+		cache_refresh_get_stats(worker->env.cache_refresh, &crs,
+			&tracked, &state, &factor, &inflight);
+		s->svr.refresh_sent = (long long)crs.sent;
+		s->svr.refresh_ok = (long long)crs.ok;
+		s->svr.refresh_fail = (long long)crs.fail;
+		s->svr.refresh_skipped_blocked = (long long)crs.skip_blocked;
+		s->svr.refresh_skipped_local = (long long)crs.skip_local;
+		s->svr.refresh_skipped_fresh = (long long)crs.skip_fresh;
+		s->svr.refresh_late = (long long)crs.late;
+		s->svr.refresh_tracked = (long long)tracked;
+		s->svr.refresh_late_inflight = (long long)crs.late_inflight;
+		s->svr.refresh_late_breaker = (long long)crs.late_breaker;
+		s->svr.refresh_backoff = (long long)crs.backoff;
+		s->svr.refresh_kept = (long long)crs.kept;
+		s->svr.refresh_state = (long long)state;
+		s->svr.refresh_factor = (long long)factor;
+		s->svr.refresh_joined = (long long)crs.joined;
+		s->svr.refresh_refill = (long long)crs.refill;
+		s->svr.refresh_ok_spare = (long long)crs.ok_spare;
+		s->svr.refresh_timeout = (long long)crs.timeout;
+		s->svr.refresh_dropped = (long long)crs.dropped;
+		s->svr.refresh_late_outcome = (long long)crs.late_outcome;
+		s->svr.refresh_skipped_other = (long long)crs.skip_other;
+		s->svr.refresh_useful_active = (long long)crs.useful_active;
+		s->svr.refresh_useful_spare = (long long)crs.useful_spare;
+		s->svr.refresh_evicted = (long long)crs.evicted;
+		s->svr.refresh_inflight = (long long)inflight;
+		s->svr.mem_refresh = (long long)cache_refresh_get_mem(
+			worker->env.cache_refresh);
+		s->svr.refresh_backoff_group = (long long)crs.backoff_group;
+		s->svr.refresh_fail_group = (long long)crs.fail_group;
+		s->svr.refresh_done_group = (long long)crs.done_group;
+		s->svr.refresh_resumed = (long long)crs.resumed;
+		{
+			int groups = 0, gopen = 0;
+			cache_refresh_get_groups(worker->env.cache_refresh,
+				&groups, &gopen);
+			s->svr.refresh_groups = (long long)groups;
+			s->svr.refresh_groups_open = (long long)gopen;
+		}
+	} else {
+		s->svr.refresh_sent = 0;
+		s->svr.refresh_ok = 0;
+		s->svr.refresh_fail = 0;
+		s->svr.refresh_skipped_blocked = 0;
+		s->svr.refresh_skipped_local = 0;
+		s->svr.refresh_skipped_fresh = 0;
+		s->svr.refresh_late = 0;
+		s->svr.refresh_tracked = 0;
+		s->svr.refresh_late_inflight = 0;
+		s->svr.refresh_late_breaker = 0;
+		s->svr.refresh_backoff = 0;
+		s->svr.refresh_kept = 0;
+		s->svr.refresh_state = 0;
+		s->svr.refresh_factor = 0;
+		s->svr.refresh_joined = 0;
+		s->svr.refresh_refill = 0;
+		s->svr.refresh_ok_spare = 0;
+		s->svr.refresh_timeout = 0;
+		s->svr.refresh_dropped = 0;
+		s->svr.refresh_late_outcome = 0;
+		s->svr.refresh_skipped_other = 0;
+		s->svr.refresh_useful_active = 0;
+		s->svr.refresh_useful_spare = 0;
+		s->svr.refresh_evicted = 0;
+		s->svr.refresh_inflight = 0;
+		s->svr.mem_refresh = 0;
+		s->svr.refresh_backoff_group = 0;
+		s->svr.refresh_fail_group = 0;
+		s->svr.refresh_done_group = 0;
+		s->svr.refresh_resumed = 0;
+		s->svr.refresh_groups = 0;
+		s->svr.refresh_groups_open = 0;
+	}
 	/* values from outside network */
 	s->svr.unwanted_replies = (long long)worker->back->unwanted_replies;
 	s->svr.qtcp_outgoing = (long long)worker->back->num_tcp_outgoing;
@@ -477,6 +563,41 @@ void server_stats_add(struct ub_stats_info* total, struct ub_stats_info* a)
 		a->svr.num_queries_replyaddr_limit;
 	total->svr.num_queries_wait_limit += a->svr.num_queries_wait_limit;
 	total->svr.num_dns_error_reports += a->svr.num_dns_error_reports;
+	total->svr.refresh_sent += a->svr.refresh_sent;
+	total->svr.refresh_ok += a->svr.refresh_ok;
+	total->svr.refresh_fail += a->svr.refresh_fail;
+	total->svr.refresh_skipped_blocked += a->svr.refresh_skipped_blocked;
+	total->svr.refresh_skipped_local += a->svr.refresh_skipped_local;
+	total->svr.refresh_skipped_fresh += a->svr.refresh_skipped_fresh;
+	total->svr.refresh_late += a->svr.refresh_late;
+	total->svr.refresh_tracked += a->svr.refresh_tracked;
+	total->svr.refresh_late_inflight += a->svr.refresh_late_inflight;
+	total->svr.refresh_late_breaker += a->svr.refresh_late_breaker;
+	total->svr.refresh_backoff += a->svr.refresh_backoff;
+	total->svr.refresh_kept += a->svr.refresh_kept;
+	total->svr.refresh_state += a->svr.refresh_state;
+	total->svr.refresh_factor += a->svr.refresh_factor;
+	total->svr.ans_expired_over_10m += a->svr.ans_expired_over_10m;
+	total->svr.ans_expired_over_1h += a->svr.ans_expired_over_1h;
+	total->svr.ans_expired_over_2h += a->svr.ans_expired_over_2h;
+	total->svr.refresh_joined += a->svr.refresh_joined;
+	total->svr.refresh_refill += a->svr.refresh_refill;
+	total->svr.refresh_ok_spare += a->svr.refresh_ok_spare;
+	total->svr.refresh_timeout += a->svr.refresh_timeout;
+	total->svr.refresh_dropped += a->svr.refresh_dropped;
+	total->svr.refresh_late_outcome += a->svr.refresh_late_outcome;
+	total->svr.refresh_skipped_other += a->svr.refresh_skipped_other;
+	total->svr.refresh_useful_active += a->svr.refresh_useful_active;
+	total->svr.refresh_useful_spare += a->svr.refresh_useful_spare;
+	total->svr.refresh_evicted += a->svr.refresh_evicted;
+	total->svr.refresh_inflight += a->svr.refresh_inflight;
+	total->svr.mem_refresh += a->svr.mem_refresh;
+	total->svr.refresh_backoff_group += a->svr.refresh_backoff_group;
+	total->svr.refresh_fail_group += a->svr.refresh_fail_group;
+	total->svr.refresh_done_group += a->svr.refresh_done_group;
+	total->svr.refresh_resumed += a->svr.refresh_resumed;
+	total->svr.refresh_groups += a->svr.refresh_groups;
+	total->svr.refresh_groups_open += a->svr.refresh_groups_open;
 	total->svr.num_queries_missed_cache += a->svr.num_queries_missed_cache;
 	total->svr.num_queries_prefetch += a->svr.num_queries_prefetch;
 	total->svr.num_queries_timed_out += a->svr.num_queries_timed_out;

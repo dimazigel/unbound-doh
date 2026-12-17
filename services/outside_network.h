@@ -628,7 +628,20 @@ struct serviced_query {
 	struct comm_timer* timer;
 	/** true if serviced_query is currently doing net I/O and may block */
 	int busy;
+	/** true once a datagram was sent or a stream to the server was
+	 * opened (or reused) for it. Not while it waits for a free port or
+	 * buffer, or if the network refused it (no route) */
+	int sent;
+	/** the probe of the cache refresher (module_qstate
+	 * refresh_no_backoff): it does not change the infra cache, unless an
+	 * answer comes, and waits SERVICED_PROBE_TIMEOUT */
+	int no_backoff;
 };
+
+/** msec that a serviced query with no_backoff waits for an answer, over UDP.
+ * Not below 5000: it is sent once, without the EDNS fragment size retry. And
+ * below the deadline of a cache refresh */
+#define SERVICED_PROBE_TIMEOUT 5000
 
 /** largest DNS message carried in a DNS-over-HTTPS body, RFC 8484 sec 6 */
 #define DOH_MAX_MESSAGE_SIZE 65535
@@ -1018,6 +1031,14 @@ struct serviced_query* outnet_serviced_query(struct outside_network* outnet,
  *	same as the callback_arg to outnet_serviced_query().
  */
 void outnet_serviced_query_stop(struct serviced_query* sq, void* cb_arg);
+
+/**
+ * Whether a serviced query has left: a datagram was sent or a stream was
+ * opened. To be called until its callback returns.
+ * @param sq: serviced query.
+ * @return true if so.
+ */
+int outnet_serviced_query_sent(struct serviced_query* sq);
 
 /**
  * Get memory size in use by outside network.
