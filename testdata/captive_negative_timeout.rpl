@@ -1,0 +1,86 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	local-zone: "test." nodefault
+	serve-expired: yes
+	serve-expired-client-timeout: 1800
+	discard-timeout: 0
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+forward-zone:
+	name: "corp.test."
+	forward-addr: 198.51.100.7
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: a slow captive resolver: the serve-expired client timeout does not answer from a cached NXDOMAIN
+
+STEP 1 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		portal.example. IN A
+ENTRY_END
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		portal.example. IN A
+ENTRY_END
+STEP 3 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		portal.example. IN A
+	SECTION AUTHORITY
+		example. 300 IN SOA ns.example. host.example. 1 3600 600 86400 300
+ENTRY_END
+STEP 4 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		portal.example. IN A
+	SECTION AUTHORITY
+		example. 300 IN SOA ns.example. host.example. 1 3600 600 86400 300
+ENTRY_END
+STEP 5 CAPTIVE 60 192.0.2.53
+STEP 6 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		portal.example. IN A
+ENTRY_END
+STEP 7 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		portal.example. IN A
+ENTRY_END
+; the client timeout of 1800 ms passes: no answer from the cache
+STEP 8 TIME_PASSES ELAPSE 2
+STEP 9 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		portal.example. IN A
+	SECTION ANSWER
+		portal.example. 60 IN A 192.0.2.80
+ENTRY_END
+STEP 10 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		portal.example. IN A
+	SECTION ANSWER
+		portal.example. 10 IN A 192.0.2.80
+ENTRY_END
+SCENARIO_END

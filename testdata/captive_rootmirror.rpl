@@ -1,0 +1,126 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+auth-zone:
+	name: "."
+	for-downstream: no
+	for-upstream: yes
+	fallback-enabled: yes
+	zonefile:
+TEMPFILE_NAME captive_rootmirror.zone
+TEMPFILE_CONTENTS captive_rootmirror.zone
+. 3600 IN SOA a.root-servers.net. nstld.example. 1 3600 600 86400 300
+. 3600 IN NS a.root-servers.net.
+a.root-servers.net. 3600 IN A 198.41.0.4
+example. 3600 IN NS ns.example.
+ns.example. 3600 IN A 198.51.100.7
+TEMPFILE_END
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode with a root mirror (auth-zone "." for upstream, fallback-enabled: yes): a name the zone only delegates goes to the captive resolver; an authoritative answer of the zone stands
+
+STEP 1 CAPTIVE 60 192.0.2.53
+; the root zone only refers example. on: the captive resolver is asked
+STEP 2 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		login.example. IN A
+ENTRY_END
+STEP 3 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		login.example. IN A
+ENTRY_END
+STEP 4 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		login.example. IN A
+	SECTION ANSWER
+		login.example. 60 IN A 192.0.2.80
+ENTRY_END
+STEP 5 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		login.example. IN A
+	SECTION ANSWER
+		login.example. 10 IN A 192.0.2.80
+ENTRY_END
+STEP 6 CHECK_CAPTIVE captive: on 192.0.2.53, 60 s left, 1 asked, 0 held
+; the root zone says NXDOMAIN with authority for a top-level name that
+; does not exist: that answer stands, as a configured zone's does, and
+; nothing is sent
+STEP 10 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		login.wifi. IN A
+ENTRY_END
+STEP 11 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype rcode
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		login.wifi. IN A
+ENTRY_END
+STEP 12 CHECK_NO_OUT_QUERY
+STEP 13 CHECK_CAPTIVE captive: on 192.0.2.53, 60 s left, 1 asked, 0 held
+; an authoritative NODATA of the zone stands too
+STEP 20 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		. IN TXT
+ENTRY_END
+STEP 21 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype rcode answer
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		. IN TXT
+ENTRY_END
+STEP 22 CHECK_NO_OUT_QUERY
+STEP 23 CHECK_CAPTIVE captive: on 192.0.2.53, 60 s left, 1 asked, 0 held
+; in the normal state the referral of the zone is followed
+STEP 30 CAPTIVE off
+STEP 31 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		login.example. IN A
+ENTRY_END
+STEP 32 CHECK_OUT_QUERY ADDRESS 198.51.100.7
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		login.example. IN A
+ENTRY_END
+STEP 33 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR AA NOERROR
+	SECTION QUESTION
+		login.example. IN A
+	SECTION ANSWER
+		login.example. 60 IN A 192.0.2.81
+ENTRY_END
+STEP 34 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		login.example. IN A
+	SECTION ANSWER
+		login.example. 60 IN A 192.0.2.81
+ENTRY_END
+SCENARIO_END

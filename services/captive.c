@@ -1,0 +1,386 @@
+/*
+ * services/captive.c - cafe mode: resolve through the resolver of a
+ * network with a login page, without storing what it says.
+ *
+ * Copyright (c) 2026, NLnet Labs. All rights reserved.
+ *
+ * This software is open source.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ *
+ * Redistributions of source code must retain the above copyright notice,
+ * this list of conditions and the following disclaimer.
+ *
+ * Redistributions in binary form must reproduce the above copyright notice,
+ * this list of conditions and the following disclaimer in the documentation
+ * and/or other materials provided with the distribution.
+ *
+ * Neither the name of the NLNET LABS nor the names of its contributors may
+ * be used to endorse or promote products derived from this software without
+ * specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+ * A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+ * HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+ * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
+ * TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+ * LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+ * NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+ * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+/**
+ * \file
+ *
+ * The cafe mode state and the parsing of its command. See captive.h.
+ */
+#include "config.h"
+#include "services/captive.h"
+#include "services/modstack.h"
+#include "iterator/iter_delegpt.h"
+#include "iterator/iter_utils.h"
+#include "util/module.h"
+#include "util/net_help.h"
+#include "util/regional.h"
+#include "util/log.h"
+#include "util/data/packed_rrset.h"
+#include "sldns/sbuffer.h"
+
+struct captive*
+captive_create(void)
+{
+	struct captive* c = (struct captive*)calloc(1, sizeof(*c));
+	if(!c)
+		return NULL;
+	lock_basic_init(&c->lock);
+	return c;
+}
+
+void
+captive_delete(struct captive* c)
+{
+	if(!c)
+		return;
+	lock_basic_destroy(&c->lock);
+	free(c);
+}
+
+/** loopback: 127.0.0.0/8, ::1, and ::ffff:127.0.0.0/104 */
+static int
+captive_addr_loopback(struct sockaddr_storage* addr, socklen_t len)
+{
+	if(addr->ss_family == AF_INET &&
+		len >= (socklen_t)sizeof(struct sockaddr_in)) {
+		uint8_t* a = (uint8_t*)&((struct sockaddr_in*)addr)->sin_addr;
+		return a[0] == 127;
+	}
+	if(addr->ss_family == AF_INET6 &&
+		len >= (socklen_t)sizeof(struct sockaddr_in6)) {
+		uint8_t* a = (uint8_t*)&((struct sockaddr_in6*)addr)->sin6_addr;
+		static const uint8_t one[16] = {0,0,0,0, 0,0,0,0, 0,0,0,0,
+			0,0,0,1};
+		static const uint8_t map[12] = {0,0,0,0, 0,0,0,0, 0,0,0xff,0xff};
+		return memcmp(a, one, 16) == 0 ||
+			(memcmp(a, map, 12) == 0 && a[12] == 127);
+	}
+	return 0;
+}
+
+/** multicast: 224.0.0.0/4, ff00::/8 */
+static int
+captive_addr_multicast(struct sockaddr_storage* addr, socklen_t len)
+{
+	if(addr->ss_family == AF_INET &&
+		len >= (socklen_t)sizeof(struct sockaddr_in)) {
+		uint8_t* a = (uint8_t*)&((struct sockaddr_in*)addr)->sin_addr;
+		return (a[0]&0xf0) == 0xe0;
+	}
+	if(addr->ss_family == AF_INET6 &&
+		len >= (socklen_t)sizeof(struct sockaddr_in6)) {
+		uint8_t* a = (uint8_t*)&((struct sockaddr_in6*)addr)->sin6_addr;
+		return a[0] == 0xff;
+	}
+	return 0;
+}
+
+/** a port after '@': a number from 1 to 65535. The address parser
+ * would take any text there, and cut a number above 65535 to 16 bits */
+static int
+captive_port_ok(const char* p)
+{
+	long port = 0;
+	const char* d;
+	if(*p == 0)
+		return 0;
+	for(d = p; *d; d++) {
+		if(*d < '0' || *d > '9' || d-p >= 5)
+			return 0;
+		port = port*10 + (*d - '0');
+	}
+	return port >= 1 && port <= 65535;
+}
+
+enum captive_cmd
+captive_parse(char* str, int no_localhost, struct captive_args* a,
+	char* err, size_t errlen)
+{
+	char* p = str, *tok, *end, *at;
+	long secs;
+	memset(a, 0, sizeof(*a));
+	if(err && errlen > 0)
+		err[0] = 0;
+	while(*p == ' ' || *p == '\t')
+		p++;
+	if(*p == 0)
+		return captive_cmd_show;
+	tok = p;
+	while(*p && *p != ' ' && *p != '\t')
+		p++;
+	if(*p)
+		*p++ = 0;
+	while(*p == ' ' || *p == '\t')
+		p++;
+	if(strcmp(tok, "off") == 0) {
+		if(*p) {
+			snprintf(err, errlen, "error: captive off takes no "
+				"arguments");
+			return captive_cmd_error;
+		}
+		return captive_cmd_off;
+	}
+	if(*tok < '0' || *tok > '9') {
+		snprintf(err, errlen, "error: expected captive SECS ADDR "
+			"[ADDR ...], captive off, or captive");
+		return captive_cmd_error;
+	}
+	secs = strtol(tok, &end, 10);
+	if(*end != 0 || secs < 1 || secs > CAPTIVE_MAX_SECS) {
+		snprintf(err, errlen, "error: SECS must be a number from 1 "
+			"to %d", CAPTIVE_MAX_SECS);
+		return captive_cmd_error;
+	}
+	a->secs = (int)secs;
+	while(*p) {
+		tok = p;
+		while(*p && *p != ' ' && *p != '\t')
+			p++;
+		if(*p)
+			*p++ = 0;
+		while(*p == ' ' || *p == '\t')
+			p++;
+		if(a->num >= CAPTIVE_MAX_ADDRS) {
+			snprintf(err, errlen, "error: at most %d addresses",
+				CAPTIVE_MAX_ADDRS);
+			return captive_cmd_error;
+		}
+		if((at = strchr(tok, '@')) != NULL && !captive_port_ok(at+1)) {
+			snprintf(err, errlen, "error: bad port, not from 1 to "
+				"65535: %s", tok);
+			return captive_cmd_error;
+		}
+		/* addresses only: no host name, no #tls-auth-name. The
+		 * resolver of a login network cannot be authenticated */
+		if(strchr(tok, '#') || !extstrtoaddr(tok, &a->addr[a->num],
+			&a->addrlen[a->num], UNBOUND_DNS_PORT)) {
+			snprintf(err, errlen, "error: not an IP address: %s",
+				tok);
+			return captive_cmd_error;
+		}
+		if(addr_is_any(&a->addr[a->num], a->addrlen[a->num]) ||
+			captive_addr_multicast(&a->addr[a->num],
+			a->addrlen[a->num]) || (no_localhost &&
+			captive_addr_loopback(&a->addr[a->num],
+			a->addrlen[a->num]))) {
+			snprintf(err, errlen, "error: address not allowed: "
+				"%s", tok);
+			return captive_cmd_error;
+		}
+		a->num++;
+	}
+	if(a->num == 0) {
+		snprintf(err, errlen, "error: captive SECS needs an address");
+		return captive_cmd_error;
+	}
+	return captive_cmd_set;
+}
+
+const char*
+captive_unsupported_module(struct module_stack* mods)
+{
+	static const char* names[] = {"dns64", "subnetcache", "cachedb",
+		NULL};
+	int i;
+	for(i=0; names[i]; i++) {
+		if(modstack_find(mods, names[i]) != -1)
+			return names[i];
+	}
+	return NULL;
+}
+
+/** the state is in effect. Lock held */
+static int
+captive_on_locked(struct captive* c, time_t now)
+{
+	return c->on && now < c->until;
+}
+
+/** the addresses are those of the state, in the same order, also the
+ * scope of a link-local IPv6 address. Lock held */
+static int
+captive_same_addrs(struct captive* c, struct captive_args* a)
+{
+	int i;
+	if(c->num != a->num)
+		return 0;
+	for(i=0; i<a->num; i++) {
+		if(sockaddr_cmp_scopeid(&c->addr[i], c->addrlen[i],
+			&a->addr[i], a->addrlen[i]) != 0)
+			return 0;
+	}
+	return 1;
+}
+
+enum captive_change
+captive_set(struct captive* c, struct captive_args* a, time_t now)
+{
+	enum captive_change r;
+	int i;
+	lock_basic_lock(&c->lock);
+	if(!captive_on_locked(c, now)) {
+		/* also after a lease that ran out: a new session */
+		r = captive_entered;
+		c->gen++;
+		c->on = 1;
+		c->since = now;
+		c->asked = 0;
+		c->held = 0;
+	} else if(captive_same_addrs(c, a)) {
+		r = captive_renewed;
+	} else {
+		/* a lookup sent to the old addresses ends at its next send */
+		r = captive_replaced;
+		c->gen++;
+	}
+	c->num = a->num;
+	for(i=0; i<a->num; i++) {
+		memmove(&c->addr[i], &a->addr[i], a->addrlen[i]);
+		c->addrlen[i] = a->addrlen[i];
+	}
+	c->until = now + a->secs;
+	lock_basic_unlock(&c->lock);
+	return r;
+}
+
+int
+captive_leave(struct captive* c, time_t now)
+{
+	int r;
+	lock_basic_lock(&c->lock);
+	r = captive_on_locked(c, now);
+	c->on = 0;
+	lock_basic_unlock(&c->lock);
+	return r;
+}
+
+int
+captive_active(struct captive* c, time_t now, unsigned int* gen)
+{
+	int r;
+	lock_basic_lock(&c->lock);
+	r = captive_on_locked(c, now);
+	if(gen)
+		*gen = c->gen;
+	lock_basic_unlock(&c->lock);
+	return r;
+}
+
+struct delegpt*
+captive_delegpt(struct captive* c, time_t now, struct regional* region,
+	unsigned int* gen)
+{
+	struct sockaddr_storage addr[CAPTIVE_MAX_ADDRS];
+	socklen_t addrlen[CAPTIVE_MAX_ADDRS];
+	struct delegpt* dp;
+	int i, num;
+	lock_basic_lock(&c->lock);
+	if(!captive_on_locked(c, now)) {
+		lock_basic_unlock(&c->lock);
+		return NULL;
+	}
+	*gen = c->gen;
+	num = c->num;
+	for(i=0; i<num; i++) {
+		memmove(&addr[i], &c->addr[i], c->addrlen[i]);
+		addrlen[i] = c->addrlen[i];
+	}
+	lock_basic_unlock(&c->lock);
+	/* a forward of the root zone, in plain DNS */
+	if(!(dp = delegpt_create(region)))
+		return NULL;
+	if(!delegpt_set_name(dp, region, (uint8_t*)"\000"))
+		return NULL;
+	for(i=0; i<num; i++) {
+		if(!delegpt_add_addr(dp, region, &addr[i], addrlen[i], 0, 0,
+			NULL, -1, NULL))
+			return NULL;
+	}
+	dp->has_parent_side_NS = 1;
+	return dp;
+}
+
+void
+captive_count(struct captive* c, int held)
+{
+	lock_basic_lock(&c->lock);
+	if(held)
+		c->held++;
+	else	c->asked++;
+	lock_basic_unlock(&c->lock);
+}
+
+void
+captive_status(struct captive* c, time_t now, char* buf, size_t len)
+{
+	size_t n;
+	int i;
+	lock_basic_lock(&c->lock);
+	if(!captive_on_locked(c, now)) {
+		lock_basic_unlock(&c->lock);
+		snprintf(buf, len, "captive: off");
+		return;
+	}
+	n = (size_t)snprintf(buf, len, "captive: on");
+	for(i=0; i<c->num && n < len; i++) {
+		char a[128];
+		int port = ntohs(((struct sockaddr_in*)&c->addr[i])->sin_port);
+		addr_to_str(&c->addr[i], c->addrlen[i], a, sizeof(a));
+		if(addr_is_ip6(&c->addr[i], c->addrlen[i]) &&
+			((struct sockaddr_in6*)&c->addr[i])->sin6_scope_id != 0) {
+			/* the scope as a number, which the command takes */
+			size_t l = strlen(a);
+			snprintf(a+l, sizeof(a)-l, "%%%u", (unsigned)
+				((struct sockaddr_in6*)&c->addr[i])->sin6_scope_id);
+		}
+		if(port != UNBOUND_DNS_PORT)
+			n += (size_t)snprintf(buf+n, len-n, " %s@%d", a, port);
+		else	n += (size_t)snprintf(buf+n, len-n, " %s", a);
+	}
+	if(n < len)
+		snprintf(buf+n, len-n, ", %d s left, %u asked, %u held",
+			(int)(c->until - now), (unsigned)c->asked,
+			(unsigned)c->held);
+	lock_basic_unlock(&c->lock);
+}
+
+int
+captive_default_upstream(struct module_env* env, struct query_info* qinfo)
+{
+	struct iter_upstream up;
+	iter_stub_fwd_upstream_env(env, qinfo, 0, NULL, &up);
+	return up.key == 0;
+}

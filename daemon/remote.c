@@ -72,6 +72,7 @@
 #include "services/cache/infra.h"
 #include "services/mesh.h"
 #include "services/cache_refresh.h"
+#include "services/captive.h"
 #include "services/localzone.h"
 #include "services/authzone.h"
 #include "adblock/adblock.h"
@@ -2480,6 +2481,50 @@ do_flush_requestlist(RES* ssl, struct worker* worker)
 	send_ok(ssl);
 }
 
+/** the captive command: cafe mode. Not distributed: the state is one for
+ * all threads; it runs on the thread of the control connection */
+static void
+do_captive(RES* ssl, struct worker* worker, char* arg)
+{
+	struct captive_args a;
+	char buf[512];
+	if(!worker->env.captive) {
+		(void)ssl_printf(ssl, "error: no cafe mode state\n");
+		return;
+	}
+#ifdef THREADS_DISABLED
+	if(worker->daemon->num > 1) {
+		/* a state in one process does not reach the others */
+		(void)ssl_printf(ssl, "error: captive needs threads; the "
+			"workers run as processes\n");
+		return;
+	}
+#endif
+	switch(captive_parse(arg, worker->env.cfg->donotquery_localhost, &a,
+		buf, sizeof(buf))) {
+	case captive_cmd_show:
+		captive_status(worker->env.captive, *worker->env.now, buf,
+			sizeof(buf));
+		(void)ssl_printf(ssl, "%s\n", buf);
+		return;
+	case captive_cmd_off:
+		(void)worker_captive_off(worker);
+		send_ok(ssl);
+		return;
+	case captive_cmd_set:
+		if(!worker_captive_set(worker, &a, buf, sizeof(buf))) {
+			(void)ssl_printf(ssl, "%s\n", buf);
+			return;
+		}
+		send_ok(ssl);
+		return;
+	case captive_cmd_error:
+	default:
+		(void)ssl_printf(ssl, "%s\n", buf);
+		return;
+	}
+}
+
 /** callback to delete rrsets in a zone */
 static void
 zone_del_rrset(struct lruhash_entry* e, void* arg)
@@ -4293,6 +4338,10 @@ execute_cmd(struct daemon_remote* rc, struct rc_state* s, RES* ssl, char* cmd,
 			return;
 		if(rc) distribute_cmd(rc, ssl, cmd);
 		do_flush_requestlist(ssl, worker);
+		return;
+	} else if(cmdcmp(p, "captive", 7)) {
+		/* never distributed */
+		do_captive(ssl, worker, skipwhite(p+7));
 		return;
 	} else if(cmdcmp(p, "cache_lookup", 12)) {
 		do_cache_lookup(ssl, worker, skipwhite(p+12));

@@ -179,6 +179,10 @@ usage(void)
 	printf("  forward [off | addr ...]	without arg show forward setup\n");
 	printf("				or off to turn off root forwarding\n");
 	printf("				or give list of ip addresses\n");
+	printf("  captive [SECS addr ... | off]	cafe mode: without arg show it,\n");
+	printf("				SECS (1-600) and the addresses of the\n");
+	printf("				network's resolver: enter or renew it,\n");
+	printf("				off: leave it\n");
 	printf("  ratelimit_list [+a]		list ratelimited domains\n");
 	printf("  ip_ratelimit_list [+a]	list ratelimited ip addresses\n");
 	printf("		+a		list all, also not ratelimited\n");

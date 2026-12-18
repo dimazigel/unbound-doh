@@ -1016,6 +1016,49 @@ scrub_sanitize_rr_length(sldns_buffer* pkt, struct msg_parse* msg,
 }
 
 /**
+ * Cafe mode: in an answer from the captive resolver, remove the A and AAAA
+ * records with a loopback or unspecified address (127.0.0.0/8, 0.0.0.0/8,
+ * ::1, ::, and the first two as IPv4-mapped IPv6, ::ffff:127.0.0.0/104 and
+ * ::ffff:0.0.0.0/104). They replace the private-address filter: a login
+ * page is often on a private address.
+ * @param pkt: the packet.
+ * @param rrset: an A or AAAA rrset.
+ * @return 1 if the rrset is empty now.
+ */
+static int
+captive_rrset_bad(sldns_buffer* pkt, struct rrset_parse* rrset)
+{
+	struct rr_parse* rr, *prev = NULL;
+	size_t len = rrset->type == LDNS_RR_TYPE_A ? 4 : 16;
+	for(rr = rrset->rr_first; rr; rr = rr->next) {
+		uint8_t* a = rr->ttl_data+4+2;
+		int bad;
+		if(sldns_read_uint16(rr->ttl_data+4) != len) {
+			prev = rr;
+			continue;
+		}
+		if(len == 4)
+			bad = (a[0] == 127 || a[0] == 0);
+		else	bad = (memcmp(a, "\000\000\000\000\000\000\000\000"
+				"\000\000\000\000\000\000\000", 15) == 0 &&
+				(a[15] == 0 || a[15] == 1)) ||
+				(memcmp(a, "\000\000\000\000\000\000\000\000"
+				"\000\000\377\377", 12) == 0 &&
+				(a[12] == 127 || a[12] == 0));
+		if(bad) {
+			if(msgparse_rrset_remove_rr("sanitize: removing a "
+				"loopback or unspecified address from the "
+				"captive resolver", pkt, rrset, prev, rr, NULL,
+				0))
+				return 1;
+			continue;
+		}
+		prev = rr;
+	}
+	return 0;
+}
+
+/**
  * Given a response event, remove suspect RRsets from the response.
  * "Suspect" rrsets are potentially poison. Note that this routine expects
  * the response to be in a "normalized" state -- that is, all "irrelevant"
@@ -1133,7 +1176,16 @@ scrub_sanitize(sldns_buffer* pkt, struct msg_parse* msg,
 			 * many drops of other people using rfc1918 space */
 			/* also do not remove entire rrset, unless all records
 			 * in it are bad */
-			if(priv_rrset_bad(ie->priv, pkt, rrset)) {
+			if(qstate && qstate->captive_used &&
+				rrset->type != LDNS_RR_TYPE_SVCB &&
+				rrset->type != LDNS_RR_TYPE_HTTPS) {
+				/* cafe mode: private addresses stay */
+				if(captive_rrset_bad(pkt, rrset)) {
+					remove_rrset(NULL, pkt, msg, prev,
+						&rrset);
+					continue;
+				}
+			} else if(priv_rrset_bad(ie->priv, pkt, rrset)) {
 				remove_rrset(NULL, pkt, msg, prev, &rrset);
 				continue;
 			}
@@ -1214,7 +1266,10 @@ scrub_sanitize(sldns_buffer* pkt, struct msg_parse* msg,
 			 * resolve the glue	*/
 			rrset->flags = PACKED_RRSET_UNVERIFIED_GLUE;
 			rrset->hash = pkt_hash_rrset(pkt, rrset->dname, rrset->type, rrset->rrset_class, rrset->flags);
-			store_rrset(pkt, msg, env, rrset);
+			/* cafe mode: nothing the captive resolver says is
+			 * stored */
+			if(!qstate || !qstate->captive_used)
+				store_rrset(pkt, msg, env, rrset);
 			remove_rrset("sanitize: storing potential "
 			"unverified glue reference RRset:", pkt, msg, prev, &rrset);
 			continue;

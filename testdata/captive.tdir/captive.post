@@ -1,0 +1,17 @@
+# #-- captive.post --#
+# source the master var file when it's there
+[ -f ../.tpkg.var.master ] && source ../.tpkg.var.master
+# source the test var file when it's there
+[ -f .tpkg.var.test ] && source .tpkg.var.test
+#
+# do your teardown here
+. ../common.sh
+kill_pid $FWD_PID
+kill_pid $CAFE_PID
+kill_pid $CORP_PID
+if kill -0 $UNBOUND_PID >/dev/null 2>&1; then
+	kill_pid $UNBOUND_PID
+fi
+if test -n "$UNBOUND2_PID" && kill -0 $UNBOUND2_PID >/dev/null 2>&1; then
+	kill_pid $UNBOUND2_PID
+fi

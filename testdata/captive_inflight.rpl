@@ -1,0 +1,106 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: entering drops the lookups under way on the thread of the command; the repeat goes to the captive resolver
+
+STEP 1 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		early.example. IN A
+ENTRY_END
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		early.example. IN A
+ENTRY_END
+; entering: the lookup on its way to the upstream is dropped, with no reply
+STEP 3 CAPTIVE 60 192.0.2.53
+STEP 4 CHECK_NO_OUT_QUERY
+STEP 5 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		early.example. IN A
+ENTRY_END
+STEP 6 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		early.example. IN A
+ENTRY_END
+STEP 7 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		early.example. IN A
+	SECTION ANSWER
+		early.example. 60 IN A 192.0.2.80
+ENTRY_END
+STEP 8 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		early.example. IN A
+	SECTION ANSWER
+		early.example. 10 IN A 192.0.2.80
+ENTRY_END
+; leaving drops the lookups that wait on the captive resolver, with no reply
+STEP 10 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		waiting.example. IN A
+ENTRY_END
+STEP 11 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		waiting.example. IN A
+ENTRY_END
+STEP 12 CAPTIVE off
+STEP 13 CHECK_NO_OUT_QUERY
+STEP 14 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		waiting.example. IN A
+ENTRY_END
+STEP 15 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		waiting.example. IN A
+ENTRY_END
+STEP 16 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		waiting.example. IN A
+	SECTION ANSWER
+		waiting.example. 300 IN A 192.0.2.6
+ENTRY_END
+STEP 17 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		waiting.example. IN A
+	SECTION ANSWER
+		waiting.example. 300 IN A 192.0.2.6
+ENTRY_END
+SCENARIO_END

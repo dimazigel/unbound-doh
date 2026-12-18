@@ -61,6 +61,7 @@
 #include "services/authzone.h"
 #include "adblock/adblock.h"
 #include "services/cache_refresh.h"
+#include "services/captive.h"
 #include "adblock/adb_regex.h"
 #include "services/mesh.h"
 #include "services/localzone.h"
@@ -874,7 +875,23 @@ answer_from_cache(struct worker* worker, struct query_info* qinfo,
 	int has_cd_bit = (flags&BIT_CD);
 	int must_validate = (!has_cd_bit || worker->env.cfg->ignore_cd)
 		&& worker->env.need_to_validate;
+	int captive = 0;
 	*partial_repp = NULL;  /* avoid accidental further pass */
+
+	/* cafe mode (unbound-control captive): read only for an expired
+	 * entry or one that is not NOERROR */
+	if(worker->env.captive && (TTL_IS_EXPIRED(rep->ttl, timenow) ||
+		FLAGS_GET_RCODE(rep->flags) != LDNS_RCODE_NOERROR)) {
+		captive = captive_active(worker->env.captive, timenow, NULL);
+		/* a cached NXDOMAIN or failure is no answer for a client's
+		 * question; the iterator sends it to the captive resolver if
+		 * the name is of the default upstream, and answers from the
+		 * cache otherwise */
+		if(captive && (flags&BIT_RD) &&
+			(FLAGS_GET_RCODE(rep->flags) == LDNS_RCODE_NXDOMAIN ||
+			FLAGS_GET_RCODE(rep->flags) == LDNS_RCODE_SERVFAIL))
+			return 0;
+	}
 
 	/* Check TTL */
 	if(TTL_IS_EXPIRED(rep->ttl, timenow)) {
@@ -883,9 +900,11 @@ answer_from_cache(struct worker* worker, struct query_info* qinfo,
 			/* if serve-expired-client-timeout is set, serve
 			 * an expired record without attempting recursion
 			 * if the serve_expired_norec_ttl is set for the record
-			 * as we know that recursion is currently failing. */
+			 * as we know that recursion is currently failing.
+			 * In cafe mode a cached answer wins at once: the
+			 * lookup would go to the captive resolver */
 			(!worker->env.cfg->serve_expired_client_timeout ||
-			 timenow < rep->serve_expired_norec_ttl)
+			 timenow < rep->serve_expired_norec_ttl || captive)
 #ifdef USE_CACHEDB
 			&& !(worker->env.cachedb_enabled &&
 			  worker->env.cfg->cachedb_check_when_serve_expired)
@@ -2404,6 +2423,62 @@ void worker_cache_refresh_kick(struct worker* worker)
 	tv.tv_usec = (int)((ms % 1000) * 1000);
 #endif
 	comm_timer_set(worker->refresh_timer, &tv);
+}
+
+int worker_captive_set(struct worker* worker, struct captive_args* a,
+	char* err, size_t errlen)
+{
+	time_t now = *worker->env.now;
+	enum captive_change ch;
+	const char* m;
+	char buf[512];
+	if(!worker->env.captive) {
+		snprintf(err, errlen, "error: no cafe mode state");
+		return 0;
+	}
+	if((m = captive_unsupported_module(&worker->env.mesh->mods))) {
+		snprintf(err, errlen, "error: captive mode does not support "
+			"the %s module", m);
+		return 0;
+	}
+	/* the hold first: the refreshes in flight are released as aborted
+	 * before the request list goes */
+	if(worker->env.cache_refresh)
+		cache_refresh_hold(worker->env.cache_refresh, now + a->secs,
+			now);
+	ch = captive_set(worker->env.captive, a, now);
+	if(ch == captive_entered)
+		mesh_delete_all(worker->env.mesh);
+	captive_status(worker->env.captive, now, buf, sizeof(buf));
+	if(ch == captive_renewed)
+		verbose(VERB_ALGO, "captive: renewed, %s", buf);
+	else	verbose(VERB_OPS, "captive: %s, %s", ch == captive_entered ?
+			"entered" : "addresses replaced", buf);
+	return 1;
+}
+
+int worker_captive_off(struct worker* worker)
+{
+	time_t now = *worker->env.now;
+	if(!worker->env.captive ||
+		!captive_active(worker->env.captive, now, NULL)) {
+		/* off, or its lease ran out: nothing is dropped or
+		 * cleared; a lapsed state is marked off */
+		if(worker->env.captive)
+			(void)captive_leave(worker->env.captive, now);
+		return 0;
+	}
+	mesh_delete_all(worker->env.mesh);
+	(void)captive_leave(worker->env.captive, now);
+	slabhash_clear(worker->env.infra_cache->hosts);
+	if(worker->env.cache_refresh) {
+		cache_refresh_hold(worker->env.cache_refresh, 0, now);
+		(void)cache_refresh_servers_flushed(worker->env.cache_refresh,
+			now);
+		worker_cache_refresh_kick(worker);
+	}
+	verbose(VERB_OPS, "captive: left");
+	return 1;
 }
 
 void worker_probe_timer_cb(void* arg)

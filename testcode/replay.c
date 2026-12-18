@@ -392,6 +392,15 @@ replay_moment_read(char* remain, FILE* in, const char* name,
 		mom->string = strdup(m);
 		if(!mom->string) fatal_exit("out of memory");
 		if(!mom->variable) fatal_exit("out of memory");
+	} else if(parse_keyword(&remain, "CAPTIVE_STATE")) {
+		mom->evt_type = repevt_captive_state;
+		read_rest_string(&remain, mom);
+	} else if(parse_keyword(&remain, "CAPTIVE")) {
+		mom->evt_type = repevt_captive;
+		read_rest_string(&remain, mom);
+	} else if(parse_keyword(&remain, "CHECK_CAPTIVE")) {
+		mom->evt_type = repevt_check_captive;
+		read_rest_string(&remain, mom);
 	} else if(parse_keyword(&remain, "FLUSH_INFRA")) {
 		mom->evt_type = repevt_flush_infra;
 	} else if(parse_keyword(&remain, "FLUSH_MESSAGE")) {

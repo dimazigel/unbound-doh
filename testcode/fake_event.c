@@ -69,6 +69,7 @@
 #include "daemon/daemon.h"
 #include "daemon/worker.h"
 #include "services/cache_refresh.h"
+#include "services/captive.h"
 #include "iterator/iter_fwd.h"
 #include "iterator/iter_delegpt.h"
 #include "iterator/iter_utils.h"
@@ -177,6 +178,9 @@ repevt_string(enum replay_event_type t)
 		return "CACHE_REFRESH_FORWARD_REMOVE";
 	case repevt_check_refresh_group: return "CHECK_REFRESH_GROUP";
 	case repevt_check_refresh_stat: return "CHECK_REFRESH_STAT";
+	case repevt_captive: return "CAPTIVE";
+	case repevt_captive_state: return "CAPTIVE_STATE";
+	case repevt_check_captive: return "CHECK_CAPTIVE";
 	default:		 return "UNKNOWN";
 	}
 }
@@ -873,6 +877,63 @@ do_flush_infra_all(struct replay_runtime* runtime)
 	}
 }
 
+/** cafe mode: the captive command on worker 0, with the parser and the
+ * routines of unbound-control captive; with state_only, only the shared
+ * state changes, as another thread sees it */
+static void
+do_captive(struct replay_runtime* runtime, struct replay_moment* mom,
+	int state_only)
+{
+	struct daemon* d = runtime->daemon;
+	struct captive_args a;
+	char args[1024], err[256];
+	struct worker* w;
+	if(!d || d->num < 1 || !d->workers || !d->captive)
+		fatal_exit("testbound: STEP %d CAPTIVE: no daemon",
+			mom->time_step);
+	w = d->workers[0];
+	(void)strlcpy(args, mom->string?mom->string:"", sizeof(args));
+	log_info("testbound: captive%s %s", state_only?" (state only)":"",
+		args);
+	switch(captive_parse(args, w->env.cfg->donotquery_localhost, &a, err,
+		sizeof(err))) {
+	case captive_cmd_set:
+		/* a refusal (an unsupported module) is logged; the steps
+		 * after it check the state */
+		if(state_only)
+			(void)captive_set(d->captive, &a, runtime->now_secs);
+		else if(!worker_captive_set(w, &a, err, sizeof(err)))
+			log_info("testbound: captive refused: %s", err);
+		break;
+	case captive_cmd_off:
+		if(state_only)
+			(void)captive_leave(d->captive, runtime->now_secs);
+		else	(void)worker_captive_off(w);
+		break;
+	case captive_cmd_show:
+	case captive_cmd_error:
+	default:
+		fatal_exit("testbound: STEP %d CAPTIVE %s: %s", mom->time_step,
+			mom->string?mom->string:"", err[0]?err:"no change");
+	}
+}
+
+/** cafe mode: check the state line */
+static void
+do_check_captive(struct replay_runtime* runtime, struct replay_moment* mom)
+{
+	struct daemon* d = runtime->daemon;
+	char buf[512];
+	if(!d || !d->captive || !mom->string)
+		fatal_exit("testbound: STEP %d CHECK_CAPTIVE: no daemon or "
+			"no text", mom->time_step);
+	captive_status(d->captive, runtime->now_secs, buf, sizeof(buf));
+	log_info("testbound: CHECK_CAPTIVE %s", buf);
+	if(strncmp(buf, mom->string, strlen(mom->string)) != 0)
+		fatal_exit("testbound: STEP %d CHECK_CAPTIVE: got '%s', "
+			"wanted '%s'", mom->time_step, buf, mom->string);
+}
+
 /** check the counts of answers served expired, by how long past their
  * expiry: worker 0 (the cache path) plus its mesh (the client timeout
  * path), as the num.expired.over_* statistics add them */
@@ -1289,6 +1350,18 @@ do_moment_and_advance(struct replay_runtime* runtime)
 		break;
 	case repevt_flush_infra:
 		do_flush_infra_all(runtime);
+		advance_moment(runtime);
+		break;
+	case repevt_captive:
+		do_captive(runtime, runtime->now, 0);
+		advance_moment(runtime);
+		break;
+	case repevt_captive_state:
+		do_captive(runtime, runtime->now, 1);
+		advance_moment(runtime);
+		break;
+	case repevt_check_captive:
+		do_check_captive(runtime, runtime->now);
 		advance_moment(runtime);
 		break;
 	case repevt_flush_message:

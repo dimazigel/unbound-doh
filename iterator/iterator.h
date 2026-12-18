@@ -496,6 +496,10 @@ struct iter_qstate {
 	} fail_addr;
 	/** which fail_addr, 0 is nothing, 4 or 6 */
 	int fail_addr_type;
+	/** cafe mode: the delegation point of the captive resolver this
+	 * lookup was given, or NULL. A lookup that asked it may send only
+	 * to it, and only there is TLS left out */
+	struct delegpt* captive_dp;
 };
 
 /**

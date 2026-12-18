@@ -1,0 +1,96 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: a cached CNAME is followed to the captive resolver; the answer has TTL 10, the cached CNAME keeps its own
+
+STEP 1 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example. IN CNAME
+ENTRY_END
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		www.example. IN CNAME
+ENTRY_END
+STEP 3 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example. IN CNAME
+	SECTION ANSWER
+		www.example. 3600 IN CNAME cdn.example.
+ENTRY_END
+STEP 4 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example. IN CNAME
+	SECTION ANSWER
+		www.example. 3600 IN CNAME cdn.example.
+ENTRY_END
+STEP 5 TIME_PASSES ELAPSE 10
+STEP 6 CAPTIVE 60 192.0.2.53
+STEP 7 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example. IN A
+ENTRY_END
+STEP 8 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		cdn.example. IN A
+ENTRY_END
+STEP 9 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		cdn.example. IN A
+	SECTION ANSWER
+		cdn.example. 3600 IN A 192.0.2.80
+ENTRY_END
+STEP 10 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example. IN A
+	SECTION ANSWER
+		www.example. 10 IN CNAME cdn.example.
+		cdn.example. 10 IN A 192.0.2.80
+ENTRY_END
+STEP 11 CAPTIVE off
+STEP 12 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example. IN CNAME
+ENTRY_END
+STEP 13 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example. IN CNAME
+	SECTION ANSWER
+		www.example. 3590 IN CNAME cdn.example.
+ENTRY_END
+STEP 14 CHECK_NO_OUT_QUERY
+SCENARIO_END

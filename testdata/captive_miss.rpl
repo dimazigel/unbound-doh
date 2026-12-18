@@ -1,0 +1,137 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: a miss goes to the captive resolver; its answer is not stored and its TTL is capped; after leaving the upstream is asked again
+
+; 198.51.100.1 is the default upstream (the root forward), 192.0.2.53 the
+; resolver of the network with the login page.
+STEP 1 CHECK_CAPTIVE captive: off
+STEP 2 CAPTIVE 60 192.0.2.53
+STEP 3 CHECK_CAPTIVE captive: on 192.0.2.53, 60 s left, 0 asked, 0 held
+; a miss is asked at the captive resolver; the answer has TTL 10, no AD
+STEP 10 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		login.example. IN A
+ENTRY_END
+STEP 11 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		login.example. IN A
+ENTRY_END
+STEP 12 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		login.example. IN A
+	SECTION ANSWER
+		login.example. 3600 IN A 192.0.2.80
+ENTRY_END
+STEP 13 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		login.example. IN A
+	SECTION ANSWER
+		login.example. 10 IN A 192.0.2.80
+ENTRY_END
+STEP 14 CHECK_CAPTIVE captive: on 192.0.2.53, 60 s left, 1 asked, 0 held
+; asked again: it was not stored, the captive resolver is asked again
+STEP 20 TIME_PASSES ELAPSE 1
+STEP 21 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		login.example. IN A
+ENTRY_END
+STEP 22 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		login.example. IN A
+ENTRY_END
+STEP 23 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		login.example. IN A
+	SECTION ANSWER
+		login.example. 3600 IN A 192.0.2.80
+ENTRY_END
+STEP 24 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		login.example. IN A
+	SECTION ANSWER
+		login.example. 10 IN A 192.0.2.80
+ENTRY_END
+STEP 25 CHECK_CAPTIVE captive: on 192.0.2.53, 59 s left, 2 asked, 0 held
+; leave: the question goes to the default upstream, nothing was kept
+STEP 30 CAPTIVE off
+STEP 31 CHECK_CAPTIVE captive: off
+STEP 32 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		login.example. IN A
+ENTRY_END
+STEP 33 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		login.example. IN A
+ENTRY_END
+STEP 34 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		login.example. IN A
+	SECTION ANSWER
+		login.example. 300 IN A 192.0.2.1
+ENTRY_END
+STEP 35 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		login.example. IN A
+	SECTION ANSWER
+		login.example. 300 IN A 192.0.2.1
+ENTRY_END
+; that answer is stored as usual
+STEP 40 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		login.example. IN A
+ENTRY_END
+STEP 41 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		login.example. IN A
+	SECTION ANSWER
+		login.example. 300 IN A 192.0.2.1
+ENTRY_END
+STEP 42 CHECK_NO_OUT_QUERY
+SCENARIO_END

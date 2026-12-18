@@ -1,0 +1,336 @@
+/*
+ * testcode/unitcaptive.c - unit test for the cafe mode state.
+ *
+ * Copyright (c) 2026, NLnet Labs. All rights reserved.
+ *
+ * This software is open source.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ *
+ * Redistributions of source code must retain the above copyright notice,
+ * this list of conditions and the following disclaimer.
+ *
+ * Redistributions in binary form must reproduce the above copyright notice,
+ * this list of conditions and the following disclaimer in the documentation
+ * and/or other materials provided with the distribution.
+ *
+ * Neither the name of the NLNET LABS nor the names of its contributors may
+ * be used to endorse or promote products derived from this software without
+ * specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+ * A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+ * HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+ * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
+ * TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+ * LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+ * NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+ * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+/**
+ * \file
+ * Calls the cafe mode tests (services/captive.c): the parser of the
+ * captive command, enter, renew, replace, leave, the lease, the status
+ * line and the modules it refuses.
+ */
+#include "config.h"
+#include "testcode/unitmain.h"
+#include "services/captive.h"
+#include "services/modstack.h"
+#include "util/module.h"
+#include "iterator/iter_delegpt.h"
+#include "util/log.h"
+#include "util/net_help.h"
+#include "util/regional.h"
+
+/** parse a copy of the arguments */
+static enum captive_cmd
+parse(const char* str, int no_localhost, struct captive_args* a)
+{
+	char buf[512], err[256];
+	enum captive_cmd r;
+	(void)strlcpy(buf, str, sizeof(buf));
+	r = captive_parse(buf, no_localhost, a, err, sizeof(err));
+	if(r == captive_cmd_error)
+		unit_assert(strncmp(err, "error", 5) == 0);
+	else	unit_assert(err[0] == 0);
+	return r;
+}
+
+/** the parser of the command */
+static void
+parse_test(void)
+{
+	struct captive_args a;
+	char s[64];
+	unit_show_feature("captive command arguments");
+	unit_assert(parse("", 1, &a) == captive_cmd_show);
+	unit_assert(parse("  ", 1, &a) == captive_cmd_show);
+	unit_assert(parse("off", 1, &a) == captive_cmd_off);
+	unit_assert(parse(" off ", 1, &a) == captive_cmd_off);
+	unit_assert(parse("off 192.0.2.1", 1, &a) == captive_cmd_error);
+	unit_assert(parse("on", 1, &a) == captive_cmd_error);
+	/* SECS from 1 to 600 */
+	unit_assert(parse("60 192.0.2.1", 1, &a) == captive_cmd_set);
+	unit_assert(a.secs == 60 && a.num == 1);
+	unit_assert(parse("1 192.0.2.1", 1, &a) == captive_cmd_set &&
+		a.secs == 1);
+	unit_assert(parse("600 192.0.2.1", 1, &a) == captive_cmd_set &&
+		a.secs == 600);
+	unit_assert(parse("0 192.0.2.1", 1, &a) == captive_cmd_error);
+	unit_assert(parse("601 192.0.2.1", 1, &a) == captive_cmd_error);
+	unit_assert(parse("-5 192.0.2.1", 1, &a) == captive_cmd_error);
+	unit_assert(parse("60s 192.0.2.1", 1, &a) == captive_cmd_error);
+	unit_assert(parse("99999999999999999999 192.0.2.1", 1, &a) ==
+		captive_cmd_error);
+	unit_assert(parse("60", 1, &a) == captive_cmd_error);
+	/* addresses only, at most four */
+	unit_assert(parse("60 192.0.2.1 198.51.100.1 2001:db8::1 "
+		"192.0.2.2", 1, &a) == captive_cmd_set && a.num == 4);
+	unit_assert(parse("60 192.0.2.1 198.51.100.1 2001:db8::1 "
+		"192.0.2.2 192.0.2.3", 1, &a) == captive_cmd_error);
+	unit_assert(parse("60 resolver.example.com", 1, &a) ==
+		captive_cmd_error);
+	unit_assert(parse("60 192.0.2.1#dns.example.com", 1, &a) ==
+		captive_cmd_error);
+	unit_assert(parse("60 192.0.2.1@5353", 1, &a) == captive_cmd_set);
+	unit_assert(ntohs(((struct sockaddr_in*)&a.addr[0])->sin_port) ==
+		5353);
+	unit_assert(parse("60 192.0.2.1@65535", 1, &a) == captive_cmd_set);
+	unit_assert(ntohs(((struct sockaddr_in*)&a.addr[0])->sin_port) ==
+		65535);
+	unit_assert(parse("60 192.0.2.1@1", 1, &a) == captive_cmd_set);
+	/* a port out of range or not a number is refused, not cut */
+	unit_assert(parse("60 192.0.2.1@0", 1, &a) == captive_cmd_error);
+	unit_assert(parse("60 192.0.2.1@65536", 1, &a) == captive_cmd_error);
+	unit_assert(parse("60 192.0.2.1@70000", 1, &a) == captive_cmd_error);
+	unit_assert(parse("60 192.0.2.1@000053", 1, &a) == captive_cmd_error);
+	unit_assert(parse("60 192.0.2.1@", 1, &a) == captive_cmd_error);
+	unit_assert(parse("60 192.0.2.1@x", 1, &a) == captive_cmd_error);
+	unit_assert(parse("60 192.0.2.1@53x", 1, &a) == captive_cmd_error);
+	unit_assert(parse("60 192.0.2.1@-53", 1, &a) == captive_cmd_error);
+	unit_assert(parse("60 2001:db8::1@5353", 1, &a) == captive_cmd_set);
+	unit_assert(ntohs(((struct sockaddr_in6*)&a.addr[0])->sin6_port) ==
+		5353);
+	unit_assert(parse("60 fe80::1%1@5353", 1, &a) == captive_cmd_set);
+	unit_assert(ntohs(((struct sockaddr_in6*)&a.addr[0])->sin6_port) ==
+		5353);
+	unit_assert(parse("60 fe80::1%1@0", 1, &a) == captive_cmd_error);
+	unit_assert(parse("60 192.0.2.1", 1, &a) == captive_cmd_set);
+	unit_assert(ntohs(((struct sockaddr_in*)&a.addr[0])->sin_port) ==
+		UNBOUND_DNS_PORT);
+	unit_assert(parse("60 fe80::1%lo0", 1, &a) == captive_cmd_set ||
+		parse("60 fe80::1%1", 1, &a) == captive_cmd_set);
+	/* the unspecified address and multicast are never allowed */
+	unit_assert(parse("60 0.0.0.0", 0, &a) == captive_cmd_error);
+	unit_assert(parse("60 ::", 0, &a) == captive_cmd_error);
+	unit_assert(parse("60 224.0.0.251", 0, &a) == captive_cmd_error);
+	unit_assert(parse("60 ff02::fb", 0, &a) == captive_cmd_error);
+	/* loopback only with do-not-query-localhost: no */
+	unit_assert(parse("60 127.0.0.1", 1, &a) == captive_cmd_error);
+	unit_assert(parse("60 127.1.2.3", 1, &a) == captive_cmd_error);
+	unit_assert(parse("60 ::1", 1, &a) == captive_cmd_error);
+	unit_assert(parse("60 ::ffff:127.0.0.1", 1, &a) == captive_cmd_error);
+	unit_assert(parse("60 127.0.0.1@38953", 0, &a) == captive_cmd_set);
+	unit_assert(parse("60 ::1", 0, &a) == captive_cmd_set);
+	/* private addresses are allowed: a cafe's resolver has one */
+	unit_assert(parse("60 10.0.0.1", 1, &a) == captive_cmd_set);
+	/* the argument text is not changed for show */
+	(void)strlcpy(s, "", sizeof(s));
+	unit_assert(captive_parse(s, 1, &a, NULL, 0) == captive_cmd_show);
+}
+
+/** set from a string */
+static enum captive_change
+set(struct captive* c, const char* str, time_t now)
+{
+	struct captive_args a;
+	unit_assert(parse(str, 1, &a) == captive_cmd_set);
+	return captive_set(c, &a, now);
+}
+
+/** enter, renew, replace, leave, and the lease */
+static void
+state_test(void)
+{
+	struct captive* c = captive_create();
+	time_t now = 100000;
+	unsigned int g0, g1, g2, g;
+	char buf[512];
+	unit_show_feature("captive enter, renew, replace, leave");
+	unit_assert(c);
+	unit_assert(!captive_active(c, now, &g0));
+	captive_status(c, now, buf, sizeof(buf));
+	unit_assert(strcmp(buf, "captive: off") == 0);
+	/* leaving while off does nothing */
+	unit_assert(captive_leave(c, now) == 0);
+
+	/* enter */
+	unit_assert(set(c, "60 192.0.2.1", now) == captive_entered);
+	unit_assert(captive_active(c, now, &g1) && g1 != g0);
+	captive_status(c, now+13, buf, sizeof(buf));
+	unit_assert(strcmp(buf, "captive: on 192.0.2.1, 47 s left, "
+		"0 asked, 0 held") == 0);
+	captive_count(c, 0);
+	captive_count(c, 0);
+	captive_count(c, 1);
+	captive_status(c, now+13, buf, sizeof(buf));
+	unit_assert(strcmp(buf, "captive: on 192.0.2.1, 47 s left, "
+		"2 asked, 1 held") == 0);
+
+	/* the lease ends at exactly until */
+	unit_assert(captive_active(c, now+59, NULL));
+	unit_assert(!captive_active(c, now+60, NULL));
+	captive_status(c, now+60, buf, sizeof(buf));
+	unit_assert(strcmp(buf, "captive: off") == 0);
+
+	/* renew before the end: same generation, counters kept */
+	unit_assert(set(c, "60 192.0.2.1", now+50) == captive_renewed);
+	unit_assert(captive_active(c, now+109, &g) && g == g1);
+	unit_assert(!captive_active(c, now+110, NULL));
+	captive_status(c, now+100, buf, sizeof(buf));
+	unit_assert(strcmp(buf, "captive: on 192.0.2.1, 10 s left, "
+		"2 asked, 1 held") == 0);
+	/* a shorter lease is taken as given */
+	unit_assert(set(c, "5 192.0.2.1", now+100) == captive_renewed);
+	unit_assert(!captive_active(c, now+105, NULL));
+
+	/* after the lease ran out, the same command enters again: a new
+	 * generation, counters from zero */
+	unit_assert(set(c, "60 192.0.2.1", now+200) == captive_entered);
+	unit_assert(captive_active(c, now+200, &g2) && g2 != g1);
+	captive_status(c, now+200, buf, sizeof(buf));
+	unit_assert(strcmp(buf, "captive: on 192.0.2.1, 60 s left, "
+		"0 asked, 0 held") == 0);
+
+	/* other addresses replace the old: a new generation */
+	unit_assert(set(c, "60 192.0.2.1 198.51.100.1@5353", now+210) ==
+		captive_replaced);
+	unit_assert(captive_active(c, now+210, &g) && g != g2);
+	g2 = g;
+	captive_status(c, now+210, buf, sizeof(buf));
+	unit_assert(strcmp(buf, "captive: on 192.0.2.1 198.51.100.1@5353, "
+		"60 s left, 0 asked, 0 held") == 0);
+	/* the same set in another order is another list */
+	unit_assert(set(c, "60 198.51.100.1@5353 192.0.2.1", now+211) ==
+		captive_replaced);
+	unit_assert(captive_active(c, now+211, &g) && g != g2);
+	unit_assert(set(c, "60 198.51.100.1@5353 192.0.2.1", now+212) ==
+		captive_renewed);
+	/* the same link-local address on another interface replaces it; the
+	 * scope is printed as a number, in a form the command takes */
+	unit_assert(set(c, "60 fe80::1%1@5353", now+213) == captive_replaced);
+	unit_assert(captive_active(c, now+213, &g2));
+	captive_status(c, now+213, buf, sizeof(buf));
+	unit_assert(strcmp(buf, "captive: on fe80::1%1@5353, 60 s left, "
+		"0 asked, 0 held") == 0);
+	unit_assert(set(c, "60 fe80::1%2@5353", now+214) == captive_replaced);
+	unit_assert(captive_active(c, now+214, &g) && g != g2);
+	g2 = g;
+	unit_assert(set(c, "60 fe80::1%2@5353", now+215) == captive_renewed);
+	unit_assert(captive_active(c, now+215, &g) && g == g2);
+	captive_status(c, now+215, buf, sizeof(buf));
+	unit_assert(strcmp(buf, "captive: on fe80::1%2@5353, 60 s left, "
+		"0 asked, 0 held") == 0);
+
+	/* leave */
+	unit_assert(captive_leave(c, now+220) == 1);
+	unit_assert(!captive_active(c, now+220, NULL));
+	unit_assert(captive_leave(c, now+220) == 0);
+	/* a lease that ran out is not in effect: leaving does nothing */
+	unit_assert(set(c, "10 192.0.2.1", now+300) == captive_entered);
+	unit_assert(captive_leave(c, now+310) == 0);
+	captive_delete(c);
+	captive_delete(NULL);
+}
+
+/** the delegation point of the captive resolver */
+static void
+delegpt_test(void)
+{
+	struct captive* c = captive_create();
+	struct regional* region = regional_create();
+	struct delegpt* dp;
+	struct delegpt_addr* a;
+	unsigned int gen = 0, g;
+	time_t now = 5000;
+	int n = 0;
+	unit_show_feature("captive delegation point");
+	unit_assert(c && region);
+	unit_assert(captive_delegpt(c, now, region, &gen) == NULL);
+	unit_assert(set(c, "30 192.0.2.53 2001:db8::53", now) ==
+		captive_entered);
+	unit_assert(captive_active(c, now, &g));
+	dp = captive_delegpt(c, now, region, &gen);
+	unit_assert(dp && gen == g);
+	unit_assert(dp->namelen == 1 && dp->name[0] == 0);
+	unit_assert(!dp->ssl_upstream && !dp->tcp_upstream &&
+		!dp->https_upstream && dp->nslist == NULL);
+	for(a = dp->target_list; a; a = a->next_target)
+		n++;
+	unit_assert(n == 2 && dp->usable_list != NULL);
+	unit_assert(captive_delegpt(c, now+30, region, &gen) == NULL);
+	regional_destroy(region);
+	captive_delete(c);
+}
+
+/** whether cafe mode refuses a module stack of the given names; the
+ * name it refuses is copied to name */
+static int
+modules_unsupported(const char* list, char* name, size_t len)
+{
+	struct module_func_block blocks[8];
+	struct module_func_block* ptrs[8];
+	struct module_stack mods;
+	char buf[256], *p, *tok;
+	const char* r;
+	memset(blocks, 0, sizeof(blocks));
+	mods.num = 0;
+	mods.mod = ptrs;
+	(void)strlcpy(buf, list, sizeof(buf));
+	for(p = buf; mods.num < 8 && (tok = strtok(p, " ")) != NULL;
+		p = NULL) {
+		blocks[mods.num].name = tok;
+		ptrs[mods.num] = &blocks[mods.num];
+		mods.num++;
+	}
+	r = captive_unsupported_module(&mods);
+	if(r)
+		(void)strlcpy(name, r, len);
+	return r != NULL;
+}
+
+/** the modules cafe mode refuses */
+static void
+modules_test(void)
+{
+	char n[32];
+	unit_show_feature("captive modules");
+	unit_assert(!modules_unsupported("iterator", n, sizeof(n)));
+	unit_assert(!modules_unsupported("validator iterator", n, sizeof(n)));
+	unit_assert(!modules_unsupported("respip validator iterator", n,
+		sizeof(n)));
+	unit_assert(modules_unsupported("dns64 validator iterator", n,
+		sizeof(n)) && strcmp(n, "dns64") == 0);
+	unit_assert(modules_unsupported("subnetcache validator iterator", n,
+		sizeof(n)) && strcmp(n, "subnetcache") == 0);
+	unit_assert(modules_unsupported("validator cachedb iterator", n,
+		sizeof(n)) && strcmp(n, "cachedb") == 0);
+	unit_assert(modules_unsupported("cachedb iterator", n,
+		sizeof(n)) && strcmp(n, "cachedb") == 0);
+}
+
+void
+captive_test(void)
+{
+	unit_show_func("services/captive.c", "captive");
+	parse_test();
+	state_test();
+	delegpt_test();
+	modules_test();
+}

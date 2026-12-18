@@ -1,0 +1,78 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+auth-zone:
+	name: "az.example."
+	for-downstream: no
+	for-upstream: yes
+	fallback-enabled: no
+	zonemd-check: yes
+	zonefile:
+TEMPFILE_NAME captive_authzone_down.zone
+TEMPFILE_CONTENTS captive_authzone_down.zone
+az.example. 3600 IN SOA ns.az.example. host.az.example. 1 3600 600 86400 300
+az.example. 3600 IN NS ns.az.example.
+; a wrong ZONEMD: the zone fails its check and is not used
+az.example. 3600 IN ZONEMD 1 1 2 EFAA5B78B38AB1C45DE57B8167BCCE906451D0E72118E1F5E80B5F0C3CF04BFFC65D53C011185528EAD439D6F3A02F511961E090E5E4E0DFA013BD276D7AAAAA
+ns.az.example. 3600 IN A 192.0.2.98
+www.az.example. 3600 IN A 192.0.2.99
+TEMPFILE_END
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: a name of an auth zone for upstream that cannot answer and may not fall back goes to the captive resolver as any other miss; in the normal state it fails
+
+STEP 1 CAPTIVE 60 192.0.2.53
+STEP 2 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.az.example. IN A
+ENTRY_END
+STEP 3 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		www.az.example. IN A
+ENTRY_END
+STEP 4 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.az.example. IN A
+	SECTION ANSWER
+		www.az.example. 60 IN A 192.0.2.83
+ENTRY_END
+STEP 5 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.az.example. IN A
+	SECTION ANSWER
+		www.az.example. 10 IN A 192.0.2.83
+ENTRY_END
+STEP 6 CHECK_NO_OUT_QUERY
+STEP 7 CHECK_CAPTIVE captive: on 192.0.2.53, 60 s left, 1 asked, 0 held
+; in the normal state: SERVFAIL, nothing sent; nothing of the captive
+; resolver was stored
+STEP 10 CAPTIVE off
+STEP 11 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.az.example. IN A
+ENTRY_END
+STEP 12 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype rcode
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		www.az.example. IN A
+ENTRY_END
+STEP 13 CHECK_NO_OUT_QUERY
+SCENARIO_END

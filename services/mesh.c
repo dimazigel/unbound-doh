@@ -592,6 +592,10 @@ void mesh_new_client(struct mesh_area* mesh, struct query_info* qinfo,
 		if(unique)
 			mesh_state_make_unique(s);
 		s->s.rpz_passthru = rpz_passthru;
+		/* cafe mode: a client's question may go to the captive
+		 * resolver; one that joins another lookup does not change it */
+		if((qflags&BIT_RD))
+			s->s.captive_ok = 1;
 		/* copy the edns options we got from the front */
 		if(edns->opt_list_in) {
 			s->s.edns_opts_front_in = edns_opt_copy_region(edns->opt_list_in,
@@ -1746,8 +1750,9 @@ mesh_send_reply(struct mesh_state* m, int rcode, struct reply_info* rep,
 				&r->query_reply.client_addr,
 				r->query_reply.client_addrlen);
 			/* the table is keyed on the resolved name, after a
-			 * local alias, as the hot path counts it */
-			if(m->s.env->cache_refresh)
+			 * local alias, as the hot path counts it. An answer
+			 * of the captive resolver (cafe mode) leaves no mark */
+			if(m->s.env->cache_refresh && !m->s.captive_used)
 				cache_refresh_blocked(m->s.env->cache_refresh,
 					&m->s.qinfo, r->qflags);
 			b = adblock_blocked_reply(ab, &qi, &am, m->s.region,
@@ -2869,6 +2874,14 @@ mesh_serve_expired_callback(void* arg)
 			&& FLAGS_GET_RCODE(msg->rep->flags) != LDNS_RCODE_YXDOMAIN)) {
 			/* We don't care for cached failure answers at this
 			 * stage. */
+			return;
+		}
+		if(qstate->captive_used && FLAGS_GET_RCODE(msg->rep->flags)
+			!= LDNS_RCODE_NOERROR) {
+			/* cafe mode: the lookup asks the captive resolver
+			 * because a cached NXDOMAIN is no answer for it */
+			verbose(VERB_ALGO, "Serve expired: not a negative "
+				"answer in cafe mode");
 			return;
 		}
 		/* Reset these in case we pass a second time from here. */

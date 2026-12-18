@@ -94,5 +94,7 @@ void infra_test(void);
 void adblock_test(void);
 /** unit test for the cache refresher */
 void cache_refresh_test(void);
+/** unit test for the cafe mode state */
+void captive_test(void);
 
 #endif /* TESTCODE_UNITMAIN_H */

@@ -1,0 +1,137 @@
+; config options
+server:
+	module-config: "respip validator iterator"
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+
+rpz:
+	name: "rpz.test."
+	zonefile:
+TEMPFILE_NAME rpz.test
+TEMPFILE_CONTENTS rpz.test
+$ORIGIN test.
+rpz	3600	IN	SOA	ns1.rpz.test. hostmaster.rpz.test. (
+		1379078166 28800 7200 604800 7200 )
+	3600	IN	NS	ns1.rpz.test.
+$ORIGIN rpz.test.
+blocked.example	A	192.0.2.99
+TEMPFILE_END
+
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: an answer of the captive resolver that an RPZ policy finishes has its TTLs capped
+
+; normal state: mid.example CNAME blocked.example is cached
+STEP 1 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		mid.example. IN CNAME
+ENTRY_END
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		mid.example. IN CNAME
+ENTRY_END
+STEP 3 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		mid.example. IN CNAME
+	SECTION ANSWER
+		mid.example. 3600 IN CNAME blocked.example.
+ENTRY_END
+STEP 4 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype rcode
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		mid.example. IN CNAME
+ENTRY_END
+
+STEP 10 CAPTIVE 60 192.0.2.53
+
+; the CNAME target in the captive resolver's answer is an RPZ trigger
+; (the forged answer after a CNAME in a reply)
+STEP 20 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		login.example. IN A
+ENTRY_END
+STEP 30 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		login.example. IN A
+ENTRY_END
+STEP 40 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		login.example. IN A
+	SECTION ANSWER
+		login.example. 3600 IN CNAME blocked.example.
+ENTRY_END
+STEP 50 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA AA NOERROR
+	SECTION QUESTION
+		login.example. IN A
+	SECTION ANSWER
+		login.example. 10 IN CNAME blocked.example.
+		blocked.example. 10 IN A 192.0.2.99
+	SECTION ADDITIONAL
+		rpz.test. 10 IN SOA ns1.rpz.test. hostmaster.rpz.test. 1379078166 28800 7200 604800 7200
+ENTRY_END
+
+; the captive resolver's CNAME leads to a cached CNAME whose target is an
+; RPZ trigger (the forged answer after a cached CNAME)
+STEP 60 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		portal.example. IN A
+ENTRY_END
+STEP 70 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		portal.example. IN A
+ENTRY_END
+STEP 80 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		portal.example. IN A
+	SECTION ANSWER
+		portal.example. 3600 IN CNAME mid.example.
+ENTRY_END
+STEP 90 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA AA NOERROR
+	SECTION QUESTION
+		portal.example. IN A
+	SECTION ANSWER
+		portal.example. 10 IN CNAME mid.example.
+		mid.example. 10 IN CNAME blocked.example.
+		blocked.example. 10 IN A 192.0.2.99
+	SECTION ADDITIONAL
+		rpz.test. 10 IN SOA ns1.rpz.test. hostmaster.rpz.test. 1379078166 28800 7200 604800 7200
+ENTRY_END
+STEP 100 CHECK_NO_OUT_QUERY
+SCENARIO_END

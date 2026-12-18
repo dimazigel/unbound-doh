@@ -1,0 +1,46 @@
+; the resolver of the network with the login page
+$TTL 3600
+
+ENTRY_BEGIN
+MATCH opcode qtype qname
+REPLY QR RA NOERROR
+ADJUST copy_id
+SECTION QUESTION
+login.example. IN A
+SECTION ANSWER
+login.example. 3600 IN A 192.0.2.80
+ENTRY_END
+
+ENTRY_BEGIN
+MATCH opcode qtype qname
+REPLY QR RA NOERROR
+ADJUST copy_id
+SECTION QUESTION
+glue.example. IN A
+SECTION ANSWER
+glue.example. 3600 IN A 192.0.2.81
+ENTRY_END
+
+; a referral with glue that is not below the delegated name: with
+; harden-unverified-glue it would be stored as unverified glue
+ENTRY_BEGIN
+MATCH opcode qtype qname
+REPLY QR RA NOERROR
+ADJUST copy_id
+SECTION QUESTION
+www.deleg.example. IN A
+SECTION AUTHORITY
+deleg.example. 3600 IN NS ns.other.example.
+SECTION ADDITIONAL
+ns.other.example. 3600 IN A 192.0.2.82
+ENTRY_END
+
+ENTRY_BEGIN
+MATCH opcode qtype qname
+REPLY QR RA NOERROR
+ADJUST copy_id
+SECTION QUESTION
+portal.example. IN A
+SECTION ANSWER
+portal.example. 3600 IN A 10.1.2.3
+ENTRY_END

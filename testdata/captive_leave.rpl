@@ -1,0 +1,66 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: leaving clears the infra cache: an upstream that did not answer while the network was closed is asked at once
+
+; the upstream did not answer: it is held back in the infra cache
+STEP 1 INFRA_RTT 198.51.100.1 . 120000
+STEP 2 CAPTIVE 60 192.0.2.53
+STEP 3 CAPTIVE off
+STEP 4 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		back.example. IN A
+ENTRY_END
+STEP 5 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		back.example. IN A
+ENTRY_END
+STEP 6 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		back.example. IN A
+	SECTION ANSWER
+		back.example. 300 IN A 192.0.2.9
+ENTRY_END
+STEP 7 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		back.example. IN A
+	SECTION ANSWER
+		back.example. 300 IN A 192.0.2.9
+ENTRY_END
+; captive off when it is off does nothing
+STEP 10 INFRA_RTT 198.51.100.1 . 120000
+STEP 11 CAPTIVE off
+STEP 12 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		still.example. IN A
+ENTRY_END
+STEP 13 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		still.example. IN A
+ENTRY_END
+STEP 14 CHECK_NO_OUT_QUERY
+SCENARIO_END

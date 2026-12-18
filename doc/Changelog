@@ -1,3 +1,27 @@
+17 December 2026: unbound-doh fork
+	- unbound-control captive: cafe mode, for a network with a login
+	  page that lets no traffic out before the sign-in. "captive SECS
+	  ADDR ..." enters it, or renews its lease of at most 600 s, with the
+	  addresses of the network's resolver; "captive off" leaves it;
+	  "captive" shows it. While it is on, a cached answer wins (an
+	  expired one at once), and a client's question about a name of the
+	  default upstream that has no cached answer, or only a cached
+	  NXDOMAIN or failure, is sent to that resolver in plain DNS. Its
+	  answer is not stored and not validated, its TTLs are at most 10 s,
+	  private addresses stay. Every other lookup without a cached answer
+	  is held: SERVFAIL, nothing sent. The cache refresher is held until
+	  the lease ends. A lookup sends a query only while it fits the state.
+	  Leaving clears the infra cache. Off unless the command is given;
+	  a reload ends it. No config option. New replay moments CAPTIVE,
+	  CAPTIVE_STATE and CHECK_CAPTIVE for testbound.
+	  The command is refused when module-config has dns64, subnetcache
+	  or cachedb. An auth zone for upstream, also a root mirror with
+	  either fallback-enabled value, answers in cafe mode only with an
+	  authoritative answer; a name it refers on, has no data for or would
+	  fall back for is a miss as any other. A lookup that asked that
+	  resolver sends to no other server. A port after '@' must be from
+	  1 to 65535.
+
 16 December 2026: unbound-doh fork
 	- cache-refresh: a refresh does not store a CNAME to a name that has
 	  no data now over an answer with data, like NXDOMAIN and no data
