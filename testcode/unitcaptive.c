@@ -50,12 +50,12 @@
 
 /** parse a copy of the arguments */
 static enum captive_cmd
-parse(const char* str, int no_localhost, struct captive_args* a)
+parse(const char* str, struct captive_args* a)
 {
 	char buf[512], err[256];
 	enum captive_cmd r;
 	(void)strlcpy(buf, str, sizeof(buf));
-	r = captive_parse(buf, no_localhost, a, err, sizeof(err));
+	r = captive_parse(buf, a, err, sizeof(err));
 	if(r == captive_cmd_error)
 		unit_assert(strncmp(err, "error", 5) == 0);
 	else	unit_assert(err[0] == 0);
@@ -69,80 +69,85 @@ parse_test(void)
 	struct captive_args a;
 	char s[64];
 	unit_show_feature("captive command arguments");
-	unit_assert(parse("", 1, &a) == captive_cmd_show);
-	unit_assert(parse("  ", 1, &a) == captive_cmd_show);
-	unit_assert(parse("off", 1, &a) == captive_cmd_off);
-	unit_assert(parse(" off ", 1, &a) == captive_cmd_off);
-	unit_assert(parse("off 192.0.2.1", 1, &a) == captive_cmd_error);
-	unit_assert(parse("on", 1, &a) == captive_cmd_error);
+	unit_assert(parse("", &a) == captive_cmd_show);
+	unit_assert(parse("  ", &a) == captive_cmd_show);
+	unit_assert(parse("off", &a) == captive_cmd_off);
+	unit_assert(parse(" off ", &a) == captive_cmd_off);
+	unit_assert(parse("off 192.0.2.1", &a) == captive_cmd_error);
+	unit_assert(parse("on", &a) == captive_cmd_error);
 	/* SECS from 1 to 600 */
-	unit_assert(parse("60 192.0.2.1", 1, &a) == captive_cmd_set);
+	unit_assert(parse("60 192.0.2.1", &a) == captive_cmd_set);
 	unit_assert(a.secs == 60 && a.num == 1);
-	unit_assert(parse("1 192.0.2.1", 1, &a) == captive_cmd_set &&
+	unit_assert(parse("1 192.0.2.1", &a) == captive_cmd_set &&
 		a.secs == 1);
-	unit_assert(parse("600 192.0.2.1", 1, &a) == captive_cmd_set &&
+	unit_assert(parse("600 192.0.2.1", &a) == captive_cmd_set &&
 		a.secs == 600);
-	unit_assert(parse("0 192.0.2.1", 1, &a) == captive_cmd_error);
-	unit_assert(parse("601 192.0.2.1", 1, &a) == captive_cmd_error);
-	unit_assert(parse("-5 192.0.2.1", 1, &a) == captive_cmd_error);
-	unit_assert(parse("60s 192.0.2.1", 1, &a) == captive_cmd_error);
-	unit_assert(parse("99999999999999999999 192.0.2.1", 1, &a) ==
+	unit_assert(parse("0 192.0.2.1", &a) == captive_cmd_error);
+	unit_assert(parse("601 192.0.2.1", &a) == captive_cmd_error);
+	unit_assert(parse("-5 192.0.2.1", &a) == captive_cmd_error);
+	unit_assert(parse("60s 192.0.2.1", &a) == captive_cmd_error);
+	unit_assert(parse("99999999999999999999 192.0.2.1", &a) ==
 		captive_cmd_error);
-	unit_assert(parse("60", 1, &a) == captive_cmd_error);
+	unit_assert(parse("60", &a) == captive_cmd_error);
 	/* addresses only, at most four */
 	unit_assert(parse("60 192.0.2.1 198.51.100.1 2001:db8::1 "
-		"192.0.2.2", 1, &a) == captive_cmd_set && a.num == 4);
+		"192.0.2.2", &a) == captive_cmd_set && a.num == 4);
 	unit_assert(parse("60 192.0.2.1 198.51.100.1 2001:db8::1 "
-		"192.0.2.2 192.0.2.3", 1, &a) == captive_cmd_error);
-	unit_assert(parse("60 resolver.example.com", 1, &a) ==
+		"192.0.2.2 192.0.2.3", &a) == captive_cmd_error);
+	unit_assert(parse("60 resolver.example.com", &a) ==
 		captive_cmd_error);
-	unit_assert(parse("60 192.0.2.1#dns.example.com", 1, &a) ==
+	unit_assert(parse("60 192.0.2.1#dns.example.com", &a) ==
 		captive_cmd_error);
-	unit_assert(parse("60 192.0.2.1@5353", 1, &a) == captive_cmd_set);
+	unit_assert(parse("60 192.0.2.1@5353", &a) == captive_cmd_set);
 	unit_assert(ntohs(((struct sockaddr_in*)&a.addr[0])->sin_port) ==
 		5353);
-	unit_assert(parse("60 192.0.2.1@65535", 1, &a) == captive_cmd_set);
+	unit_assert(parse("60 192.0.2.1@65535", &a) == captive_cmd_set);
 	unit_assert(ntohs(((struct sockaddr_in*)&a.addr[0])->sin_port) ==
 		65535);
-	unit_assert(parse("60 192.0.2.1@1", 1, &a) == captive_cmd_set);
+	unit_assert(parse("60 192.0.2.1@1", &a) == captive_cmd_set);
 	/* a port out of range or not a number is refused, not cut */
-	unit_assert(parse("60 192.0.2.1@0", 1, &a) == captive_cmd_error);
-	unit_assert(parse("60 192.0.2.1@65536", 1, &a) == captive_cmd_error);
-	unit_assert(parse("60 192.0.2.1@70000", 1, &a) == captive_cmd_error);
-	unit_assert(parse("60 192.0.2.1@000053", 1, &a) == captive_cmd_error);
-	unit_assert(parse("60 192.0.2.1@", 1, &a) == captive_cmd_error);
-	unit_assert(parse("60 192.0.2.1@x", 1, &a) == captive_cmd_error);
-	unit_assert(parse("60 192.0.2.1@53x", 1, &a) == captive_cmd_error);
-	unit_assert(parse("60 192.0.2.1@-53", 1, &a) == captive_cmd_error);
-	unit_assert(parse("60 2001:db8::1@5353", 1, &a) == captive_cmd_set);
+	unit_assert(parse("60 192.0.2.1@0", &a) == captive_cmd_error);
+	unit_assert(parse("60 192.0.2.1@65536", &a) == captive_cmd_error);
+	unit_assert(parse("60 192.0.2.1@70000", &a) == captive_cmd_error);
+	unit_assert(parse("60 192.0.2.1@000053", &a) == captive_cmd_error);
+	unit_assert(parse("60 192.0.2.1@", &a) == captive_cmd_error);
+	unit_assert(parse("60 192.0.2.1@x", &a) == captive_cmd_error);
+	unit_assert(parse("60 192.0.2.1@53x", &a) == captive_cmd_error);
+	unit_assert(parse("60 192.0.2.1@-53", &a) == captive_cmd_error);
+	unit_assert(parse("60 2001:db8::1@5353", &a) == captive_cmd_set);
 	unit_assert(ntohs(((struct sockaddr_in6*)&a.addr[0])->sin6_port) ==
 		5353);
-	unit_assert(parse("60 fe80::1%1@5353", 1, &a) == captive_cmd_set);
+	unit_assert(parse("60 fe80::1%1@5353", &a) == captive_cmd_set);
 	unit_assert(ntohs(((struct sockaddr_in6*)&a.addr[0])->sin6_port) ==
 		5353);
-	unit_assert(parse("60 fe80::1%1@0", 1, &a) == captive_cmd_error);
-	unit_assert(parse("60 192.0.2.1", 1, &a) == captive_cmd_set);
+	unit_assert(parse("60 fe80::1%1@0", &a) == captive_cmd_error);
+	unit_assert(parse("60 192.0.2.1", &a) == captive_cmd_set);
 	unit_assert(ntohs(((struct sockaddr_in*)&a.addr[0])->sin_port) ==
 		UNBOUND_DNS_PORT);
-	unit_assert(parse("60 fe80::1%lo0", 1, &a) == captive_cmd_set ||
-		parse("60 fe80::1%1", 1, &a) == captive_cmd_set);
+	unit_assert(parse("60 fe80::1%lo0", &a) == captive_cmd_set ||
+		parse("60 fe80::1%1", &a) == captive_cmd_set);
 	/* the unspecified address and multicast are never allowed */
-	unit_assert(parse("60 0.0.0.0", 0, &a) == captive_cmd_error);
-	unit_assert(parse("60 ::", 0, &a) == captive_cmd_error);
-	unit_assert(parse("60 224.0.0.251", 0, &a) == captive_cmd_error);
-	unit_assert(parse("60 ff02::fb", 0, &a) == captive_cmd_error);
-	/* loopback only with do-not-query-localhost: no */
-	unit_assert(parse("60 127.0.0.1", 1, &a) == captive_cmd_error);
-	unit_assert(parse("60 127.1.2.3", 1, &a) == captive_cmd_error);
-	unit_assert(parse("60 ::1", 1, &a) == captive_cmd_error);
-	unit_assert(parse("60 ::ffff:127.0.0.1", 1, &a) == captive_cmd_error);
-	unit_assert(parse("60 127.0.0.1@38953", 0, &a) == captive_cmd_set);
-	unit_assert(parse("60 ::1", 0, &a) == captive_cmd_set);
+	unit_assert(parse("60 0.0.0.0", &a) == captive_cmd_error);
+	unit_assert(parse("60 ::", &a) == captive_cmd_error);
+	unit_assert(parse("60 224.0.0.251", &a) == captive_cmd_error);
+	unit_assert(parse("60 ff02::fb", &a) == captive_cmd_error);
+	/* a link-local address needs a known interface: an unknown name
+	 * would be scope 0, and such an address cannot be sent to */
+	unit_assert(parse("60 fe80::1", &a) == captive_cmd_error);
+	unit_assert(parse("60 fe80::1%nosuchif9", &a) == captive_cmd_error);
+	unit_assert(parse("60 fe80::1%0", &a) == captive_cmd_error);
+	unit_assert(parse("60 febf::1", &a) == captive_cmd_error);
+	unit_assert(parse("60 fec0::1", &a) == captive_cmd_set);
+	/* loopback is left to the do-not-query list of the iterator
+	 * (worker_captive_set) */
+	unit_assert(parse("60 127.0.0.1@38953", &a) == captive_cmd_set);
+	unit_assert(parse("60 ::1", &a) == captive_cmd_set);
 	/* private addresses are allowed: a cafe's resolver has one */
-	unit_assert(parse("60 10.0.0.1", 1, &a) == captive_cmd_set);
-	/* the argument text is not changed for show */
-	(void)strlcpy(s, "", sizeof(s));
-	unit_assert(captive_parse(s, 1, &a, NULL, 0) == captive_cmd_show);
+	unit_assert(parse("60 10.0.0.1", &a) == captive_cmd_set);
+	/* show with no error buffer; the argument text is not changed */
+	(void)strlcpy(s, "  ", sizeof(s));
+	unit_assert(captive_parse(s, &a, NULL, 0) == captive_cmd_show);
+	unit_assert(strcmp(s, "  ") == 0);
 }
 
 /** set from a string */
@@ -150,7 +155,7 @@ static enum captive_change
 set(struct captive* c, const char* str, time_t now)
 {
 	struct captive_args a;
-	unit_assert(parse(str, 1, &a) == captive_cmd_set);
+	unit_assert(parse(str, &a) == captive_cmd_set);
 	return captive_set(c, &a, now);
 }
 

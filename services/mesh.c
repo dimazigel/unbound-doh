@@ -919,6 +919,13 @@ int mesh_new_refresh(struct mesh_area* mesh, struct query_info* qinfo,
 		if(s->refresh_done || (s->s.curmod == 0 &&
 			s->s.ext_state[0] == module_finished))
 			return CR_ISSUE_DROPPED;
+		/* cafe mode: a lookup at the captive resolver (still waiting
+		 * on it after a lease ran out) stores nothing, and its outcome
+		 * says nothing about the upstream servers. Entering cafe mode
+		 * drops the request list of the thread that refreshes, so no
+		 * lookup with a refresh slot goes to the captive resolver */
+		if(s->s.captive_used)
+			return CR_ISSUE_DROPPED;
 		/* in progress (a client, a prefetch): report its outcome,
 		 * and leave the lookup as it is, as mesh_schedule_prefetch
 		 * does. A refresh slot it has already (the name was evicted

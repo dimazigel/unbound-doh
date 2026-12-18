@@ -666,8 +666,11 @@ There are several commands that the server understands.
     An address may carry ``'@port'`` (1 to 65535), and a link-local IPv6
     address ``'%interface'``.
     Host names and ``'#tls-auth-name'`` are refused, and so are the
-    unspecified and multicast addresses, and loopback while
-    **do-not-query-localhost:** is *yes*.
+    unspecified and multicast addresses, an address on the do-not-query list
+    (**do-not-query-address:**, and while **do-not-query-localhost:** is
+    *yes* also loopback, 0.0.0.0/8, :: and IPv4-mapped IPv6), and a
+    link-local IPv6 address without a known ``'%interface'`` (an unknown
+    interface name would be taken as none).
     Other addresses than those in effect replace them.
     When nobody renews the lease, cafe mode ends by itself; the same command
     after that enters it again.
@@ -684,6 +687,8 @@ There are several commands that the server understands.
     resumes with a probe, and the infra cache is cleared, as
     **flush_infra** *all* does, so that the upstream servers that did not
     answer while the network was closed are asked at once.
+    The bogus answers and bad keys in the caches are set expired, as
+    **flush_bogus** does: those that a held key fetch left (see below).
     When cafe mode is not in effect, *off* does nothing.
 
     Without arguments the state is printed: ``captive: off``, or
@@ -713,15 +718,17 @@ There are several commands that the server understands.
     A CNAME in its answer is followed under the same rules.
 
     Every other lookup without a cached answer is held: SERVFAIL at once,
-    nothing sent, nothing stored.
+    nothing sent.
     That is a name under a named forward or stub zone (also with
     forward-first), a prefetch, the refetch behind an expired answer, a
     trust anchor probe, and every lookup that no client asked for.
     Local zones, local data and blocked names answer as always and are not
     sent anywhere.
     An auth zone with **for-upstream:** *yes*, also a root mirror, answers a
-    name it covers, when no forward zone covers it, only with an
-    authoritative answer (data, NODATA or NXDOMAIN).
+    name as in the normal state (when a forward zone covers the name, also
+    the root one, the auth zone of the forward zone's name; else the auth
+    zone that covers it), and only with an authoritative answer (data,
+    NODATA or NXDOMAIN).
     Where it only refers the name on, has no data (an expired zone, a failed
     ZONEMD check) or would fall back, the zone is passed over, whatever
     **fallback-enabled:** says: the name is a miss as any other, for the
@@ -730,6 +737,13 @@ There are several commands that the server understands.
     exist gets NXDOMAIN from the mirror and does not load.
     The cache refresher (**cache-refresh:**) sends nothing until the lease
     ends.
+
+    A cached answer that must be validated again (one built from cached
+    records, a CNAME chain for example) while the key of its zone is no
+    longer in the key cache needs a DNSKEY or DS fetch.
+    That fetch is held, so the answer is SERVFAIL in cafe mode, and the
+    validator keeps a bad key and the failed answer for **val-bogus-ttl:**.
+    *off* sets them expired; a lease that runs out does not.
 
     A lookup sends a query only while it fits the state: one that asked the
     network's resolver needs cafe mode on with the same addresses, any other
@@ -745,8 +759,10 @@ There are several commands that the server understands.
     infra cache keeps the upstream servers that did not answer held back,
     and the cache refresher stays in an ordinary quiet pause that the next
     client query ends (with **cache-refresh-quiet:** *0*, the next tick).
+    The bad keys and failed answers of held key fetches stay until
+    **val-bogus-ttl:** ends.
     *off* after that does nothing; **flush_infra** *all* asks the upstream
-    servers again at once.
+    servers again at once, and **flush_bogus** validates again at once.
 
     Named limits, not engineered around: a step of the clock backwards
     lengthens the lease (and the hold of the cache refresher) by the size of

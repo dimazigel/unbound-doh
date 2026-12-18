@@ -706,8 +706,11 @@ network\(aqs resolver, cafe mode is entered, or its lease renewed, for
 An address may carry \fB\(aq@port\(aq\fP (1 to 65535), and a link\-local IPv6
 address \fB\(aq%interface\(aq\fP\&.
 Host names and \fB\(aq#tls\-auth\-name\(aq\fP are refused, and so are the
-unspecified and multicast addresses, and loopback while
-\fBdo\-not\-query\-localhost:\fP is \fIyes\fP\&.
+unspecified and multicast addresses, an address on the do\-not\-query list
+(\fBdo\-not\-query\-address:\fP, and while \fBdo\-not\-query\-localhost:\fP is
+\fIyes\fP also loopback, 0.0.0.0/8, :: and IPv4\-mapped IPv6), and a
+link\-local IPv6 address without a known \fB\(aq%interface\(aq\fP (an unknown
+interface name would be taken as none).
 Other addresses than those in effect replace them.
 When nobody renews the lease, cafe mode ends by itself; the same command
 after that enters it again.
@@ -724,6 +727,8 @@ refresher
 resumes with a probe, and the infra cache is cleared, as
 \fBflush_infra\fP \fIall\fP does, so that the upstream servers that did not
 answer while the network was closed are asked at once.
+The bogus answers and bad keys in the caches are set expired, as
+\fBflush_bogus\fP does: those that a held key fetch left (see below).
 When cafe mode is not in effect, \fIoff\fP does nothing.
 .sp
 Without arguments the state is printed: \fBcaptive: off\fP, or
@@ -753,15 +758,17 @@ It is asked in plain DNS, also with \fBtls\-upstream:\fP \fIyes\fP\&.
 A CNAME in its answer is followed under the same rules.
 .sp
 Every other lookup without a cached answer is held: SERVFAIL at once,
-nothing sent, nothing stored.
+nothing sent.
 That is a name under a named forward or stub zone (also with
 forward\-first), a prefetch, the refetch behind an expired answer, a
 trust anchor probe, and every lookup that no client asked for.
 Local zones, local data and blocked names answer as always and are not
 sent anywhere.
 An auth zone with \fBfor\-upstream:\fP \fIyes\fP, also a root mirror, answers a
-name it covers, when no forward zone covers it, only with an
-authoritative answer (data, NODATA or NXDOMAIN).
+name as in the normal state (when a forward zone covers the name, also
+the root one, the auth zone of the forward zone\(aqs name; else the auth
+zone that covers it), and only with an authoritative answer (data,
+NODATA or NXDOMAIN).
 Where it only refers the name on, has no data (an expired zone, a failed
 ZONEMD check) or would fall back, the zone is passed over, whatever
 \fBfallback\-enabled:\fP says: the name is a miss as any other, for the
@@ -770,6 +777,13 @@ With a root mirror a login page under a top\-level name that does not
 exist gets NXDOMAIN from the mirror and does not load.
 The cache refresher (\fBcache\-refresh:\fP) sends nothing until the lease
 ends.
+.sp
+A cached answer that must be validated again (one built from cached
+records, a CNAME chain for example) while the key of its zone is no
+longer in the key cache needs a DNSKEY or DS fetch.
+That fetch is held, so the answer is SERVFAIL in cafe mode, and the
+validator keeps a bad key and the failed answer for \fBval\-bogus\-ttl:\fP\&.
+\fIoff\fP sets them expired; a lease that runs out does not.
 .sp
 A lookup sends a query only while it fits the state: one that asked the
 network\(aqs resolver needs cafe mode on with the same addresses, any other
@@ -785,8 +799,10 @@ A lease that runs out is not the same as \fIoff\fP: nothing is dropped, the
 infra cache keeps the upstream servers that did not answer held back,
 and the cache refresher stays in an ordinary quiet pause that the next
 client query ends (with \fBcache\-refresh\-quiet:\fP \fI0\fP, the next tick).
+The bad keys and failed answers of held key fetches stay until
+\fBval\-bogus\-ttl:\fP ends.
 \fIoff\fP after that does nothing; \fBflush_infra\fP \fIall\fP asks the upstream
-servers again at once.
+servers again at once, and \fBflush_bogus\fP validates again at once.
 .sp
 Named limits, not engineered around: a step of the clock backwards
 lengthens the lease (and the hold of the cache refresher) by the size of

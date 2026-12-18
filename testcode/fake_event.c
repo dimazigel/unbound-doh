@@ -895,11 +895,11 @@ do_captive(struct replay_runtime* runtime, struct replay_moment* mom,
 	(void)strlcpy(args, mom->string?mom->string:"", sizeof(args));
 	log_info("testbound: captive%s %s", state_only?" (state only)":"",
 		args);
-	switch(captive_parse(args, w->env.cfg->donotquery_localhost, &a, err,
-		sizeof(err))) {
+	switch(captive_parse(args, &a, err, sizeof(err))) {
 	case captive_cmd_set:
-		/* a refusal (an unsupported module) is logged; the steps
-		 * after it check the state */
+		/* a refusal (an unsupported module, an address on the
+		 * do-not-query list) is logged; the steps after it check
+		 * the state */
 		if(state_only)
 			(void)captive_set(d->captive, &a, runtime->now_secs);
 		else if(!worker_captive_set(w, &a, err, sizeof(err)))

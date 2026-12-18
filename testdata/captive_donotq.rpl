@@ -1,0 +1,30 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	minimal-responses: no
+	prefetch: no
+	do-not-query-localhost: yes
+	do-not-query-address: 203.0.113.0/24
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: an address the iterator would not send to, on its do-not-query list, is refused, and the state does not change
+
+; loopback, 0.0.0.0/8 and IPv4-mapped IPv6 with do-not-query-localhost
+STEP 1 CAPTIVE 60 127.0.0.1
+STEP 2 CHECK_CAPTIVE captive: off
+STEP 3 CAPTIVE 60 0.1.2.3
+STEP 4 CHECK_CAPTIVE captive: off
+STEP 5 CAPTIVE 60 ::ffff:192.0.2.1
+STEP 6 CHECK_CAPTIVE captive: off
+; do-not-query-address, also as the second address
+STEP 7 CAPTIVE 60 192.0.2.53 203.0.113.53
+STEP 8 CHECK_CAPTIVE captive: off
+STEP 9 CAPTIVE 60 192.0.2.53
+STEP 10 CHECK_CAPTIVE captive: on 192.0.2.53, 60 s left, 0 asked, 0 held
+; a refused renewal leaves the state as it was
+STEP 11 CAPTIVE 60 203.0.113.53
+STEP 12 CHECK_CAPTIVE captive: on 192.0.2.53, 60 s left, 0 asked, 0 held
+SCENARIO_END

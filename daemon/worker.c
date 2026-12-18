@@ -77,7 +77,11 @@
 #include "iterator/iter_fwd.h"
 #include "iterator/iter_hints.h"
 #include "iterator/iter_utils.h"
+#include "iterator/iterator.h"
+#include "iterator/iter_donotq.h"
 #include "validator/autotrust.h"
+#include "validator/val_kcache.h"
+#include "validator/val_kentry.h"
 #include "validator/val_anchor.h"
 #include "respip/respip.h"
 #include "libunbound/context.h"
@@ -87,6 +91,9 @@
 #include "util/shm_side/shm_main.h"
 #include "dnscrypt/dnscrypt.h"
 #include "dnstap/dtstream.h"
+#ifdef USE_CACHEDB
+#include "cachedb/cachedb.h"
+#endif
 
 #ifdef HAVE_SYS_TYPES_H
 #  include <sys/types.h>
@@ -2425,6 +2432,116 @@ void worker_cache_refresh_kick(struct worker* worker)
 	comm_timer_set(worker->refresh_timer, &tv);
 }
 
+/** the arguments of worker_flush_bogus for the traverse callbacks */
+struct flush_bogus_info {
+	/** the worker */
+	struct worker* worker;
+	/** the time to set the entries expired to */
+	time_t expired;
+	/** remove the messages from cachedb too */
+	int remcachedb;
+	/** number of rrsets, messages and key entries set expired */
+	size_t num_rrsets, num_msgs, num_keys;
+};
+
+/** callback to set bogus rrsets expired */
+static void
+bogus_del_rrset(struct lruhash_entry* e, void* arg)
+{
+	/* entry is locked */
+	struct flush_bogus_info* inf = (struct flush_bogus_info*)arg;
+	struct packed_rrset_data* d = (struct packed_rrset_data*)e->data;
+	if(d->security == sec_status_bogus && d->ttl > inf->expired) {
+		d->ttl = inf->expired;
+		inf->num_rrsets++;
+	}
+}
+
+/** callback to set bogus messages expired */
+static void
+bogus_del_msg(struct lruhash_entry* e, void* arg)
+{
+	/* entry is locked */
+	struct flush_bogus_info* inf = (struct flush_bogus_info*)arg;
+	struct reply_info* d = (struct reply_info*)e->data;
+	if(d->security == sec_status_bogus && d->ttl > inf->expired) {
+		d->ttl = inf->expired;
+		d->prefetch_ttl = inf->expired;
+		d->serve_expired_ttl = inf->expired;
+		inf->num_msgs++;
+#ifdef USE_CACHEDB
+		if(inf->remcachedb && inf->worker->env.cachedb_enabled)
+			cachedb_msg_remove_qinfo(&inf->worker->env,
+				&((struct msgreply_entry*)e->key)->key);
+#endif
+	}
+}
+
+/** callback to set bad keys expired */
+static void
+bogus_del_kcache(struct lruhash_entry* e, void* arg)
+{
+	/* entry is locked */
+	struct flush_bogus_info* inf = (struct flush_bogus_info*)arg;
+	struct key_entry_data* d = (struct key_entry_data*)e->data;
+	if(d->isbad && d->ttl > inf->expired) {
+		d->ttl = inf->expired;
+		inf->num_keys++;
+	}
+}
+
+void worker_flush_bogus(struct worker* worker, int remcachedb,
+	size_t* num_rrsets, size_t* num_msgs, size_t* num_keys)
+{
+	struct flush_bogus_info inf;
+	/* what we do is to set them all expired */
+	inf.worker = worker;
+	inf.expired = *worker->env.now;
+	inf.expired -= 3; /* handle 3 seconds skew between threads */
+	inf.remcachedb = remcachedb;
+	inf.num_rrsets = 0;
+	inf.num_msgs = 0;
+	inf.num_keys = 0;
+	slabhash_traverse(&worker->env.rrset_cache->table, 1,
+		&bogus_del_rrset, &inf);
+	slabhash_traverse(worker->env.msg_cache, 1, &bogus_del_msg, &inf);
+	/* and validator cache */
+	if(worker->env.key_cache) {
+		slabhash_traverse(worker->env.key_cache->slab, 1,
+			&bogus_del_kcache, &inf);
+	}
+	if(num_rrsets) *num_rrsets = inf.num_rrsets;
+	if(num_msgs) *num_msgs = inf.num_msgs;
+	if(num_keys) *num_keys = inf.num_keys;
+}
+
+/** cafe mode: the first address the iterator would not send to, because
+ * it is on the do-not-query list (do-not-query-address, and with
+ * do-not-query-localhost: yes also loopback, 0.0.0.0/8, :: and IPv4-mapped
+ * IPv6). The iterator lets an address of the NAT64 prefix through the list;
+ * the command does not. Returns 0 and the error text if there is one */
+static int
+worker_captive_donotq(struct worker* worker, struct captive_args* a,
+	char* err, size_t errlen)
+{
+	int m = modstack_find(&worker->env.mesh->mods, "iterator"), i;
+	struct iter_env* ie;
+	char s[128];
+	if(m == -1 || !worker->env.modinfo[m])
+		return 1;
+	ie = (struct iter_env*)worker->env.modinfo[m];
+	for(i=0; i<a->num; i++) {
+		if(ie->donotq && donotq_lookup(ie->donotq, &a->addr[i],
+			a->addrlen[i])) {
+			addr_to_str(&a->addr[i], a->addrlen[i], s, sizeof(s));
+			snprintf(err, errlen, "error: address on the "
+				"do-not-query list: %s", s);
+			return 0;
+		}
+	}
+	return 1;
+}
+
 int worker_captive_set(struct worker* worker, struct captive_args* a,
 	char* err, size_t errlen)
 {
@@ -2441,6 +2558,8 @@ int worker_captive_set(struct worker* worker, struct captive_args* a,
 			"the %s module", m);
 		return 0;
 	}
+	if(!worker_captive_donotq(worker, a, err, errlen))
+		return 0;
 	/* the hold first: the refreshes in flight are released as aborted
 	 * before the request list goes */
 	if(worker->env.cache_refresh)
@@ -2471,6 +2590,9 @@ int worker_captive_off(struct worker* worker)
 	mesh_delete_all(worker->env.mesh);
 	(void)captive_leave(worker->env.captive, now);
 	slabhash_clear(worker->env.infra_cache->hosts);
+	/* a lookup that validated with a held DNSKEY or DS fetch stored a
+	 * bad key and a bogus answer, for val-bogus-ttl; as flush_bogus */
+	worker_flush_bogus(worker, 0, NULL, NULL, NULL);
 	if(worker->env.cache_refresh) {
 		cache_refresh_hold(worker->env.cache_refresh, 0, now);
 		(void)cache_refresh_servers_flushed(worker->env.cache_refresh,

@@ -52,13 +52,17 @@
  *     resolver: nothing is stored, nothing is validated, TTLs are capped,
  *     private addresses stay, and nobody else is asked;
  *  4. every other lookup without a cached answer is held: SERVFAIL,
- *     nothing sent, nothing stored;
+ *     nothing sent. A validator's DNSKEY or DS fetch is held too: a
+ *     cached answer that must be validated again while its key is not
+ *     cached is SERVFAIL, and the validator keeps a bad key and that
+ *     failed answer for val-bogus-ttl. Leaving sets them expired;
  *  5. the cache refresher is held until the end of the lease;
  *  6. a lookup sends a query only while it fits the state: one sent to
  *     the captive resolver needs the state on with the generation it was
  *     sent under, any other one needs the state off.
  * An auth zone for upstream (also a root mirror) counts only where it has
- * an authoritative answer; otherwise it is passed over. The modules dns64,
+ * an authoritative answer, found as in the normal state (with a forward
+ * zone, the auth zone of its name); otherwise it is passed over. The modules dns64,
  * subnetcache and cachedb are not supported: the command is refused.
  *
  * The state is on for a lease of at most CAPTIVE_MAX_SECS seconds. It is
@@ -67,7 +71,8 @@
  * There is one state for all threads, under one leaf lock.
  *
  * Named, not engineered around: a lease that runs out is not a leave
- * (nothing is dropped, the infra cache is not cleared); a step of the clock
+ * (nothing is dropped, the infra cache and the bogus entries are not
+ * cleared); a step of the clock
  * backwards lengthens the lease and the hold; a lookup of Unbound's own
  * (mesh_new_callback) can join a client's lookup at the captive resolver; a
  * CNAME from the captive resolver into a for-upstream auth zone is answered
@@ -173,15 +178,17 @@ void captive_delete(struct captive* c);
 
 /**
  * Parse the arguments of the captive command.
+ * Refuses the unspecified address, multicast, and a link-local IPv6
+ * address without a known %interface. An address on the do-not-query list
+ * is refused by worker_captive_set.
  * @param str: the arguments, after the command word; changed.
- * @param no_localhost: refuse a loopback address (do-not-query-localhost).
  * @param a: filled in for captive_cmd_set.
  * @param err: the error text for captive_cmd_error.
  * @param errlen: size of err.
  * @return what the command asks for.
  */
-enum captive_cmd captive_parse(char* str, int no_localhost,
-	struct captive_args* a, char* err, size_t errlen);
+enum captive_cmd captive_parse(char* str, struct captive_args* a,
+	char* err, size_t errlen);
 
 /**
  * The first module of the stack that cafe mode does not support: dns64,

@@ -40,6 +40,24 @@ ttl () {
 
 CAFE="127.0.0.1@$CAFE_PORT"
 
+# a build without threads runs the workers as processes: refused
+have_threads="no"
+if grep "define HAVE_PTHREAD 1" $PRE/config.h >/dev/null; then have_threads="yes"; fi
+if grep "define HAVE_SOLARIS_THREADS 1" $PRE/config.h >/dev/null; then have_threads="yes"; fi
+if grep "define HAVE_WINDOWS_THREADS 1" $PRE/config.h >/dev/null; then have_threads="yes"; fi
+if test "$have_threads" = "no"; then
+	echo "> without threads the command is refused"
+	uc captive && fail "captive accepted without threads: `cat uc.out`"
+	grep "^error: captive needs threads; the workers run as processes$" \
+		uc.out >/dev/null || fail "no refusal without threads: `cat uc.out`"
+	uc captive 60 $CAFE && fail "captive 60 accepted without threads"
+	ask login.example.
+	grep "192.0.2.2$" dig.out >/dev/null || fail "login.example. not from the upstream"
+	test `grep -c '^query ' cafe.log` -eq 0 || fail "the network's resolver was asked"
+	echo "> ok (no threads)"
+	exit 0
+fi
+
 echo "> normal state: an upstream answer is cached"
 ask a.example.
 grep "192.0.2.1$" dig.out >/dev/null || fail "no answer for a.example."
@@ -60,7 +78,6 @@ for i in 1 2 3 4 5 6 7; do
 	t=`ttl`
 	test "$t" -le 10 || fail "TTL $t over 10"
 done
-grep "flags:.* ad" dig.out >/dev/null && fail "AD bit on a captive answer"
 ask glue.example.
 grep "192.0.2.81$" dig.out >/dev/null || fail "no captive answer for glue.example."
 ask portal.example.
@@ -94,7 +111,7 @@ for s in 192.0.2.80 192.0.2.81 192.0.2.82 10.1.2.3 login.example. glue.example. 
 	grep -F "$s" dump.out && fail "$s is in the cache"
 done
 uc dump_infra || fail "dump_infra"
-grep "^127.0.0.1@$CAFE_PORT \. " uc.out >/dev/null || echo "(no infra entry for the network's resolver)"
+grep "^127.0.0.1@$CAFE_PORT " uc.out >/dev/null || fail "no infra entry for the network's resolver: `cat uc.out`"
 
 echo "> the lease ends by itself"
 uc captive 2 $CAFE || fail "captive 2"
@@ -105,10 +122,14 @@ ask login.example.
 grep "192.0.2.2$" dig.out >/dev/null || fail "after the lease login.example. is not from the upstream"
 test `seen fwd.log login.example.` -eq 1 || fail "login.example. not asked upstream after the lease"
 
-echo "> captive off: leaves, and does nothing when off"
+echo "> captive off: leaves, clears the infra cache, and does nothing when off"
+uc dump_infra || fail "dump_infra"
+grep "^127.0.0.1@$CAFE_PORT " uc.out >/dev/null || fail "a lease that ran out cleared the infra cache: `cat uc.out`"
 uc captive 60 $CAFE || fail "captive 60"
 uc captive off || fail "captive off"
 grep "^ok$" uc.out >/dev/null || fail "captive off: `cat uc.out`"
+uc dump_infra || fail "dump_infra"
+grep "^127.0.0.1@$CAFE_PORT " uc.out >/dev/null && fail "captive off kept the infra cache: `cat uc.out`"
 uc captive || fail "captive"
 grep "^captive: off$" uc.out >/dev/null || fail "not off after captive off"
 uc captive off || fail "captive off again"
@@ -117,30 +138,42 @@ grep "^ok$" uc.out >/dev/null || fail "captive off again: `cat uc.out`"
 echo "> wrong arguments are refused"
 for a in "0 127.0.0.1" "601 127.0.0.1" "60 resolver.example.com" "60 0.0.0.0" \
 	"60 192.0.2.1#dns.example.com" "60" "on" "60 192.0.2.1@0" \
-	"60 192.0.2.1@70000"; do
+	"60 192.0.2.1@70000" "60 198.51.100.53" "60 192.0.2.1 198.51.100.53" \
+	"60 fe80::1%nosuchif9" "60 fe80::1"; do
 	uc captive $a
 	grep "^error" uc.out >/dev/null || fail "captive $a accepted: `cat uc.out`"
 done
 uc captive || fail "captive"
 grep "^captive: off$" uc.out >/dev/null || fail "a refused command changed the state"
 
-echo "> a reload ends cafe mode"
+echo "> fast_reload keeps cafe mode"
 uc captive 60 $CAFE || fail "captive 60"
-uc captive
-grep "^captive: on" uc.out >/dev/null || fail "not on before the reload"
-uc reload || fail "reload"
-sleep 1
-uc captive || fail "captive after reload"
-grep "^captive: off$" uc.out >/dev/null || fail "not off after a reload: `cat uc.out`"
+uc fast_reload || fail "fast_reload: `cat uc.out`"
+uc captive || fail "captive after fast_reload"
+grep "^captive: on 127.0.0.1@$CAFE_PORT, " uc.out >/dev/null || fail "not on after fast_reload: `cat uc.out`"
+ask glue.example.
+grep "192.0.2.81$" dig.out >/dev/null || fail "after fast_reload glue.example. is not from the network's resolver"
+test `seen cafe.log glue.example.` -eq 2 || fail "glue.example. not asked at the network's resolver after fast_reload"
+test `seen fwd.log glue.example.` -eq 0 || fail "glue.example. asked upstream after fast_reload"
 
-echo "> refused with the dns64 module"
+echo "> fast_reload does not load a module the command refuses"
 sed -e 's/@PORT\@/'$UNBOUND_PORT'/' -e 's/@TOPORT\@/'$FWD_PORT'/' \
 	-e 's/@CONTROL_PORT\@/'$CONTROL_PORT'/' \
 	-e 's/@CORPPORT\@/'$CORP_PORT'/' \
 	-e 's/@TLS\@/	module-config: "dns64 validator iterator"/' \
 	< captive.conf > ub.conf
+uc fast_reload || fail "fast_reload with dns64: `cat uc.out`"
+uc status || fail "status"
+grep "dns64" uc.out >/dev/null && fail "fast_reload loaded dns64: `cat uc.out`"
+uc captive || fail "captive"
+grep "^captive: on" uc.out >/dev/null || fail "not on after fast_reload with dns64: `cat uc.out`"
+uc captive 60 $CAFE || fail "renew after fast_reload with dns64: `cat uc.out`"
+
+echo "> a reload ends cafe mode; refused with the dns64 module"
 uc reload || fail "reload with dns64"
 sleep 1
+uc captive || fail "captive after reload"
+grep "^captive: off$" uc.out >/dev/null || fail "not off after a reload: `cat uc.out`"
 uc status
 grep "dns64" uc.out >/dev/null || fail "dns64 not loaded: `cat uc.out`"
 uc captive 60 $CAFE

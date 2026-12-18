@@ -70,27 +70,6 @@ captive_delete(struct captive* c)
 	free(c);
 }
 
-/** loopback: 127.0.0.0/8, ::1, and ::ffff:127.0.0.0/104 */
-static int
-captive_addr_loopback(struct sockaddr_storage* addr, socklen_t len)
-{
-	if(addr->ss_family == AF_INET &&
-		len >= (socklen_t)sizeof(struct sockaddr_in)) {
-		uint8_t* a = (uint8_t*)&((struct sockaddr_in*)addr)->sin_addr;
-		return a[0] == 127;
-	}
-	if(addr->ss_family == AF_INET6 &&
-		len >= (socklen_t)sizeof(struct sockaddr_in6)) {
-		uint8_t* a = (uint8_t*)&((struct sockaddr_in6*)addr)->sin6_addr;
-		static const uint8_t one[16] = {0,0,0,0, 0,0,0,0, 0,0,0,0,
-			0,0,0,1};
-		static const uint8_t map[12] = {0,0,0,0, 0,0,0,0, 0,0,0xff,0xff};
-		return memcmp(a, one, 16) == 0 ||
-			(memcmp(a, map, 12) == 0 && a[12] == 127);
-	}
-	return 0;
-}
-
 /** multicast: 224.0.0.0/4, ff00::/8 */
 static int
 captive_addr_multicast(struct sockaddr_storage* addr, socklen_t len)
@@ -104,6 +83,20 @@ captive_addr_multicast(struct sockaddr_storage* addr, socklen_t len)
 		len >= (socklen_t)sizeof(struct sockaddr_in6)) {
 		uint8_t* a = (uint8_t*)&((struct sockaddr_in6*)addr)->sin6_addr;
 		return a[0] == 0xff;
+	}
+	return 0;
+}
+
+/** an IPv6 link-local address, fe80::/10, without a scope */
+static int
+captive_addr_linklocal_noscope(struct sockaddr_storage* addr, socklen_t len)
+{
+	if(addr->ss_family == AF_INET6 &&
+		len >= (socklen_t)sizeof(struct sockaddr_in6)) {
+		struct sockaddr_in6* in6 = (struct sockaddr_in6*)addr;
+		uint8_t* a = (uint8_t*)&in6->sin6_addr;
+		return a[0] == 0xfe && (a[1]&0xc0) == 0x80 &&
+			in6->sin6_scope_id == 0;
 	}
 	return 0;
 }
@@ -126,8 +119,7 @@ captive_port_ok(const char* p)
 }
 
 enum captive_cmd
-captive_parse(char* str, int no_localhost, struct captive_args* a,
-	char* err, size_t errlen)
+captive_parse(char* str, struct captive_args* a, char* err, size_t errlen)
 {
 	char* p = str, *tok, *end, *at;
 	long secs;
@@ -193,11 +185,17 @@ captive_parse(char* str, int no_localhost, struct captive_args* a,
 		}
 		if(addr_is_any(&a->addr[a->num], a->addrlen[a->num]) ||
 			captive_addr_multicast(&a->addr[a->num],
-			a->addrlen[a->num]) || (no_localhost &&
-			captive_addr_loopback(&a->addr[a->num],
-			a->addrlen[a->num]))) {
+			a->addrlen[a->num])) {
 			snprintf(err, errlen, "error: address not allowed: "
 				"%s", tok);
+			return captive_cmd_error;
+		}
+		if(captive_addr_linklocal_noscope(&a->addr[a->num],
+			a->addrlen[a->num])) {
+			/* an unknown %interface is taken as scope 0, and a
+			 * link-local address without one cannot be sent to */
+			snprintf(err, errlen, "error: a link-local address "
+				"needs a known %%interface: %s", tok);
 			return captive_cmd_error;
 		}
 		a->num++;

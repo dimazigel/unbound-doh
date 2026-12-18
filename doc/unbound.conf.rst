@@ -2157,9 +2157,9 @@ These options are part of the ``server:`` section.
     ``::`` are added to the list since on some systems they route to
     localhost as well.
     If no, then localhost can be used to send queries to.
-    While yes, the cafe mode command
+    The cafe mode command
     (:doc:`unbound-control(8)</manpages/unbound-control>` ``captive``)
-    refuses a loopback address.
+    refuses an address on this list.
 
     Default: ``yes``
 

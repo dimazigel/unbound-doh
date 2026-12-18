@@ -3321,6 +3321,16 @@ dead_join_test(void)
 		cache_refresh_done(cr, slot, cr->slots[slot].gen, -1, now);
 		s->refresh_slot = 0;
 	}
+	/* a lookup at the captive resolver (cafe mode, its lease ran out
+	 * while it waits) is not joined: it stores nothing */
+	cr_unfile(cr, e);
+	slot = cr_slot_take(cr, e, now);
+	s->s.captive_used = 1;
+	unit_assert(mesh_new_refresh(env.mesh, &q.qi, BIT_RD, 0, 0,
+		&after, 0, 0, slot, cr->slots[slot].gen) == CR_ISSUE_DROPPED);
+	unit_assert(s->refresh_slot == 0);
+	cache_refresh_done(cr, slot, cr->slots[slot].gen, -1, now);
+	s->s.captive_used = 0;
 	/* who waits for it besides the refresher: a client, a callback or
 	 * another lookup */
 	unit_assert(!mesh_refresh_wanted(&s->s));

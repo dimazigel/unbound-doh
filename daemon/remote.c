@@ -2500,8 +2500,7 @@ do_captive(RES* ssl, struct worker* worker, char* arg)
 		return;
 	}
 #endif
-	switch(captive_parse(arg, worker->env.cfg->donotquery_localhost, &a,
-		buf, sizeof(buf))) {
+	switch(captive_parse(arg, &a, buf, sizeof(buf))) {
 	case captive_cmd_show:
 		captive_status(worker->env.captive, *worker->env.now, buf,
 			sizeof(buf));
@@ -2626,82 +2625,18 @@ do_flush_zone(RES* ssl, struct worker* worker, char* arg)
 		(unsigned long)inf.num_msgs, (unsigned long)inf.num_keys);
 }
 
-/** callback to delete bogus rrsets */
-static void
-bogus_del_rrset(struct lruhash_entry* e, void* arg)
-{
-	/* entry is locked */
-	struct del_info* inf = (struct del_info*)arg;
-	struct packed_rrset_data* d = (struct packed_rrset_data*)e->data;
-	if(d->security == sec_status_bogus && d->ttl > inf->expired) {
-		d->ttl = inf->expired;
-		inf->num_rrsets++;
-	}
-}
-
-/** callback to delete bogus messages */
-static void
-bogus_del_msg(struct lruhash_entry* e, void* arg)
-{
-	/* entry is locked */
-	struct del_info* inf = (struct del_info*)arg;
-	struct reply_info* d = (struct reply_info*)e->data;
-	if(d->security == sec_status_bogus && d->ttl > inf->expired) {
-		d->ttl = inf->expired;
-		d->prefetch_ttl = inf->expired;
-		d->serve_expired_ttl = inf->expired;
-		inf->num_msgs++;
-#ifdef USE_CACHEDB
-		if(inf->remcachedb && inf->worker->env.cachedb_enabled)
-			cachedb_msg_remove_qinfo(&inf->worker->env,
-				&((struct msgreply_entry*)e->key)->key);
-#endif
-	}
-}
-
-/** callback to delete bogus keys */
-static void
-bogus_del_kcache(struct lruhash_entry* e, void* arg)
-{
-	/* entry is locked */
-	struct del_info* inf = (struct del_info*)arg;
-	struct key_entry_data* d = (struct key_entry_data*)e->data;
-	if(d->isbad && d->ttl > inf->expired) {
-		d->ttl = inf->expired;
-		inf->num_keys++;
-	}
-}
-
 /** remove all bogus rrsets, msgs and keys from cache */
 static void
 do_flush_bogus(RES* ssl, struct worker* worker, char* arg)
 {
-	struct del_info inf;
+	size_t num_rrsets = 0, num_msgs = 0, num_keys = 0;
 	int pc = 0; /* '+c' option */
 	if(!parse_remcachedb(ssl, &arg, &pc))
 		return;
-	/* what we do is to set them all expired */
-	inf.worker = worker;
-	inf.expired = *worker->env.now;
-	inf.expired -= 3; /* handle 3 seconds skew between threads */
-	inf.num_rrsets = 0;
-	inf.num_msgs = 0;
-	inf.num_keys = 0;
-	inf.remcachedb = pc;
-	slabhash_traverse(&worker->env.rrset_cache->table, 1,
-		&bogus_del_rrset, &inf);
-
-	slabhash_traverse(worker->env.msg_cache, 1, &bogus_del_msg, &inf);
-
-	/* and validator cache */
-	if(worker->env.key_cache) {
-		slabhash_traverse(worker->env.key_cache->slab, 1,
-			&bogus_del_kcache, &inf);
-	}
-
+	worker_flush_bogus(worker, pc, &num_rrsets, &num_msgs, &num_keys);
 	(void)ssl_printf(ssl, "ok removed %lu rrsets, %lu messages "
-		"and %lu key entries\n", (unsigned long)inf.num_rrsets,
-		(unsigned long)inf.num_msgs, (unsigned long)inf.num_keys);
+		"and %lu key entries\n", (unsigned long)num_rrsets,
+		(unsigned long)num_msgs, (unsigned long)num_keys);
 }
 
 /** callback to delete negative and servfail rrsets */

@@ -2420,9 +2420,9 @@ Additionally, the zero subnets \fB0.0.0.0/8\fP (also \fB::ffff:0:0/96\fP) and
 \fB::\fP are added to the list since on some systems they route to
 localhost as well.
 If no, then localhost can be used to send queries to.
-While yes, the cafe mode command
+The cafe mode command
 (\fI\%unbound\-control(8)\fP \fBcaptive\fP)
-refuses a loopback address.
+refuses an address on this list.
 .sp
 Default: \fByes\fP
 .UNINDENT

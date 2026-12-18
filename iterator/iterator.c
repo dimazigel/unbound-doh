@@ -1379,16 +1379,19 @@ forward_request(struct module_qstate* qstate, struct iter_qstate* iq)
 	return 1;
 }
 
-/** cafe mode: whether an auth zone for upstream answers the name. One that
- * covers it while no forward zone does (a forward zone, also the root one,
- * comes first) answers it as in the normal state when it has an
- * authoritative answer (AA: data, NODATA or NXDOMAIN). A zone that only
- * refers the name on (a root mirror does for every name below a top-level
- * one), has no data for it (expired, failed its ZONEMD check), or would
- * fall back, is passed over, whatever its fallback-enabled says: the name
- * is a miss as any other, for the captive resolver or held. The zone is
- * read again when the lookup uses it; a zone that changes in between is a
- * race the send check of iter_captive_fits ends.
+/** cafe mode: whether an auth zone for upstream answers the name, as it
+ * would in the normal state: the zone of a forward zone's name when a
+ * forward zone covers the name (also the root one), else the zone that
+ * covers it. It answers when it has an authoritative answer (AA: data,
+ * NODATA or NXDOMAIN). A zone that only refers the name on (a root mirror
+ * does for every name below a top-level one), has no data for it (expired,
+ * failed its ZONEMD check), or would fall back, is passed over, whatever
+ * its fallback-enabled says: the name is a miss as any other, for the
+ * captive resolver or held. A stub zone is not looked at: under a root
+ * mirror a name of a stub that the mirror answers goes the normal way and
+ * ends at its send (iter_captive_fits), SERVFAIL as held, not counted. The
+ * zone is read again when the lookup uses it; a zone that changes in
+ * between is a race the send check of iter_captive_fits ends.
  * @param qstate: query state.
  * @param iq: iterator query state, its qchase is the name.
  * @return 1 if the zone answers the name */
@@ -1396,34 +1399,46 @@ static int
 iter_captive_authzone(struct module_qstate* qstate, struct iter_qstate* iq)
 {
 	struct auth_zone* z;
+	struct delegpt* dp;
 	uint8_t nm[LDNS_MAX_DOMAINLEN+1];
 	size_t nmlen = 0;
 	struct dns_msg* amsg = NULL;
-	int r = 0, fallback = 0;
+	int fwd = 0, fallback = 0;
 	if(!qstate->env->auth_zones)
 		return 0;
 	if(qstate->env->fwds) {
+		/* the normal state asks the zone named as the forward zone
+		 * (processQueryTargets, with the forward's delegation) */
 		lock_rw_rdlock(&qstate->env->fwds->lock);
-		r = forwards_lookup(qstate->env->fwds, iq->qchase.qname,
-			qstate->qinfo.qclass, 1) != NULL;
-		lock_rw_unlock(&qstate->env->fwds->lock);
-		if(r)
-			return 0;
-	}
-	lock_rw_rdlock(&qstate->env->auth_zones->lock);
-	z = auth_zones_find_zone(qstate->env->auth_zones, iq->qchase.qname,
-		iq->qchase.qname_len, qstate->qinfo.qclass);
-	if(z) {
-		lock_rw_rdlock(&z->lock);
-		if(z->for_upstream && z->namelen <= sizeof(nm)) {
-			nmlen = z->namelen;
-			memmove(nm, z->name, nmlen);
+		dp = forwards_lookup(qstate->env->fwds, iq->qchase.qname,
+			qstate->qinfo.qclass, 1);
+		if(dp) {
+			fwd = 1;
+			if(dp->namelen <= sizeof(nm)) {
+				nmlen = dp->namelen;
+				memmove(nm, dp->name, nmlen);
+			}
 		}
-		lock_rw_unlock(&z->lock);
+		lock_rw_unlock(&qstate->env->fwds->lock);
 	}
-	lock_rw_unlock(&qstate->env->auth_zones->lock);
+	if(!fwd) {
+		lock_rw_rdlock(&qstate->env->auth_zones->lock);
+		z = auth_zones_find_zone(qstate->env->auth_zones,
+			iq->qchase.qname, iq->qchase.qname_len,
+			qstate->qinfo.qclass);
+		if(z) {
+			lock_rw_rdlock(&z->lock);
+			if(z->for_upstream && z->namelen <= sizeof(nm)) {
+				nmlen = z->namelen;
+				memmove(nm, z->name, nmlen);
+			}
+			lock_rw_unlock(&z->lock);
+		}
+		lock_rw_unlock(&qstate->env->auth_zones->lock);
+	}
 	if(nmlen == 0)
 		return 0;
+	/* no zone of that name, or not for upstream: 0 */
 	return auth_zones_lookup(qstate->env->auth_zones, &iq->qchase,
 		qstate->region, &amsg, &fallback, nm, nmlen) && amsg &&
 		(amsg->rep->flags & BIT_AA);
@@ -2786,8 +2801,7 @@ iter_refresh_reported(struct module_qstate* qstate, struct iter_qstate* iq,
 {
 	int sent = reply || outnet_serviced_query_sent(outbound->qsent);
 	/* the queries of a fallback were not counted */
-	if(qstate->refresh_fallback || qstate->captive_used ||
-		!iter_is_first_hop(qstate, iq))
+	if(qstate->refresh_fallback || !iter_is_first_hop(qstate, iq))
 		return;
 	if(!sent && qstate->refresh_asked > 0) {
 		qstate->refresh_asked--;
@@ -3540,7 +3554,7 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 	iq->num_current_queries++;
 	iq->sent_count++;
 	if(qstate->env->cache_refresh && !qstate->refresh_fallback &&
-		!qstate->captive_used && iter_is_first_hop(qstate, iq)) {
+		iter_is_first_hop(qstate, iq)) {
 		if(refresh_probe) {
 			qstate->refresh_allow_probe = refresh_probe_wait;
 			/* an empty answer to it is not asked for again */
@@ -3580,7 +3594,6 @@ iter_note_refresh_replied(struct module_qstate* qstate,
 	struct iter_qstate* iq)
 {
 	if(qstate->refresh_replied || qstate->refresh_fallback ||
-		qstate->captive_used ||
 		!qstate->reply || iq->auth_zone_response ||
 		!iter_is_first_hop(qstate, iq))
 		return;
