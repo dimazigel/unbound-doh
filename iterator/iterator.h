@@ -500,6 +500,9 @@ struct iter_qstate {
 	 * lookup was given, or NULL. A lookup that asked it may send only
 	 * to it, and only there is TLS left out */
 	struct delegpt* captive_dp;
+	/** cafe mode: a query of this lookup to the captive resolver was
+	 * handed to the network (it may still have failed on the host) */
+	int captive_tried;
 	/** cafe mode: a query of this lookup to the captive resolver left
 	 * the host (was answered, or was sent and timed out) */
 	int captive_left;

@@ -1557,6 +1557,7 @@ iter_captive_restart(struct module_qstate* qstate, struct iter_qstate* iq)
 	qstate->captive_used = 0;
 	qstate->captive_gen = 0;
 	iq->captive_dp = NULL;
+	iq->captive_tried = 0;
 	iq->captive_left = 0;
 	iq->qchase = qstate->qinfo;
 	iq->chase_flags = qstate->query_flags;
@@ -2437,10 +2438,12 @@ processLastResort(struct module_qstate* qstate, struct iter_qstate* iq,
 
 	if(qstate->captive_used) {
 		/* cafe mode: nobody but the captive resolver is asked */
-		if(!iq->captive_left) {
-			/* no query left the host: no route yet, as just
-			 * after joining the network. No reply: the client
-			 * asks again, where it would keep a SERVFAIL */
+		if(iq->captive_tried && !iq->captive_left) {
+			/* queries were sent, and none left the host: no
+			 * route yet, as just after joining the network. No
+			 * reply: the client asks again, where it would keep
+			 * a SERVFAIL. When nothing was sent (the addresses
+			 * are in backoff in the infra cache), SERVFAIL */
 			errinf(qstate, "the captive resolver could not be "
 				"reached, no reply");
 			qstate->is_drop = 1;
@@ -3626,6 +3629,8 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 		qstate, &sq_was_ratelimited,
 		&iq->ratelimit_incremented);
 	qstate->refresh_no_backoff = 0;
+	if(qstate->captive_used)
+		iq->captive_tried = 1;
 	if(!outq) {
 		if(sq_was_ratelimited) {
 			lock_basic_lock(&ie->queries_ratelimit_lock);

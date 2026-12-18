@@ -15,6 +15,16 @@
 	  give SERVFAIL. New replays captive_entry_noroute,
 	  captive_entry_race, captive_replaced_race, captive_leave_race and
 	  captive_refresh_restart.
+	- unbound-control captive, review fixes: a question that does not
+	  join a lookup decided under another state gets a new lookup made
+	  unique; the old one is no longer re-keyed while it sits in the
+	  lists of its subqueries and of the lookups it serves (a lookup
+	  that left such a list could stay behind in it, and be informed
+	  after it ended). No reply only when queries to the network's
+	  resolver were sent and none left the host; when none was sent
+	  (its addresses in backoff in the infra cache), SERVFAIL as
+	  before. New replays captive_shared_target and
+	  captive_infra_backoff.
 
 17 December 2026: unbound-doh fork
 	- unbound-control captive: cafe mode, for a network with a login

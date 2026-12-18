@@ -67,15 +67,20 @@
  *     question, as a new lookup would, and goes where the state now says;
  *     each start over counts as a query restart. A captive lookup that
  *     would send anywhere but the captive resolver is SERVFAIL;
- *  7. a client's question does not join a lookup that the iterator
- *     decided under another state (captive_epoch): that lookup goes on
- *     for the clients already waiting on it, and the question gets its
- *     own lookup under the state in effect when it arrives;
+ *  7. a client's question (mesh_new_client) and a lookup of Unbound's
+ *     own (mesh_new_callback) do not join a lookup that the iterator
+ *     decided under another state (captive_epoch): that lookup is left as
+ *     it is and goes on for those already waiting on it, and the question
+ *     gets a new lookup, made unique, under the state in effect when it
+ *     arrives;
  *  8. a client's question at the captive resolver that ran out of
- *     addresses with no query that left the host (each send failed at
- *     once, as with no route just after joining the network) gets no
- *     reply, not a SERVFAIL that the client would keep: it asks again.
- *     One whose queries left and were not answered is SERVFAIL.
+ *     addresses after queries were sent of which none left the host (each
+ *     send failed at once, as with no route just after joining the
+ *     network) gets no reply, not a SERVFAIL that the client would keep:
+ *     it asks again. One whose queries left and were not answered is
+ *     SERVFAIL, and so is one that sent nothing (every address in backoff
+ *     in the infra cache). No reply also skips the mesh's serve-expired
+ *     fallback for that question.
  * An auth zone for upstream (also a root mirror) counts only where it has
  * an authoritative answer, found as in the normal state (with a forward
  * zone, the auth zone of its name); otherwise it is passed over. The
@@ -103,17 +108,20 @@
  * state began, that arrives on another thread after it began, is handled
  * and stored as in the normal state; likewise a late reply of the old
  * servers answers the clients that waited on that lookup before the state
- * changed, never a client that asked after it (rule 7); a lookup that
- * starts over leaves its queries under way, their replies are not taken,
- * and if the state keeps changing it ends in SERVFAIL at the limit of
- * query restarts; no reply when nothing left the host (rule 8) repeats as
- * long as there is no route: a client then times out instead of getting
- * a quick SERVFAIL, and a lookup whose sends fail at once for another
- * reason (a refused address) gets no reply too; the cache refresher and a
- * prefetch can still find a lookup decided under another state (the
- * refresher does not join one at the captive resolver, a prefetch is left
- * out), and a lookup of Unbound's own joins only one decided under the
- * same state.
+ * changed, never a client that asked after it (rule 7); until the old
+ * lookup starts over or ends it is still the one found, so each repeat of
+ * the question gets a new lookup of its own, not one shared with the
+ * repeats before it; a lookup that starts over leaves its queries under
+ * way, their replies are not taken, and if the state keeps changing it
+ * ends in SERVFAIL at the limit of query restarts; no reply when nothing
+ * left the host (rule 8) repeats as long as there is no route: a client
+ * then times out instead of getting a quick SERVFAIL, and a lookup whose
+ * sends fail at once for another reason (a refused address) gets no reply
+ * too; the cache refresher and a prefetch can still find a lookup decided
+ * under another state (the refresher does not join one at the captive
+ * resolver, a prefetch is left out), and so can a subquery of the
+ * iterator or the validator (mesh_add_sub, mesh_attach_sub), which waits
+ * on that lookup until it starts over at its next send (rule 6) or ends.
  */
 
 #ifndef SERVICES_CAPTIVE_H

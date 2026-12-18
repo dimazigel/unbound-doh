@@ -798,7 +798,9 @@ There are several commands that the server understands.
     asks again rather than keeping the failure (an operating system may keep
     a SERVFAIL for the login page and not load it).
     This repeats as long as there is no route: the client then times out.
-    When the queries left and were not answered, the client gets SERVFAIL.
+    When the queries left and were not answered, the client gets SERVFAIL,
+    and so it does when none was sent (the infra cache holds the network's
+    resolver back after it did not answer).
 
     A lease that runs out is not the same as *off*: nothing is dropped, the
     infra cache keeps the upstream servers that did not answer held back,
