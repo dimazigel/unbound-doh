@@ -61,6 +61,7 @@
 #include "services/authzone.h"
 #include "adblock/adblock.h"
 #include "services/cache_refresh.h"
+#include "services/captive.h"
 #include "adblock/adb_regex.h"
 #include "services/mesh.h"
 #include "services/localzone.h"
@@ -76,7 +77,11 @@
 #include "iterator/iter_fwd.h"
 #include "iterator/iter_hints.h"
 #include "iterator/iter_utils.h"
+#include "iterator/iterator.h"
+#include "iterator/iter_donotq.h"
 #include "validator/autotrust.h"
+#include "validator/val_kcache.h"
+#include "validator/val_kentry.h"
 #include "validator/val_anchor.h"
 #include "respip/respip.h"
 #include "libunbound/context.h"
@@ -86,6 +91,9 @@
 #include "util/shm_side/shm_main.h"
 #include "dnscrypt/dnscrypt.h"
 #include "dnstap/dtstream.h"
+#ifdef USE_CACHEDB
+#include "cachedb/cachedb.h"
+#endif
 
 #ifdef HAVE_SYS_TYPES_H
 #  include <sys/types.h>
@@ -874,7 +882,23 @@ answer_from_cache(struct worker* worker, struct query_info* qinfo,
 	int has_cd_bit = (flags&BIT_CD);
 	int must_validate = (!has_cd_bit || worker->env.cfg->ignore_cd)
 		&& worker->env.need_to_validate;
+	int captive = 0;
 	*partial_repp = NULL;  /* avoid accidental further pass */
+
+	/* cafe mode (unbound-control captive): read only for an expired
+	 * entry or one that is not NOERROR */
+	if(worker->env.captive && (TTL_IS_EXPIRED(rep->ttl, timenow) ||
+		FLAGS_GET_RCODE(rep->flags) != LDNS_RCODE_NOERROR)) {
+		captive = captive_active(worker->env.captive, timenow, NULL);
+		/* a cached NXDOMAIN or failure is no answer for a client's
+		 * question; the iterator sends it to the captive resolver if
+		 * the name is of the default upstream, and answers from the
+		 * cache otherwise */
+		if(captive && (flags&BIT_RD) &&
+			(FLAGS_GET_RCODE(rep->flags) == LDNS_RCODE_NXDOMAIN ||
+			FLAGS_GET_RCODE(rep->flags) == LDNS_RCODE_SERVFAIL))
+			return 0;
+	}
 
 	/* Check TTL */
 	if(TTL_IS_EXPIRED(rep->ttl, timenow)) {
@@ -883,9 +907,11 @@ answer_from_cache(struct worker* worker, struct query_info* qinfo,
 			/* if serve-expired-client-timeout is set, serve
 			 * an expired record without attempting recursion
 			 * if the serve_expired_norec_ttl is set for the record
-			 * as we know that recursion is currently failing. */
+			 * as we know that recursion is currently failing.
+			 * In cafe mode a cached answer wins at once: the
+			 * lookup would go to the captive resolver */
 			(!worker->env.cfg->serve_expired_client_timeout ||
-			 timenow < rep->serve_expired_norec_ttl)
+			 timenow < rep->serve_expired_norec_ttl || captive)
 #ifdef USE_CACHEDB
 			&& !(worker->env.cachedb_enabled &&
 			  worker->env.cfg->cachedb_check_when_serve_expired)
@@ -2404,6 +2430,188 @@ void worker_cache_refresh_kick(struct worker* worker)
 	tv.tv_usec = (int)((ms % 1000) * 1000);
 #endif
 	comm_timer_set(worker->refresh_timer, &tv);
+}
+
+/** the arguments of worker_flush_bogus for the traverse callbacks */
+struct flush_bogus_info {
+	/** the worker */
+	struct worker* worker;
+	/** the time to set the entries expired to */
+	time_t expired;
+	/** remove the messages from cachedb too */
+	int remcachedb;
+	/** number of rrsets, messages and key entries set expired */
+	size_t num_rrsets, num_msgs, num_keys;
+};
+
+/** callback to set bogus rrsets expired */
+static void
+bogus_del_rrset(struct lruhash_entry* e, void* arg)
+{
+	/* entry is locked */
+	struct flush_bogus_info* inf = (struct flush_bogus_info*)arg;
+	struct packed_rrset_data* d = (struct packed_rrset_data*)e->data;
+	if(d->security == sec_status_bogus && d->ttl > inf->expired) {
+		d->ttl = inf->expired;
+		inf->num_rrsets++;
+	}
+}
+
+/** callback to set bogus messages expired */
+static void
+bogus_del_msg(struct lruhash_entry* e, void* arg)
+{
+	/* entry is locked */
+	struct flush_bogus_info* inf = (struct flush_bogus_info*)arg;
+	struct reply_info* d = (struct reply_info*)e->data;
+	if(d->security == sec_status_bogus && d->ttl > inf->expired) {
+		d->ttl = inf->expired;
+		d->prefetch_ttl = inf->expired;
+		d->serve_expired_ttl = inf->expired;
+		inf->num_msgs++;
+#ifdef USE_CACHEDB
+		if(inf->remcachedb && inf->worker->env.cachedb_enabled)
+			cachedb_msg_remove_qinfo(&inf->worker->env,
+				&((struct msgreply_entry*)e->key)->key);
+#endif
+	}
+}
+
+/** callback to set bad keys expired */
+static void
+bogus_del_kcache(struct lruhash_entry* e, void* arg)
+{
+	/* entry is locked */
+	struct flush_bogus_info* inf = (struct flush_bogus_info*)arg;
+	struct key_entry_data* d = (struct key_entry_data*)e->data;
+	if(d->isbad && d->ttl > inf->expired) {
+		d->ttl = inf->expired;
+		inf->num_keys++;
+	}
+}
+
+void worker_flush_bogus(struct worker* worker, int remcachedb,
+	size_t* num_rrsets, size_t* num_msgs, size_t* num_keys)
+{
+	struct flush_bogus_info inf;
+	/* what we do is to set them all expired */
+	inf.worker = worker;
+	inf.expired = *worker->env.now;
+	inf.expired -= 3; /* handle 3 seconds skew between threads */
+	inf.remcachedb = remcachedb;
+	inf.num_rrsets = 0;
+	inf.num_msgs = 0;
+	inf.num_keys = 0;
+	slabhash_traverse(&worker->env.rrset_cache->table, 1,
+		&bogus_del_rrset, &inf);
+	slabhash_traverse(worker->env.msg_cache, 1, &bogus_del_msg, &inf);
+	/* and validator cache */
+	if(worker->env.key_cache) {
+		slabhash_traverse(worker->env.key_cache->slab, 1,
+			&bogus_del_kcache, &inf);
+	}
+	if(num_rrsets) *num_rrsets = inf.num_rrsets;
+	if(num_msgs) *num_msgs = inf.num_msgs;
+	if(num_keys) *num_keys = inf.num_keys;
+}
+
+/** cafe mode: the first address the iterator would not send to, as
+ * iter_filter_unsuitable decides: it is on the do-not-query list
+ * (do-not-query-address, and with do-not-query-localhost: yes also
+ * loopback, 0.0.0.0/8, :: and IPv4-mapped IPv6), or its address family is
+ * off (do-ip6: no; do-ip4: no without NAT64). The iterator lets an address
+ * of the NAT64 prefix through the list; the command does not. Returns 0
+ * and the error text if there is one */
+static int
+worker_captive_unsuitable(struct worker* worker, struct captive_args* a,
+	char* err, size_t errlen)
+{
+	int m = modstack_find(&worker->env.mesh->mods, "iterator"), i;
+	struct iter_env* ie;
+	char s[128];
+	if(m == -1 || !worker->env.modinfo[m])
+		return 1;
+	ie = (struct iter_env*)worker->env.modinfo[m];
+	for(i=0; i<a->num; i++) {
+		int ip6 = addr_is_ip6(&a->addr[i], a->addrlen[i]);
+		if(ie->donotq && donotq_lookup(ie->donotq, &a->addr[i],
+			a->addrlen[i])) {
+			addr_to_str(&a->addr[i], a->addrlen[i], s, sizeof(s));
+			snprintf(err, errlen, "error: address on the "
+				"do-not-query list: %s", s);
+			return 0;
+		}
+		if((ip6 && !ie->supports_ipv6) || (!ip6 &&
+			!ie->supports_ipv4 && !ie->nat64.use_nat64)) {
+			addr_to_str(&a->addr[i], a->addrlen[i], s, sizeof(s));
+			snprintf(err, errlen, "error: address family is off "
+				"(%s: no): %s", ip6?"do-ip6":"do-ip4", s);
+			return 0;
+		}
+	}
+	return 1;
+}
+
+int worker_captive_set(struct worker* worker, struct captive_args* a,
+	char* err, size_t errlen)
+{
+	time_t now = *worker->env.now;
+	enum captive_change ch;
+	const char* m;
+	char buf[512];
+	if(!worker->env.captive) {
+		snprintf(err, errlen, "error: no cafe mode state");
+		return 0;
+	}
+	if((m = captive_unsupported_module(&worker->env.mesh->mods))) {
+		snprintf(err, errlen, "error: captive mode does not support "
+			"the %s module", m);
+		return 0;
+	}
+	if(!worker_captive_unsuitable(worker, a, err, errlen))
+		return 0;
+	/* the hold first: the refreshes in flight are released as aborted
+	 * before the request list goes */
+	if(worker->env.cache_refresh)
+		cache_refresh_hold(worker->env.cache_refresh, now + a->secs,
+			now);
+	ch = captive_set(worker->env.captive, a, now);
+	if(ch == captive_entered)
+		mesh_delete_all(worker->env.mesh);
+	captive_status(worker->env.captive, now, buf, sizeof(buf));
+	if(ch == captive_renewed)
+		verbose(VERB_ALGO, "captive: renewed, %s", buf);
+	else	verbose(VERB_OPS, "captive: %s, %s", ch == captive_entered ?
+			"entered" : "addresses replaced", buf);
+	return 1;
+}
+
+int worker_captive_off(struct worker* worker)
+{
+	time_t now = *worker->env.now;
+	if(!worker->env.captive ||
+		!captive_active(worker->env.captive, now, NULL)) {
+		/* off, or its lease ran out: nothing is dropped or
+		 * cleared; a lapsed state is marked off */
+		if(worker->env.captive)
+			(void)captive_leave(worker->env.captive, now);
+		return 0;
+	}
+	mesh_delete_all(worker->env.mesh);
+	(void)captive_leave(worker->env.captive, now);
+	slabhash_clear(worker->env.infra_cache->hosts);
+	/* a lookup that validated with a held DNSKEY or DS fetch stored a
+	 * bad key and a bogus answer, for val-bogus-ttl; as flush_bogus,
+	 * all bogus entries and bad keys are set expired, not only those */
+	worker_flush_bogus(worker, 0, NULL, NULL, NULL);
+	if(worker->env.cache_refresh) {
+		cache_refresh_hold(worker->env.cache_refresh, 0, now);
+		(void)cache_refresh_servers_flushed(worker->env.cache_refresh,
+			now);
+		worker_cache_refresh_kick(worker);
+	}
+	verbose(VERB_OPS, "captive: left");
+	return 1;
 }
 
 void worker_probe_timer_cb(void* arg)

@@ -1062,6 +1062,9 @@ These options are part of the ``server:`` section.
     and
     :ref:`stub-tls-upstream<unbound.conf.stub.stub-tls-upstream>`
     options are ignored, as if they had been set to yes.
+    The resolver of cafe mode
+    (:doc:`unbound-control(8)</manpages/unbound-control>` ``captive``) is
+    asked in plain DNS all the same.
 
     Default: ``no``
 
@@ -2086,6 +2089,10 @@ These options are part of the ``server:`` section.
     that match the filter.
     Inside the SVCB and HTTPS records, the svcparams of type ipv4hint
     and ipv6hint are checked for matches.
+    In the A and AAAA records of an answer from the resolver of cafe mode
+    (:doc:`unbound-control(8)</manpages/unbound-control>` ``captive``) only
+    loopback and unspecified addresses are removed: a login page is often on
+    a private address.
 
     Some names can be allowed to contain your private addresses, by default all
     the :ref:`local-data<unbound.conf.local-data>` that you configured is
@@ -2150,6 +2157,9 @@ These options are part of the ``server:`` section.
     ``::`` are added to the list since on some systems they route to
     localhost as well.
     If no, then localhost can be used to send queries to.
+    The cafe mode command
+    (:doc:`unbound-control(8)</manpages/unbound-control>` ``captive``)
+    refuses an address on this list.
 
     Default: ``yes``
 
@@ -2522,6 +2532,10 @@ These options are part of the ``server:`` section.
     Setting this to ``0`` will disable this behavior and instead serve the
     expired record immediately from the cache before attempting to refresh it
     via resolution.
+    In cafe mode (:doc:`unbound-control(8)</manpages/unbound-control>`
+    ``captive``) an expired record is served immediately, but not an
+    NXDOMAIN or SERVFAIL for a client's question about a name of the default
+    upstream, and the refresh is held.
 
     Default: ``1800``
 
@@ -4181,6 +4195,9 @@ These options are part of the ``server:`` section.
     Only queries the refresher counts end the pause (see
     :ref:`cache-refresh<unbound.conf.cache-refresh>`).
     0 never pauses.
+    Cafe mode (:doc:`unbound-control(8)</manpages/unbound-control>`
+    ``captive``) holds the pause until its lease ends: no client query ends
+    it meanwhile, and neither does 0; ``captive off`` ends it with a probe.
 
     Default: 600
 

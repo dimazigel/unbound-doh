@@ -1,0 +1,168 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	local-zone: "test." nodefault
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+forward-zone:
+	name: "corp.test."
+	forward-addr: 198.51.100.7
+forward-zone:
+	name: "fcorp.test."
+	forward-addr: 198.51.100.8
+	forward-first: yes
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: names of a named forward zone are held, also with forward-first and behind a CNAME from the captive resolver; cached ones are served
+
+; fill the cache with a corporate name
+STEP 1 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		cached.corp.test. IN A
+ENTRY_END
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.7
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		cached.corp.test. IN A
+ENTRY_END
+STEP 3 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		cached.corp.test. IN A
+	SECTION ANSWER
+		cached.corp.test. 3600 IN A 192.0.2.7
+ENTRY_END
+STEP 4 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		cached.corp.test. IN A
+	SECTION ANSWER
+		cached.corp.test. 3600 IN A 192.0.2.7
+ENTRY_END
+STEP 5 CAPTIVE 60 192.0.2.53
+; the cached one is served
+STEP 10 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		cached.corp.test. IN A
+ENTRY_END
+STEP 11 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		cached.corp.test. IN A
+	SECTION ANSWER
+		cached.corp.test. 3600 IN A 192.0.2.7
+ENTRY_END
+STEP 12 CHECK_NO_OUT_QUERY
+; a miss under corp.test. is held: SERVFAIL, nothing sent to anyone
+STEP 15 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		host.corp.test. IN A
+ENTRY_END
+STEP 16 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		host.corp.test. IN A
+ENTRY_END
+STEP 17 CHECK_NO_OUT_QUERY
+; the same under a forward-first zone: not to its servers, not to the cafe
+STEP 20 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		host.fcorp.test. IN A
+ENTRY_END
+STEP 21 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		host.fcorp.test. IN A
+ENTRY_END
+STEP 22 CHECK_NO_OUT_QUERY
+STEP 25 CHECK_CAPTIVE captive: on 192.0.2.53, 60 s left, 0 asked, 2 held
+; the captive resolver answers a CNAME into corp.test.: the target is held
+STEP 30 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		intranet.example. IN A
+ENTRY_END
+STEP 31 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		intranet.example. IN A
+ENTRY_END
+STEP 32 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		intranet.example. IN A
+	SECTION ANSWER
+		intranet.example. 3600 IN CNAME host.corp.test.
+ENTRY_END
+STEP 33 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		intranet.example. IN A
+ENTRY_END
+STEP 34 CHECK_NO_OUT_QUERY
+STEP 35 CHECK_CAPTIVE captive: on 192.0.2.53, 60 s left, 1 asked, 3 held
+; after leaving, corp.test. is asked again
+STEP 40 CAPTIVE off
+STEP 41 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		host.corp.test. IN A
+ENTRY_END
+STEP 42 CHECK_OUT_QUERY ADDRESS 198.51.100.7
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		host.corp.test. IN A
+ENTRY_END
+STEP 43 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		host.corp.test. IN A
+	SECTION ANSWER
+		host.corp.test. 3600 IN A 192.0.2.8
+ENTRY_END
+STEP 44 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		host.corp.test. IN A
+	SECTION ANSWER
+		host.corp.test. 3600 IN A 192.0.2.8
+ENTRY_END
+SCENARIO_END

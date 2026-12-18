@@ -83,6 +83,7 @@
 #include "services/cache/rrset.h"
 #include "services/cache/infra.h"
 #include "services/cache_refresh.h"
+#include "services/captive.h"
 #include "services/localzone.h"
 #include "services/view.h"
 #include "services/modstack.h"
@@ -604,6 +605,19 @@ daemon_init(void)
 		free(daemon);
 		return NULL;
 	}
+	if(!(daemon->captive = captive_create())) {
+		edns_strings_delete(daemon->env->edns_strings);
+		auth_zones_delete(daemon->env->auth_zones);
+		acl_list_delete(daemon->acl_interface);
+		acl_list_delete(daemon->acl);
+		tcl_list_delete(daemon->tcl);
+		allow_proxy_tree_delete(daemon->allow_proxy_tree);
+		edns_known_options_delete(daemon->env);
+		free(daemon->env);
+		free(daemon);
+		return NULL;
+	}
+	daemon->env->captive = daemon->captive;
 	return daemon;	
 }
 
@@ -1240,6 +1254,9 @@ daemon_cleanup(struct daemon* daemon)
 		worker_delete(daemon->workers[i]);
 	free(daemon->workers);
 	daemon->workers = NULL;
+	/* a reload or a restart ends cafe mode; whoever entered it enters
+	 * again (the hold of the cache refresher ends with the timer) */
+	(void)captive_leave(daemon->captive, 0);
 	if(daemon->cache_refresh) {
 		/* at reload and exit, with no worker running: the summary
 		 * of the time since the last one, and the state file */
@@ -1298,6 +1315,10 @@ daemon_delete(struct daemon* daemon)
 	}
 	cache_refresh_delete(daemon->cache_refresh);
 	daemon->cache_refresh = NULL;
+	if(daemon->env)
+		daemon->env->captive = NULL;
+	captive_delete(daemon->captive);
+	daemon->captive = NULL;
 	ub_randfree(daemon->rand);
 	alloc_clear(&daemon->superalloc);
 	acl_list_delete(daemon->acl);

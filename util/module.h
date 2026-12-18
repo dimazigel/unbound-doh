@@ -169,6 +169,7 @@ struct worker;
 struct comm_base;
 struct auth_zones;
 struct cache_refresh;
+struct captive;
 struct outside_network;
 struct module_qstate;
 struct ub_randstate;
@@ -530,6 +531,9 @@ struct module_env {
 	struct adb_regex_scratch* adblock_scratch;
 	/** the cache refresher (cache-refresh:), in the daemon, or NULL */
 	struct cache_refresh* cache_refresh;
+	/** the cafe mode state (unbound-control captive), in the daemon,
+	 * or NULL */
+	struct captive* captive;
 	/** Mapping of forwarding zones to targets.
 	 * iterator forwarder information. */
 	struct iter_forwards* fwds;
@@ -787,6 +791,17 @@ struct module_qstate {
 	 * query for this lookup's own name (the first hop), with any answer
 	 * or error, before a fallback */
 	int refresh_replied;
+	/** cafe mode (unbound-control captive): the lookup was created for
+	 * a client's question with RD set, and may go to the captive
+	 * resolver. Not set for a client that joins another lookup */
+	int captive_ok;
+	/** cafe mode: the lookup was sent to the captive resolver. Nothing
+	 * is stored, nothing is validated, TTLs are capped */
+	int captive_used;
+	/** cafe mode: with captive_used, the generation of the state it was
+	 * sent under; at a send or a CNAME restart under another one, or
+	 * with the state off, the lookup ends in SERVFAIL */
+	unsigned int captive_gen;
 
 	/**
 	 * Attributes of clients that share the qstate that may affect IP-based

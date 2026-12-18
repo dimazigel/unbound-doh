@@ -1,0 +1,99 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	hide-version: yes
+	local-zone: "test." nodefault
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+forward-zone:
+	name: "corp.test."
+	forward-addr: 198.51.100.7
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: a question of another class than IN has no default upstream and is held, also for a corporate name and version.bind
+
+; normal state: class CH has no hints and no forward zone, nothing is sent
+STEP 1 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		before.corp.test. CH TXT
+ENTRY_END
+STEP 2 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA REFUSED
+	SECTION QUESTION
+		before.corp.test. CH TXT
+ENTRY_END
+STEP 3 CHECK_NO_OUT_QUERY
+STEP 5 CAPTIVE 60 192.0.2.53
+; a corporate name in class CH is held: SERVFAIL, nothing sent
+STEP 10 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		secret.corp.test. CH TXT
+ENTRY_END
+STEP 11 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		secret.corp.test. CH TXT
+ENTRY_END
+STEP 12 CHECK_NO_OUT_QUERY
+; so is version.bind under hide-version, which goes to the iterator
+STEP 15 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		version.bind. CH TXT
+ENTRY_END
+STEP 16 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		version.bind. CH TXT
+ENTRY_END
+STEP 17 CHECK_NO_OUT_QUERY
+STEP 18 CHECK_CAPTIVE captive: on 192.0.2.53, 60 s left, 0 asked, 2 held
+; a class IN miss of the default upstream still goes to the captive resolver
+STEP 20 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example.com. IN A
+ENTRY_END
+STEP 21 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		www.example.com. IN A
+ENTRY_END
+STEP 22 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.com. IN A
+	SECTION ANSWER
+		www.example.com. 300 IN A 192.0.2.80
+ENTRY_END
+STEP 23 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.com. IN A
+	SECTION ANSWER
+		www.example.com. 10 IN A 192.0.2.80
+ENTRY_END
+STEP 24 CHECK_CAPTIVE captive: on 192.0.2.53, 60 s left, 1 asked, 2 held
+SCENARIO_END

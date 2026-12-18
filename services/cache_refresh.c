@@ -882,9 +882,9 @@ cache_refresh_hit(struct cache_refresh* cr, struct query_info* qinfo,
 	cr_step_back(cr, now);
 	if(now > cr->last_client)
 		cr->last_client = now;
-	if(cr->quiet_on) {
+	if(cr->quiet_on && now >= cr->hold_until) {
 		/* a client query ends the quiet pause; O(1), the entries
-		 * are looked at by worker 0 */
+		 * are looked at by worker 0. Not while cafe mode holds it */
 		cr_resume(cr, now);
 		cr->resume_note = 1;
 		pushed = 1;
@@ -1907,9 +1907,10 @@ int
 cr_quiet_check(struct cache_refresh* cr, time_t now)
 {
 	if(cr->set.quiet <= 0) {
-		if(cr->quiet_on) /* turned off while paused */
+		/* turned off while paused; not while cafe mode holds it */
+		if(cr->quiet_on && now >= cr->hold_until)
 			cr_resume(cr, now);
-		return 0;
+		return cr->quiet_on;
 	}
 	if(!cr->quiet_on && now >= cr->last_client &&
 		now - cr->last_client >= cr->set.quiet) {
@@ -3524,6 +3525,34 @@ cache_refresh_replied(struct cache_refresh* cr, int slot, uint32_t gen,
 		cr->slots[slot].replied = 1;
 		if((g = cr_slot_group(cr, slot, &probe)) != NULL)
 			g->heard = now;
+	}
+	lock_basic_unlock(&cr->lock);
+}
+
+void
+cache_refresh_hold(struct cache_refresh* cr, time_t until, time_t now)
+{
+	lock_basic_lock(&cr->lock);
+	if(until > now) {
+		if(cr->hold_until <= now) {
+			/* the refreshes in flight say nothing about the
+			 * upstream; a cafe answer must not count for them */
+			cr_slots_abort(cr, now);
+			verbose(VERB_DETAIL, "cache-refresh: held for cafe "
+				"mode");
+		}
+		if(!cr->quiet_on) {
+			cr->quiet_on = 1;
+			cr->quiet_since = now;
+		}
+		cr->hold_until = until;
+	} else {
+		cr->hold_until = 0;
+		if(cr->quiet_on) {
+			verbose(VERB_DETAIL, "cache-refresh: cafe mode left, "
+				"resuming with a probe");
+			cr_resume(cr, now);
+		}
 	}
 	lock_basic_unlock(&cr->lock);
 }
@@ -5272,6 +5301,7 @@ cache_refresh_timer_started(struct cache_refresh* cr, long long armed_ms)
 		cr_breaker_half_open_g(&cr->grp[gi], outage, now);
 	}
 	cr->quiet_on = 0;
+	cr->hold_until = 0;
 	if(cr->last_client < now)
 		cr->last_client = now;
 	if(cr->inflight != 0) {

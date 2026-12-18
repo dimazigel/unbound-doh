@@ -1153,6 +1153,9 @@ option is enabled, it is for all the forwards and stubs, where the
 and
 \fI\%stub\-tls\-upstream\fP
 options are ignored, as if they had been set to yes.
+The resolver of cafe mode
+(\fI\%unbound\-control(8)\fP \fBcaptive\fP) is
+asked in plain DNS all the same.
 .sp
 Default: \fBno\fP
 .UNINDENT
@@ -2345,6 +2348,10 @@ The option removes resource records of types A, AAAA, SVCB and HTTPS
 that match the filter.
 Inside the SVCB and HTTPS records, the svcparams of type ipv4hint
 and ipv6hint are checked for matches.
+In the A and AAAA records of an answer from the resolver of cafe mode
+(\fI\%unbound\-control(8)\fP \fBcaptive\fP) only
+loopback and unspecified addresses are removed: a login page is often on
+a private address.
 .sp
 Some names can be allowed to contain your private addresses, by default all
 the \fI\%local\-data\fP that you configured is
@@ -2413,6 +2420,9 @@ Additionally, the zero subnets \fB0.0.0.0/8\fP (also \fB::ffff:0:0/96\fP) and
 \fB::\fP are added to the list since on some systems they route to
 localhost as well.
 If no, then localhost can be used to send queries to.
+The cafe mode command
+(\fI\%unbound\-control(8)\fP \fBcaptive\fP)
+refuses an address on this list.
 .sp
 Default: \fByes\fP
 .UNINDENT
@@ -2828,6 +2838,10 @@ expired data.
 Setting this to \fB0\fP will disable this behavior and instead serve the
 expired record immediately from the cache before attempting to refresh it
 via resolution.
+In cafe mode (\fI\%unbound\-control(8)\fP
+\fBcaptive\fP) an expired record is served immediately, but not an
+NXDOMAIN or SERVFAIL for a client\(aqs question about a name of the default
+upstream, and the refresh is held.
 .sp
 Default: \fB1800\fP
 .UNINDENT
@@ -4732,6 +4746,9 @@ whose answer has not expired are spread out.
 Only queries the refresher counts end the pause (see
 \fBcache\-refresh\fP).
 0 never pauses.
+Cafe mode (\fI\%unbound\-control(8)\fP
+\fBcaptive\fP) holds the pause until its lease ends: no client query ends
+it meanwhile, and neither does 0; \fBcaptive off\fP ends it with a probe.
 .sp
 Default: 600
 .UNINDENT

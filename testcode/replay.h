@@ -122,6 +122,14 @@
  *		counts a query that got no answer.
  *	o FLUSH_INFRA - empties the infra cache and tells the cache refresher,
  *		as unbound-control flush_infra all does.
+ *	o CAPTIVE [args] - cafe mode, as unbound-control captive [args] does
+ *		on worker 0: "CAPTIVE secs addr [addr ...]" enters it or renews
+ *		it, "CAPTIVE off" leaves it. A refusal is logged, not fatal.
+ *	o CAPTIVE_STATE [args] - the same arguments, but only the shared state
+ *		changes: no request list is dropped, the cache refresher is not
+ *		told. What a lookup on another thread sees.
+ *	o CHECK_CAPTIVE text - fails unless the state line that unbound-control
+ *		captive prints starts with text.
  *	o FLUSH_MESSAGE name type class - flushes entry in message cache.
  *	o EXPIRE_MESSAGE name type class - expires entry in message cache.
  *	o ERROR - the first pending query fails as one that did not leave, as
@@ -282,6 +290,12 @@ struct replay_moment {
 		repevt_check_refresh_group,
 		/** check one cache refresher counter */
 		repevt_check_refresh_stat,
+		/** cafe mode command (captive) */
+		repevt_captive,
+		/** cafe mode shared state only */
+		repevt_captive_state,
+		/** check the cafe mode state line */
+		repevt_check_captive,
 		/** cause traffic to flow */
 		repevt_traffic
 	}

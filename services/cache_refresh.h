@@ -927,6 +927,10 @@ struct cache_refresh {
 	time_t spread_span;
 	/** when the quiet pause started */
 	time_t quiet_since;
+	/** cafe mode (unbound-control captive) holds the refresher: the
+	 * quiet pause is on and stays on until this time; 0 if not held.
+	 * When it passes, the pause is an ordinary quiet pause */
+	time_t hold_until;
 	/** the upstream groups (design 35); grp[0] is the default, its
 	 * breaker and trees are br, ready, spare, spread_at, spread_span */
 	struct cr_group grp[CR_GROUPS];
@@ -1171,6 +1175,20 @@ void cache_refresh_fell_back(struct cache_refresh* cr,
  *	that have not sent a refresh since the start or a reload.
  */
 int cache_refresh_servers_flushed(struct cache_refresh* cr, time_t now);
+
+/**
+ * Cafe mode holds the refresher until a time, or lets it go. The hold is
+ * the quiet pause: nothing is issued for any group, and the pause ends with
+ * a probe. While held, neither a client query nor cache-refresh-quiet: 0
+ * ends it. At the first call the refreshes in flight are released as
+ * aborted, not as failures. With until not after now the hold ends at once
+ * and so does the pause: every group probes. The caller brings the timer
+ * forward then.
+ * @param cr: refresher.
+ * @param until: the end of the hold (the end of the lease), or 0.
+ * @param now: time.
+ */
+void cache_refresh_hold(struct cache_refresh* cr, time_t until, time_t now);
 
 /**
  * A server replied to the first hop of a refresh in flight, with any answer

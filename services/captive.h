@@ -1,0 +1,287 @@
+/*
+ * services/captive.h - cafe mode: resolve through the resolver of a
+ * network with a login page, without storing what it says.
+ *
+ * Copyright (c) 2026, NLnet Labs. All rights reserved.
+ *
+ * This software is open source.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ *
+ * Redistributions of source code must retain the above copyright notice,
+ * this list of conditions and the following disclaimer.
+ *
+ * Redistributions in binary form must reproduce the above copyright notice,
+ * this list of conditions and the following disclaimer in the documentation
+ * and/or other materials provided with the distribution.
+ *
+ * Neither the name of the NLNET LABS nor the names of its contributors may
+ * be used to endorse or promote products derived from this software without
+ * specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+ * A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+ * HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+ * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
+ * TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+ * LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+ * NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+ * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+/**
+ * \file
+ *
+ * Cafe mode (unbound-control captive). On a network that shows a login
+ * page before it lets traffic out, the upstream servers cannot be reached
+ * until the user signs in. Cafe mode keeps serving the cache and sends a
+ * client's question that has no cached answer to the resolver of that
+ * network, in plain DNS, so that the login page can load.
+ *
+ * The rules, carried out by the worker, the iterator, the validator, the
+ * scrubber and the cache refresher:
+ *  1. a cached answer wins, an expired one is served at once;
+ *  2. a cached NXDOMAIN or failure is no answer for a client's question
+ *     about a name of the default upstream (a cached NODATA is);
+ *  3. such a question without a cached answer goes to the captive
+ *     resolver: nothing is stored, nothing is validated, TTLs are capped,
+ *     private addresses stay, and nobody else is asked;
+ *  4. every other lookup without a cached answer is held: SERVFAIL,
+ *     nothing sent. A validator's DNSKEY or DS fetch is held too: a
+ *     cached answer that must be validated again while its key is not
+ *     cached is SERVFAIL, and the validator keeps a bad key and that
+ *     failed answer for val-bogus-ttl. Leaving sets them expired;
+ *  5. the cache refresher is held until the end of the lease, and no
+ *     zone transfer or SOA probe is started (authzone.c): the attempt
+ *     fails and the zone's retry timer tries again;
+ *  6. a lookup sends a query only while it fits the state: one sent to
+ *     the captive resolver needs the state on with the generation it was
+ *     sent under, any other one needs the state off.
+ * An auth zone for upstream (also a root mirror) counts only where it has
+ * an authoritative answer, found as in the normal state (with a forward
+ * zone, the auth zone of its name); otherwise it is passed over. The
+ * modules dns64, subnetcache, cachedb, ipsecmod and ipset are not
+ * supported: the command is refused.
+ *
+ * The state is on for a lease of at most CAPTIVE_MAX_SECS seconds. It is
+ * renewed with the same command; when nobody renews it, it ends by itself,
+ * and so does the hold of the refresher. A reload or a restart ends it.
+ * There is one state for all threads, under one leaf lock.
+ *
+ * Named, not engineered around: a lease that runs out is not a leave
+ * (nothing is dropped, the infra cache and the bogus entries are not
+ * cleared); a step of the clock
+ * backwards lengthens the lease and the hold; a lookup of Unbound's own
+ * (mesh_new_callback) can join a client's lookup at the captive resolver; a
+ * CNAME from the captive resolver into a for-upstream auth zone is answered
+ * by that zone where it has an authoritative answer, and a zone that
+ * changes between that check and its use ends the lookup in SERVFAIL; a
+ * query already handed to the network layer may be repeated once to its
+ * old address; a zone transfer already connected when the state began
+ * goes on, and its ZONEMD check, whose DS or DNSKEY lookup is held, can
+ * fail it until the zone's retry timer; the state is checked at send, not
+ * at reply: a reply to a query sent to the upstream servers before the
+ * state began, that arrives on another thread after it began, is handled
+ * and stored as in the normal state.
+ */
+
+#ifndef SERVICES_CAPTIVE_H
+#define SERVICES_CAPTIVE_H
+#include "util/locks.h"
+struct regional;
+struct delegpt;
+struct module_env;
+struct module_stack;
+struct query_info;
+
+/** the most captive resolver addresses */
+#define CAPTIVE_MAX_ADDRS 4
+/** the longest lease of one command, in seconds */
+#define CAPTIVE_MAX_SECS 600
+/** the TTL cap of an answer from the captive resolver, in seconds */
+#define CAPTIVE_TTL_CAP 10
+
+/**
+ * The cafe mode state, one for the daemon.
+ */
+struct captive {
+	/** lock on the fields below; a leaf lock: no other lock is taken
+	 * while it is held */
+	lock_basic_type lock;
+	/** entered and not left. In effect while now < until */
+	int on;
+	/** the end of the lease */
+	time_t until;
+	/** generation: changes when it is entered and when the addresses
+	 * are replaced. A lookup sent to the captive resolver carries it */
+	unsigned int gen;
+	/** number of addresses */
+	int num;
+	/** the captive resolver addresses */
+	struct sockaddr_storage addr[CAPTIVE_MAX_ADDRS];
+	/** their lengths */
+	socklen_t addrlen[CAPTIVE_MAX_ADDRS];
+	/** lookups sent to the captive resolver since it was entered */
+	size_t asked;
+	/** lookups held (SERVFAIL, nothing sent) since it was entered */
+	size_t held;
+};
+
+/** the arguments of the captive command */
+struct captive_args {
+	/** the lease, in seconds */
+	int secs;
+	/** number of addresses */
+	int num;
+	/** the addresses, each once: captive_parse drops a repeat */
+	struct sockaddr_storage addr[CAPTIVE_MAX_ADDRS];
+	/** their lengths */
+	socklen_t addrlen[CAPTIVE_MAX_ADDRS];
+};
+
+/** what a captive command asks for */
+enum captive_cmd {
+	/** the arguments are wrong; the error text is filled in */
+	captive_cmd_error = 0,
+	/** show the state (no arguments) */
+	captive_cmd_show,
+	/** leave (off) */
+	captive_cmd_off,
+	/** enter or renew (SECS ADDR [ADDR ...]) */
+	captive_cmd_set
+};
+
+/** what captive_set did */
+enum captive_change {
+	/** it was off and is on now, with a new generation */
+	captive_entered = 0,
+	/** it was on with the same addresses, in any order: the lease is
+	 * renewed, the new order kept */
+	captive_renewed,
+	/** it was on with other addresses: they are replaced, with a new
+	 * generation */
+	captive_replaced
+};
+
+/**
+ * Create the cafe mode state, off.
+ * @return the state or NULL on malloc failure.
+ */
+struct captive* captive_create(void);
+
+/**
+ * Delete the cafe mode state.
+ * @param c: the state, or NULL.
+ */
+void captive_delete(struct captive* c);
+
+/**
+ * Parse the arguments of the captive command.
+ * Refuses the unspecified address, multicast, and a link-local IPv6
+ * address without the name or number of an interface the host has. An
+ * address on the do-not-query list, or of a family that is off (do-ip6,
+ * do-ip4), is refused by worker_captive_set.
+ * @param str: the arguments, after the command word; changed.
+ * @param a: filled in for captive_cmd_set.
+ * @param err: the error text for captive_cmd_error.
+ * @param errlen: size of err.
+ * @return what the command asks for.
+ */
+enum captive_cmd captive_parse(char* str, struct captive_args* a,
+	char* err, size_t errlen);
+
+/**
+ * The first module of the stack that cafe mode does not support: dns64,
+ * subnetcache and cachedb store and look up answers by their own rules,
+ * which cafe mode does not cover; ipsecmod stores the A and AAAA answer
+ * in the cache itself, and ipset adds its addresses to a system set,
+ * where they stay after cafe mode. The stack changes only at a reload,
+ * which ends cafe mode (fast_reload keeps the modules).
+ * @param mods: the module stack.
+ * @return the name of the module, or NULL if all are supported.
+ */
+const char* captive_unsupported_module(struct module_stack* mods);
+
+/**
+ * Enter cafe mode, renew its lease or replace its addresses.
+ * @param c: the state.
+ * @param a: the arguments, from captive_parse.
+ * @param now: the time.
+ * @return what changed.
+ */
+enum captive_change captive_set(struct captive* c, struct captive_args* a,
+	time_t now);
+
+/**
+ * Leave cafe mode.
+ * @param c: the state.
+ * @param now: the time.
+ * @return 1 if it was in effect, 0 if it was off or its lease was over.
+ */
+int captive_leave(struct captive* c, time_t now);
+
+/**
+ * Whether cafe mode is in effect. Takes the lock, a mutex shared by all
+ * threads: the iterator asks at the start of every lookup and before every
+ * query it sends, and the worker for every cache hit that is expired or
+ * not NOERROR (answer_from_cache; with serve-expired every expired hit),
+ * also when the command was never given. With several
+ * threads that is contention on one more lock on the path of every lookup
+ * (it already takes the forwards and auth zones read locks there). An
+ * unlocked read would be a data race.
+ * @param c: the state.
+ * @param now: the time.
+ * @param gen: if not NULL, the generation is returned (when in effect).
+ * @return 1 if in effect.
+ */
+int captive_active(struct captive* c, time_t now, unsigned int* gen);
+
+/**
+ * A delegation point for the captive resolver, named ".", with its
+ * addresses, plain DNS.
+ * @param c: the state.
+ * @param now: the time.
+ * @param region: where to allocate it.
+ * @param gen: the generation it belongs to is returned.
+ * @return the delegation point; NULL if the state is not in effect, or on
+ *	malloc failure.
+ */
+struct delegpt* captive_delegpt(struct captive* c, time_t now,
+	struct regional* region, unsigned int* gen);
+
+/**
+ * Count a lookup that was sent to the captive resolver or was held.
+ * @param c: the state.
+ * @param held: 1 for a held lookup, 0 for one sent.
+ */
+void captive_count(struct captive* c, int held);
+
+/**
+ * The state as one line of text, without a newline:
+ * "captive: off", or "captive: on ADDR [ADDR ...], N s left, N asked,
+ * N held".
+ * @param c: the state.
+ * @param now: the time.
+ * @param buf: the buffer.
+ * @param len: its size.
+ */
+void captive_status(struct captive* c, time_t now, char* buf, size_t len);
+
+/**
+ * Whether a name resolves through the default upstream: no forward or stub
+ * zone covers it, or only the root one, or one with the root's servers.
+ * The same definition as the default group of the cache refresher. Only
+ * class IN has a default upstream: another class never does.
+ * Takes the forwards and hints locks.
+ * @param env: the module environment.
+ * @param qinfo: the question.
+ * @return 1 if it does.
+ */
+int captive_default_upstream(struct module_env* env, struct query_info* qinfo);
+
+#endif /* SERVICES_CAPTIVE_H */

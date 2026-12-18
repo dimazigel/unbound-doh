@@ -72,6 +72,7 @@
 #include "services/cache/infra.h"
 #include "services/mesh.h"
 #include "services/cache_refresh.h"
+#include "services/captive.h"
 #include "services/localzone.h"
 #include "services/authzone.h"
 #include "adblock/adblock.h"
@@ -2480,6 +2481,49 @@ do_flush_requestlist(RES* ssl, struct worker* worker)
 	send_ok(ssl);
 }
 
+/** the captive command: cafe mode. Not distributed: the state is one for
+ * all threads; it runs on the thread of the control connection */
+static void
+do_captive(RES* ssl, struct worker* worker, char* arg)
+{
+	struct captive_args a;
+	char buf[512];
+	if(!worker->env.captive) {
+		(void)ssl_printf(ssl, "error: no cafe mode state\n");
+		return;
+	}
+#ifdef THREADS_DISABLED
+	if(worker->daemon->num > 1) {
+		/* a state in one process does not reach the others */
+		(void)ssl_printf(ssl, "error: captive needs threads; the "
+			"workers run as processes\n");
+		return;
+	}
+#endif
+	switch(captive_parse(arg, &a, buf, sizeof(buf))) {
+	case captive_cmd_show:
+		captive_status(worker->env.captive, *worker->env.now, buf,
+			sizeof(buf));
+		(void)ssl_printf(ssl, "%s\n", buf);
+		return;
+	case captive_cmd_off:
+		(void)worker_captive_off(worker);
+		send_ok(ssl);
+		return;
+	case captive_cmd_set:
+		if(!worker_captive_set(worker, &a, buf, sizeof(buf))) {
+			(void)ssl_printf(ssl, "%s\n", buf);
+			return;
+		}
+		send_ok(ssl);
+		return;
+	case captive_cmd_error:
+	default:
+		(void)ssl_printf(ssl, "%s\n", buf);
+		return;
+	}
+}
+
 /** callback to delete rrsets in a zone */
 static void
 zone_del_rrset(struct lruhash_entry* e, void* arg)
@@ -2581,82 +2625,18 @@ do_flush_zone(RES* ssl, struct worker* worker, char* arg)
 		(unsigned long)inf.num_msgs, (unsigned long)inf.num_keys);
 }
 
-/** callback to delete bogus rrsets */
-static void
-bogus_del_rrset(struct lruhash_entry* e, void* arg)
-{
-	/* entry is locked */
-	struct del_info* inf = (struct del_info*)arg;
-	struct packed_rrset_data* d = (struct packed_rrset_data*)e->data;
-	if(d->security == sec_status_bogus && d->ttl > inf->expired) {
-		d->ttl = inf->expired;
-		inf->num_rrsets++;
-	}
-}
-
-/** callback to delete bogus messages */
-static void
-bogus_del_msg(struct lruhash_entry* e, void* arg)
-{
-	/* entry is locked */
-	struct del_info* inf = (struct del_info*)arg;
-	struct reply_info* d = (struct reply_info*)e->data;
-	if(d->security == sec_status_bogus && d->ttl > inf->expired) {
-		d->ttl = inf->expired;
-		d->prefetch_ttl = inf->expired;
-		d->serve_expired_ttl = inf->expired;
-		inf->num_msgs++;
-#ifdef USE_CACHEDB
-		if(inf->remcachedb && inf->worker->env.cachedb_enabled)
-			cachedb_msg_remove_qinfo(&inf->worker->env,
-				&((struct msgreply_entry*)e->key)->key);
-#endif
-	}
-}
-
-/** callback to delete bogus keys */
-static void
-bogus_del_kcache(struct lruhash_entry* e, void* arg)
-{
-	/* entry is locked */
-	struct del_info* inf = (struct del_info*)arg;
-	struct key_entry_data* d = (struct key_entry_data*)e->data;
-	if(d->isbad && d->ttl > inf->expired) {
-		d->ttl = inf->expired;
-		inf->num_keys++;
-	}
-}
-
 /** remove all bogus rrsets, msgs and keys from cache */
 static void
 do_flush_bogus(RES* ssl, struct worker* worker, char* arg)
 {
-	struct del_info inf;
+	size_t num_rrsets = 0, num_msgs = 0, num_keys = 0;
 	int pc = 0; /* '+c' option */
 	if(!parse_remcachedb(ssl, &arg, &pc))
 		return;
-	/* what we do is to set them all expired */
-	inf.worker = worker;
-	inf.expired = *worker->env.now;
-	inf.expired -= 3; /* handle 3 seconds skew between threads */
-	inf.num_rrsets = 0;
-	inf.num_msgs = 0;
-	inf.num_keys = 0;
-	inf.remcachedb = pc;
-	slabhash_traverse(&worker->env.rrset_cache->table, 1,
-		&bogus_del_rrset, &inf);
-
-	slabhash_traverse(worker->env.msg_cache, 1, &bogus_del_msg, &inf);
-
-	/* and validator cache */
-	if(worker->env.key_cache) {
-		slabhash_traverse(worker->env.key_cache->slab, 1,
-			&bogus_del_kcache, &inf);
-	}
-
+	worker_flush_bogus(worker, pc, &num_rrsets, &num_msgs, &num_keys);
 	(void)ssl_printf(ssl, "ok removed %lu rrsets, %lu messages "
-		"and %lu key entries\n", (unsigned long)inf.num_rrsets,
-		(unsigned long)inf.num_msgs, (unsigned long)inf.num_keys);
+		"and %lu key entries\n", (unsigned long)num_rrsets,
+		(unsigned long)num_msgs, (unsigned long)num_keys);
 }
 
 /** callback to delete negative and servfail rrsets */
@@ -4293,6 +4273,10 @@ execute_cmd(struct daemon_remote* rc, struct rc_state* s, RES* ssl, char* cmd,
 			return;
 		if(rc) distribute_cmd(rc, ssl, cmd);
 		do_flush_requestlist(ssl, worker);
+		return;
+	} else if(cmdcmp(p, "captive", 7)) {
+		/* never distributed */
+		do_captive(ssl, worker, skipwhite(p+7));
 		return;
 	} else if(cmdcmp(p, "cache_lookup", 12)) {
 		do_cache_lookup(ssl, worker, skipwhite(p+12));

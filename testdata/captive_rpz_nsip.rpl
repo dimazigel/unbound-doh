@@ -1,0 +1,43 @@
+; config options
+server:
+	module-config: "respip validator iterator"
+	target-fetch-policy: "0 0 0 0 0"
+	minimal-responses: no
+	prefetch: no
+rpz:
+	name: "rpz.test."
+	zonefile:
+TEMPFILE_NAME captive_rpz_nsip.test
+TEMPFILE_CONTENTS captive_rpz_nsip.test
+$ORIGIN test.
+rpz	3600	IN	SOA	ns1.rpz.test. hostmaster.rpz.test. (
+		1379078166 28800 7200 604800 7200 )
+	3600	IN	NS	ns1.rpz.test.
+$ORIGIN rpz.test.
+32.53.2.0.192.rpz-nsip	3600	A	192.0.2.66
+TEMPFILE_END
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: an rpz-nsip rule that fires on the address of the captive resolver gives an answer with its TTL capped
+
+STEP 1 CAPTIVE 60 192.0.2.53
+STEP 2 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		login.example. IN A
+ENTRY_END
+STEP 3 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype answer ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		login.example. IN A
+	SECTION ANSWER
+		login.example. 10 IN A 192.0.2.66
+ENTRY_END
+STEP 4 CHECK_NO_OUT_QUERY
+SCENARIO_END

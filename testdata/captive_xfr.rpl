@@ -1,0 +1,127 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+
+auth-zone:
+	name: "example.com."
+	master: 1.2.3.44
+	for-downstream: no
+	for-upstream: yes
+	zonefile:
+TEMPFILE_NAME captive_xfr.zone
+TEMPFILE_CONTENTS captive_xfr.zone
+TEMPFILE_END
+
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode with a zone transfer: no SOA probe or transfer goes to the master while it is on; the zone's retry timer transfers the zone after it is left
+
+; the captive resolver
+RANGE_BEGIN 0 100
+	ADDRESS 192.0.2.53
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+www.example.com. IN A
+SECTION ANSWER
+www.example.com. 60 IN A 192.0.2.80
+ENTRY_END
+RANGE_END
+
+; the master of example.com., it answers after cafe mode
+RANGE_BEGIN 20 100
+	ADDRESS 1.2.3.44
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR AA NOERROR
+SECTION QUESTION
+example.com. IN SOA
+SECTION ANSWER
+example.com. IN SOA ns.example.com. hostmaster.example.com. 1 3600 900 86400 3600
+ENTRY_END
+
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR AA NOERROR
+SECTION QUESTION
+example.com. IN AXFR
+SECTION ANSWER
+example.com. IN SOA ns.example.com. hostmaster.example.com. 1 3600 900 86400 3600
+example.com. IN NS ns.example.net.
+EXTRA_PACKET
+REPLY QR AA NOERROR
+SECTION QUESTION
+example.com. IN AXFR
+SECTION ANSWER
+www.example.com. IN A 1.2.3.4
+example.com. IN SOA ns.example.com. hostmaster.example.com. 1 3600 900 86400 3600
+ENTRY_END
+RANGE_END
+
+; cafe mode before the first probe of the zone: the probe and the transfer
+; are held, the zone stays without data
+STEP 1 CAPTIVE 600 192.0.2.53
+STEP 2 TIME_PASSES ELAPSE 10
+STEP 3 TRAFFIC
+STEP 4 TIME_PASSES ELAPSE 10
+STEP 5 TRAFFIC
+STEP 6 CHECK_CAPTIVE captive: on 192.0.2.53, 580 s left, 0 asked, 0 held
+STEP 7 CHECK_NO_OUT_QUERY
+
+; the zone has no data: the name is a miss, for the captive resolver
+STEP 10 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+www.example.com. IN A
+ENTRY_END
+STEP 11 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all ttl
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+www.example.com. IN A
+SECTION ANSWER
+www.example.com. 10 IN A 192.0.2.80
+ENTRY_END
+STEP 12 CHECK_CAPTIVE captive: on 192.0.2.53, 580 s left, 1 asked, 0 held
+STEP 13 CHECK_TEMPFILE captive_xfr.zone
+FILE_BEGIN
+FILE_END
+
+; after cafe mode the retry timer of the zone probes and transfers it
+STEP 20 CAPTIVE off
+STEP 21 TIME_PASSES ELAPSE 100
+STEP 22 TRAFFIC
+STEP 30 QUERY
+ENTRY_BEGIN
+REPLY RD
+SECTION QUESTION
+www.example.com. IN A
+ENTRY_END
+STEP 31 CHECK_ANSWER
+ENTRY_BEGIN
+MATCH all
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+www.example.com. IN A
+SECTION ANSWER
+www.example.com. IN A 1.2.3.4
+ENTRY_END
+STEP 32 CHECK_TEMPFILE captive_xfr.zone
+FILE_BEGIN
+example.com.	3600	IN	SOA	ns.example.com. hostmaster.example.com. 1 3600 900 86400 3600
+example.com.	3600	IN	NS	ns.example.net.
+www.example.com.	3600	IN	A	1.2.3.4
+FILE_END
+SCENARIO_END

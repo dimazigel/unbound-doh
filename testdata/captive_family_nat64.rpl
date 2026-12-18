@@ -1,0 +1,46 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	do-ip4: no
+	do-nat64: yes
+forward-zone:
+	name: "."
+	forward-addr: 2001:db8::1
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: with do-ip4 no and do-nat64 yes an IPv4 address is accepted, and asked through the NAT64 prefix
+STEP 1 CAPTIVE 60 192.0.2.53
+STEP 2 CHECK_CAPTIVE captive: on 192.0.2.53, 60 s left, 0 asked, 0 held
+STEP 3 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		login.example. IN A
+ENTRY_END
+STEP 4 CHECK_OUT_QUERY ADDRESS 64:ff9b::c000:235
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		login.example. IN A
+ENTRY_END
+STEP 5 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		login.example. IN A
+	SECTION ANSWER
+		login.example. 60 IN A 192.0.2.10
+ENTRY_END
+STEP 6 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype rcode
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		login.example. IN A
+ENTRY_END
+SCENARIO_END

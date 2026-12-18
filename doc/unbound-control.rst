@@ -649,6 +649,182 @@ There are several commands that the server understands.
     Other forward zones from the config file are not affected by this command.
 
 
+@@UAHL@unbound-control.commands@captive@@ [*secs addr ...* | *off*]
+    Cafe mode, for a network that shows a login page (a captive portal) and
+    lets no traffic out before the sign-in, so that the upstream servers
+    cannot be reached.
+    The cache is still served, and a client's question that has no cached
+    answer is sent to the network's own resolver, in plain DNS, so that the
+    login page can load.
+    Whatever notices the login page (for example a script that asks a test
+    page) enters cafe mode, keeps renewing it while the login page shows,
+    and leaves it after the sign-in.
+
+    With *secs* (1 to 600) and one to four IPv4 or IPv6 addresses of the
+    network's resolver, cafe mode is entered, or its lease renewed, for
+    *secs* seconds.
+    An address may carry ``'@port'`` (1 to 65535); a link-local IPv6
+    address must carry ``'%interface'`` (any other address with one is
+    refused).
+    Host names and ``'#tls-auth-name'`` are refused, and so are the
+    unspecified, multicast and broadcast addresses, every IPv4-mapped IPv6
+    address (give the IPv4 address: the outgoing IPv6 sockets are
+    IPv6-only), an address on the do-not-query list
+    (**do-not-query-address:**, and while **do-not-query-localhost:** is
+    *yes* also loopback and 0.0.0.0/8), an address
+    of a family the iterator does not use (IPv6 with **do-ip6:** *no*, IPv4
+    with **do-ip4:** *no* unless **do-nat64:** is *yes*), and a link-local
+    IPv6 address whose ``'%interface'`` is not the name or the number of an
+    interface the host has.
+    An address given more than once counts once.
+    Other addresses than those in effect replace them; the same addresses
+    in another order renew the lease.
+    When nobody renews the lease, cafe mode ends by itself; the same command
+    after that enters it again.
+    Entering drops the queries that the thread of the command works on, as
+    **flush_requestlist** does there.
+    The command is refused (``error: captive mode does not support the
+    dns64 module``, and so on) when **module-config:** has *dns64*,
+    *subnetcache*, *cachedb*, *ipsecmod* or *ipset*: the first three store
+    and look up answers by rules of their own that cafe mode does not
+    cover, *ipsecmod* stores the A and AAAA answer in the cache itself,
+    and *ipset* adds its addresses to a set of the system, where they stay
+    after cafe mode.
+
+    With *off* cafe mode is left: the queries that the thread of the
+    command works on are dropped, as **flush_requestlist** does, the cache
+    refresher resumes with a probe, and the infra cache is cleared, as
+    **flush_infra** *all* does, so that the upstream servers that did not
+    answer while the network was closed are asked at once.
+    All bogus answers and bad keys in the caches are set expired, as
+    **flush_bogus** does, also those that a held key fetch left (see
+    below).
+    When cafe mode is not in effect, *off* does nothing.
+
+    Without arguments the state is printed: ``captive: off``, or
+    ``captive: on 192.0.2.1, 47 s left, 12 asked, 3 held``: the addresses,
+    the time left of the lease, the lookups sent to the network's resolver
+    and the lookups held since it was entered.
+    A link-local IPv6 address shows its interface as a number
+    (``fe80::1%4``), and another interface replaces the address.
+
+    While cafe mode is on, a cached answer wins, also for the login page's
+    own name; an expired one (**serve-expired:**) is served at once,
+    whatever **serve-expired-client-timeout:** says.
+    A cached NXDOMAIN or SERVFAIL is no answer for a client's question about
+    a name of the default upstream; a cached NODATA is.
+
+    A client's question (with RD) without a cached answer, for a name of the
+    default upstream, goes to the network's resolver.
+    The default upstream is the root forward zone or the root hints: no
+    forward or stub zone covers the name, or only one with the same servers
+    as the root.
+    Only class IN has one: a question of another class (CH, for example
+    ``version.bind`` with **hide-version:** *yes*) is held.
+    The answer goes to the client only: nothing of it is stored in any
+    cache, it is not validated (no AD bit), its TTLs are at most 10 seconds,
+    and private addresses (**private-address:**) stay in its A and AAAA
+    records (the address hints of SVCB and HTTPS records are filtered as
+    always); only loopback and unspecified addresses are removed, also as
+    IPv4-mapped IPv6.
+    When that resolver does not answer, nobody else is asked: SERVFAIL.
+    It is asked in plain DNS, also with **tls-upstream:** *yes*.
+    A CNAME in its answer is followed under the same rules.
+
+    Every other lookup without a cached answer is held: SERVFAIL at once,
+    nothing sent.
+    That is a name under a named forward or stub zone (also with
+    forward-first, and also the DS of the zone's own name), a prefetch,
+    the refetch behind an expired answer, a trust anchor probe, and every
+    lookup that no client asked for.
+    Local zones, local data and blocked names answer as always and are not
+    sent anywhere.
+    An auth zone with **for-upstream:** *yes*, also a root mirror, answers a
+    name as in the normal state (when a forward zone covers the name, also
+    the root one, the auth zone of the forward zone's name; else the auth
+    zone that covers it; for a DS, as in the normal state, the zone of the
+    name one label up), and only with an authoritative answer (data,
+    NODATA or NXDOMAIN).
+    Where it only refers the name on, has no data (an expired zone, a failed
+    ZONEMD check) or would fall back, the zone is passed over, whatever
+    **fallback-enabled:** says: the name is a miss as any other, for the
+    network's resolver or held.
+    With a root mirror a login page under a top-level name that does not
+    exist gets NXDOMAIN from the mirror and does not load.
+    The cache refresher (**cache-refresh:**) sends nothing until the lease
+    ends.
+    No zone transfer is started (auth zones, also a root mirror, RPZ zones
+    and adblock lists): no SOA probe, AXFR, IXFR or **url:** fetch goes to
+    the masters.
+    Such an attempt fails as one without an answer, and the zone's retry
+    timer tries again (*off* does not start a transfer); a NOTIFY or
+    **auth_zone_transfer** in cafe mode does not start one either.
+    Each held attempt doubles the back-off of the retries, so a zone can
+    be fetched only some time after *off*;
+    **auth_zone_transfer** after *off* fetches it at once.
+    A transfer that was already connected when cafe mode began goes on, and
+    its ZONEMD check, whose DS or DNSKEY lookup is held, can fail it until
+    the retry timer.
+
+    A cached answer that must be validated again (one built from cached
+    records, a CNAME chain for example) while the key of its zone is no
+    longer in the key cache needs a DNSKEY or DS fetch.
+    That fetch is held, so the answer is SERVFAIL in cafe mode, and the
+    validator keeps a bad key and the failed answer for **val-bogus-ttl:**.
+    *off* sets them expired; a lease that runs out does not.
+
+    A lookup sends a query only while it fits the state: one that asked the
+    network's resolver needs cafe mode on with the same addresses, any other
+    one needs it off.
+    So once the lease is over or the addresses changed, no query goes to
+    the old address, and a lookup that was on its way to the upstream
+    servers on another thread when cafe mode began ends in SERVFAIL at its
+    next send.
+    One query already handed to the network layer may still be repeated
+    there once.
+
+    A lease that runs out is not the same as *off*: nothing is dropped, the
+    infra cache keeps the upstream servers that did not answer held back,
+    and the cache refresher stays in an ordinary quiet pause that the next
+    client query ends (with **cache-refresh-quiet:** *0*, the next tick).
+    The bad keys and failed answers of held key fetches stay until
+    **val-bogus-ttl:** ends.
+    *off* after that does nothing; **flush_infra** *all* asks the upstream
+    servers again at once, and **flush_bogus** validates again at once.
+
+    Named limits, not engineered around: a step of the clock backwards
+    lengthens the lease (and the hold of the cache refresher) by the size of
+    the step.
+    A lookup that something inside Unbound starts for the same name (the
+    lookup of an auth zone's master, for example) can join a client's lookup
+    at the network's resolver and get its answer.
+    A lookup that asked the network's resolver sends to no other server:
+    when a CNAME target is answered by an auth zone, as above, and the zone
+    changes between the check and the answer, the lookup ends in SERVFAIL.
+    A CNAME target on an adblock list is asked at the network's resolver,
+    as it is asked upstream in the normal state; the answer is blocked, and
+    so is one with an address on the list.
+    The state is checked when a query is sent, not when its reply comes: a
+    reply to a query sent to the upstream servers before cafe mode began,
+    that arrives on another thread after it began, is handled and stored as
+    in the normal state.
+
+    A reload or a restart ends cafe mode; **fast_reload** keeps it.
+    A reload ends it as a lease that runs out does, not as *off*: the infra
+    cache is kept; **flush_infra** *all* clears it.
+    Unlike after a lease that ran out, the cache refresher of the reloaded
+    workers starts at once with a probe, not after the next client query.
+    The state is one for all threads: the command is not distributed.
+    With more than one worker process (a build without threads) it is
+    refused.
+    The names asked at the network's resolver are seen there in plain text.
+    The modules are those of the start or the last reload (**fast_reload**
+    does not change them), so none that the command refuses can come in
+    while cafe mode is on.
+    The modules respip, python and dynlib were not checked for cache
+    stores of their own.
+
+
 @@UAHL@unbound-control.commands@ratelimit_list@@ [``+a``]
     List the domains that are ratelimited.
     Printed one per line with current estimated qps and qps limit from config.

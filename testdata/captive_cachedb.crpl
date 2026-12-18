@@ -1,0 +1,55 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	module-config: "cachedb iterator"
+cachedb:
+	backend: "testframe"
+	secret-seed: "testvalue"
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode is refused with the cachedb module: the state stays off and a lookup goes upstream as in the normal state
+
+; refused: "error: captive mode does not support the cachedb module"
+STEP 1 CAPTIVE 60 192.0.2.53
+STEP 2 CHECK_CAPTIVE captive: off
+STEP 3 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		login.example. IN A
+ENTRY_END
+STEP 4 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		login.example. IN A
+ENTRY_END
+STEP 5 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		login.example. IN A
+	SECTION ANSWER
+		login.example. 3600 IN A 192.0.2.80
+ENTRY_END
+STEP 6 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		login.example. IN A
+	SECTION ANSWER
+		login.example. 3600 IN A 192.0.2.80
+ENTRY_END
+; off and show still work
+STEP 10 CAPTIVE off
+STEP 11 CHECK_CAPTIVE captive: off
+SCENARIO_END

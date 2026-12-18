@@ -58,6 +58,7 @@
 #include "services/mesh.h"
 #include "services/outside_network.h"
 #include "services/cache_refresh.h"
+#include "services/captive.h"
 #include "util/module.h"
 #include "util/netevent.h"
 #include "util/net_help.h"
@@ -1378,6 +1379,185 @@ forward_request(struct module_qstate* qstate, struct iter_qstate* iq)
 	return 1;
 }
 
+/** cafe mode: whether an auth zone for upstream answers the name, as it would
+ * in the normal state: the zone of a forward zone's name when a forward zone
+ * covers the name (also the root one), else the zone that covers it; for a DS,
+ * the name of its parent. It answers when it has an authoritative answer (AA:
+ * data, NODATA or NXDOMAIN). A zone that only refers the name on (a root
+ * mirror does for every name below a top-level one), has no data for it
+ * (expired, failed its ZONEMD check), or would fall back, is passed over,
+ * whatever its fallback-enabled says: the name is a miss as any other, for the
+ * captive resolver or held. A stub zone is not looked at: under a root mirror
+ * a name of a stub that the mirror answers goes the normal way and ends at its
+ * send (iter_captive_fits), SERVFAIL as held, not counted. The zone is read
+ * again when the lookup uses it; a zone that changes in between is a race the
+ * send check of iter_captive_fits ends.
+ * @param qstate: query state.
+ * @param iq: iterator query state, its qchase is the name.
+ * @return 1 if the zone answers the name */
+static int
+iter_captive_authzone(struct module_qstate* qstate, struct iter_qstate* iq)
+{
+	struct auth_zone* z;
+	struct delegpt* dp;
+	uint8_t nm[LDNS_MAX_DOMAINLEN+1];
+	size_t nmlen = 0;
+	struct dns_msg* amsg = NULL;
+	int fwd = 0, fallback = 0;
+	uint8_t* delname = iq->qchase.qname;
+	size_t delnamelen = iq->qchase.qname_len;
+	if(!qstate->env->auth_zones)
+		return 0;
+	/* a DS is asked of the parent's zone, as forward_request and
+	 * processInitRequest look one label higher for it */
+	if(iq->qchase.qtype == LDNS_RR_TYPE_DS &&
+		!dname_is_root(iq->qchase.qname))
+		dname_remove_label(&delname, &delnamelen);
+	if(qstate->env->fwds) {
+		/* the normal state asks the zone named as the forward zone
+		 * (processQueryTargets, with the forward's delegation) */
+		lock_rw_rdlock(&qstate->env->fwds->lock);
+		dp = forwards_lookup(qstate->env->fwds, delname,
+			qstate->qinfo.qclass, 1);
+		if(dp) {
+			fwd = 1;
+			if(dp->namelen <= sizeof(nm)) {
+				nmlen = dp->namelen;
+				memmove(nm, dp->name, nmlen);
+			}
+		}
+		lock_rw_unlock(&qstate->env->fwds->lock);
+	}
+	if(!fwd) {
+		lock_rw_rdlock(&qstate->env->auth_zones->lock);
+		z = auth_zones_find_zone(qstate->env->auth_zones,
+			delname, delnamelen, qstate->qinfo.qclass);
+		if(z) {
+			lock_rw_rdlock(&z->lock);
+			if(z->for_upstream && z->namelen <= sizeof(nm)) {
+				nmlen = z->namelen;
+				memmove(nm, z->name, nmlen);
+			}
+			lock_rw_unlock(&z->lock);
+		}
+		lock_rw_unlock(&qstate->env->auth_zones->lock);
+	}
+	if(nmlen == 0)
+		return 0;
+	/* no zone of that name, or not for upstream: 0 */
+	return auth_zones_lookup(qstate->env->auth_zones, &iq->qchase,
+		qstate->region, &amsg, &fallback, nm, nmlen) && amsg &&
+		(amsg->rep->flags & BIT_AA);
+}
+
+/**
+ * Cafe mode (unbound-control captive), at the start of a lookup and at
+ * every CNAME restart, after the cache lookup. A cached answer wins, but a
+ * cached NXDOMAIN or failure for a client's question about a name of the
+ * default upstream: such a question goes to the captive resolver. Every
+ * other lookup without a cached answer is held. A lookup that asked the
+ * captive resolver under another generation, or before the state ended,
+ * stops.
+ * @param qstate: query state.
+ * @param iq: iterator query state.
+ * @param msg: the cached answer, or NULL; set to NULL if it is no answer.
+ * @return 0 to go on as in the normal state, 1 if the lookup goes to the
+ *	captive resolver (iq->dp is set), 2 for SERVFAIL: nothing is sent and
+ *	nothing is stored.
+ */
+static int
+iter_captive_init(struct module_qstate* qstate, struct iter_qstate* iq,
+	struct dns_msg** msg)
+{
+	struct captive* c = qstate->env->captive;
+	time_t now = *qstate->env->now;
+	unsigned int gen = 0;
+	int on = captive_active(c, now, &gen), client, rc = 0;
+	struct delegpt* dp;
+	if(qstate->captive_used && (!on || gen != qstate->captive_gen)) {
+		errinf(qstate, "cafe mode ended or its resolver changed");
+		return 2;
+	}
+	if(!on || iter_captive_authzone(qstate, iq))
+		return 0;
+	if(*msg) {
+		rc = FLAGS_GET_RCODE((*msg)->rep->flags);
+		if(rc != LDNS_RCODE_NXDOMAIN && rc != LDNS_RCODE_SERVFAIL)
+			return 0;
+	}
+	client = qstate->captive_ok &&
+		(qstate->query_flags&BIT_RD) &&
+		captive_default_upstream(qstate->env, &iq->qchase);
+	if(*msg) {
+		if(!client)
+			return 0;
+		verbose(VERB_ALGO, "captive: a cached %s is no answer",
+			rc == LDNS_RCODE_NXDOMAIN ? "NXDOMAIN" : "failure");
+		*msg = NULL;
+	}
+	if(!client) {
+		captive_count(c, 1);
+		errinf(qstate, "held in cafe mode, nothing sent");
+		verbose(VERB_ALGO, "captive: held, nothing sent");
+		return 2;
+	}
+	if(!(dp = captive_delegpt(c, now, qstate->region, &gen))) {
+		errinf(qstate, "cafe mode ended, or malloc failure");
+		return 2;
+	}
+	iq->dp = dp;
+	iq->captive_dp = dp;
+	iq->chase_flags |= BIT_RD;
+	iq->refetch_glue = 0;
+	iq->minimisation_state = DONOT_MINIMISE_STATE;
+	qstate->no_cache_store = 1;
+	qstate->captive_used = 1;
+	qstate->captive_gen = gen;
+	captive_count(c, 0);
+	verbose(VERB_ALGO, "captive: asking the captive resolver");
+	return 1;
+}
+
+/** cafe mode: whether a lookup may send a query. One that asked the
+ * captive resolver needs the state on with its generation, and sends only
+ * to the captive resolver; any other one needs the state off */
+static int
+iter_captive_fits(struct module_qstate* qstate, struct iter_qstate* iq)
+{
+	unsigned int gen = 0;
+	int on = captive_active(qstate->env->captive, *qstate->env->now,
+		&gen);
+	if(qstate->captive_used)
+		return on && gen == qstate->captive_gen &&
+			iq->dp == iq->captive_dp;
+	return !on;
+}
+
+/** cafe mode: the TTLs of an answer from the captive resolver are capped.
+ * The answer and its rrsets are copies in the region, never stored.
+ * Called in processFinished and in each exit of an RPZ forged answer */
+static void
+iter_captive_ttl(struct reply_info* rep)
+{
+	size_t i, j;
+	time_t cap = CAPTIVE_TTL_CAP;
+	if(rep->ttl > cap)
+		rep->ttl = cap;
+	if(rep->prefetch_ttl > cap)
+		rep->prefetch_ttl = cap;
+	if(rep->serve_expired_ttl > cap)
+		rep->serve_expired_ttl = cap;
+	for(i=0; i<rep->rrset_count; i++) {
+		struct packed_rrset_data* d = (struct packed_rrset_data*)
+			rep->rrsets[i]->entry.data;
+		if(d->ttl > cap)
+			d->ttl = cap;
+		for(j=0; j<d->count+d->rrsig_count; j++)
+			if(d->rr_ttl[j] > cap)
+				d->rr_ttl[j] = cap;
+	}
+}
+
 /** 
  * Process the initial part of the request handling. This state roughly
  * corresponds to resolver algorithms steps 1 (find answer in cache) and 2
@@ -1493,6 +1673,9 @@ processInitRequest(struct module_qstate* qstate, struct iter_qstate* iq,
 					return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
 				}
 				qstate->return_msg->qinfo = qstate->qinfo;
+				if(qstate->captive_used)
+					iter_captive_ttl(
+						qstate->return_msg->rep);
 				return 0;
 			}
 			/* Follow the CNAME response */
@@ -1542,6 +1725,13 @@ processInitRequest(struct module_qstate* qstate, struct iter_qstate* iq,
 		if(msg && query_dname_compare(qstate->qinfo.qname,
 			iq->qchase.qname) != 0)
 			msg->rep->security = sec_status_unchecked;
+	}
+	if(qstate->env->captive) {
+		int r = iter_captive_init(qstate, iq, &msg);
+		if(r == 2)
+			return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
+		if(r == 1)
+			return next_state(iq, QUERYTARGETS_STATE);
 	}
 	if(msg) {
 		/* handle positive cache response */
@@ -2171,6 +2361,12 @@ processLastResort(struct module_qstate* qstate, struct iter_qstate* iq,
 	int query_count = 0;
 	verbose(VERB_ALGO, "No more query targets, attempting last resort");
 	log_assert(iq->dp);
+
+	if(qstate->captive_used) {
+		/* cafe mode: nobody but the captive resolver is asked */
+		errinf(qstate, "the captive resolver did not answer");
+		return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
+	}
 
 	if(!can_have_last_resort(qstate->env, iq->dp->name, iq->dp->namelen,
 		iq->qchase.qclass, NULL, NULL, NULL)) {
@@ -2945,6 +3141,11 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 	if(iq->auth_zone_avoid) {
 		iq->auth_zone_avoid = 0;
 		auth_fallback = 1;
+	} else if(iq->captive_dp && iq->dp == iq->captive_dp) {
+		/* cafe mode: the captive resolver is asked. Its dp is named
+		 * ".", and a root mirror was passed over for the name when the
+		 * lookup was given it (iter_captive_authzone) */
+		auth_fallback = 1;
 	} else if(auth_zones_lookup(qstate->env->auth_zones, &iq->qinfo_out,
 		qstate->region, &iq->response, &auth_fallback, iq->dp->name,
 		iq->dp->namelen)) {
@@ -3123,10 +3324,20 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 				log_err("rpz: prepend rrsets: out of memory");
 				return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
 			}
+			if(qstate->captive_used)
+				iter_captive_ttl(qstate->return_msg->rep);
 			return 0;
 		}
 	}
 
+	if(qstate->env->captive && !iter_captive_fits(qstate, iq)) {
+		/* cafe mode began, ended or changed its resolver: no query
+		 * goes to the old servers */
+		errinf(qstate, "cafe mode changed, nothing sent");
+		verbose(VERB_ALGO, "captive: the lookup does not fit the "
+			"state, nothing sent");
+		return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
+	}
 	if(qstate->refresh_until && *qstate->env->now >=
 		qstate->refresh_until) {
 		/* the cache refresher has counted it as timed out, and nobody
@@ -3321,7 +3532,9 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 		ie, iq), sq_check_ratelimit, &target->addr, target->addrlen,
 		iq->dp->name, iq->dp->namelen,
 		(iq->dp->tcp_upstream || qstate->env->cfg->tcp_upstream),
-		(iq->dp->ssl_upstream || qstate->env->cfg->ssl_upstream),
+		/* the captive resolver: plain DNS, also with tls-upstream */
+		(iq->dp->ssl_upstream || (qstate->env->cfg->ssl_upstream &&
+		iq->dp != iq->captive_dp)),
 		target->tls_auth_name,
 		(iq->dp->https_upstream?iq->dp->https_path:NULL),
 		qstate, &sq_was_ratelimited,
@@ -3412,8 +3625,8 @@ iter_note_refresh_answered(struct module_qstate* qstate,
 	struct reply_info* rep = iq->response->rep;
 	size_t i;
 	/* a forward-first fallback asks other servers, and with a forwarded
-	 * root zone it sets RD too */
-	if(qstate->refresh_fallback)
+	 * root zone it sets RD too; the captive resolver is no upstream */
+	if(qstate->refresh_fallback || qstate->captive_used)
 		return;
 	/* sent with RD to a forward zone's servers (an iterative lookup has
 	 * no RD), from the network. An auth zone is the only source without
@@ -3987,6 +4200,9 @@ processQueryResponse(struct module_qstate* qstate, struct iter_qstate* iq,
 					return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
 				}
 				qstate->return_msg->qinfo = qstate->qinfo;
+				if(qstate->captive_used)
+					iter_captive_ttl(
+						qstate->return_msg->rep);
 				return 0;
 			}
 		}
@@ -4631,6 +4847,8 @@ processFinished(struct module_qstate* qstate, struct iter_qstate* iq,
 				qstate->qstarttime, qstate->is_valrec);
 		}
 	}
+	if(qstate->captive_used)
+		iter_captive_ttl(iq->response->rep);
 	qstate->return_rcode = LDNS_RCODE_NOERROR;
 	qstate->return_msg = iq->response;
 	return 0;

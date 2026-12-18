@@ -190,4 +190,49 @@ void worker_stats_clear(struct worker* worker);
  */
 void worker_cache_refresh_kick(struct worker* worker);
 
+/**
+ * Set the bogus rrsets and messages and the bad keys in the caches
+ * expired (unbound-control flush_bogus).
+ * @param worker: the worker.
+ * @param remcachedb: also remove the messages from cachedb.
+ * @param num_rrsets: if not NULL, the number of rrsets is returned.
+ * @param num_msgs: if not NULL, the number of messages is returned.
+ * @param num_keys: if not NULL, the number of key entries is returned.
+ */
+void worker_flush_bogus(struct worker* worker, int remcachedb,
+	size_t* num_rrsets, size_t* num_msgs, size_t* num_keys);
+
+struct captive_args;
+/**
+ * Cafe mode (unbound-control captive SECS ADDR): enter it, renew its lease
+ * or replace its addresses. The cache refresher is held to the end of the
+ * lease. Entering drops this thread's request list: the lookups on their
+ * way to the upstream servers (other threads end theirs at their next
+ * send). Refused, with nothing changed, when the module stack has a
+ * module cafe mode does not support (captive_unsupported_module), or an
+ * address the iterator would not send to: on its do-not-query list, or of
+ * an address family that is off (do-ip6: no, do-ip4: no without NAT64).
+ * @param worker: the worker of the control connection.
+ * @param a: the parsed arguments.
+ * @param err: the error text when refused.
+ * @param errlen: size of err.
+ * @return 0 if refused.
+ */
+int worker_captive_set(struct worker* worker, struct captive_args* a,
+	char* err, size_t errlen);
+
+/**
+ * Leave cafe mode (unbound-control captive off): drop this thread's
+ * request list (the lookups that wait on the captive resolver), end the
+ * state and the hold of the cache refresher, and clear the infra cache, as
+ * flush_infra all does, so that the upstream servers that did not answer
+ * while the network was closed are asked at once. All bogus entries and
+ * bad keys are set expired, as flush_bogus does, also those a validation
+ * left whose DNSKEY or DS fetch was held.
+ * @param worker: the worker of the control connection.
+ * @return 0 if cafe mode was not in effect: then nothing is dropped or
+ *	cleared, and a lease that ran out is only marked off.
+ */
+int worker_captive_off(struct worker* worker);
+
 #endif /* DAEMON_WORKER_H */

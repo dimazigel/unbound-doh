@@ -1,0 +1,63 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: a lookup that does not fit the state ends at its next send (the lookups of another thread)
+
+STEP 1 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		other.example. IN A
+ENTRY_END
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		other.example. IN A
+ENTRY_END
+; the state goes on; this lookup is not dropped, as on another thread
+STEP 3 CAPTIVE_STATE 60 192.0.2.53
+STEP 4 TIMEOUT
+; its retry to the upstream is not sent
+STEP 5 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		other.example. IN A
+ENTRY_END
+STEP 6 CHECK_NO_OUT_QUERY
+; and the other way: one that waits on the captive resolver when the state
+; ends
+STEP 10 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		cafe.example. IN A
+ENTRY_END
+STEP 11 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		cafe.example. IN A
+ENTRY_END
+STEP 12 CAPTIVE_STATE off
+STEP 13 TIMEOUT
+STEP 14 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		cafe.example. IN A
+ENTRY_END
+STEP 15 CHECK_NO_OUT_QUERY
+SCENARIO_END

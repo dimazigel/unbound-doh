@@ -60,6 +60,7 @@
 #include "services/outside_network.h"
 #include "services/listen_dnsport.h"
 #include "services/mesh.h"
+#include "services/captive.h"
 #include "adblock/adblock.h"
 #include "sldns/rrdef.h"
 #include "sldns/pkthdr.h"
@@ -6223,6 +6224,26 @@ xfr_transfer_lookup_host(struct auth_xfer* xfr, struct module_env* env)
 	return 1;
 }
 
+/** cafe mode (unbound-control captive) is on: a zone transfer or SOA
+ * probe is not sent, nothing goes to the masters. The attempt fails as one
+ * that got no answer, and the zone's retry timer tries again; a NOTIFY in
+ * that time starts nothing. A transfer already connected when cafe mode
+ * began goes on (named in captive.h). */
+static int
+xfr_captive_held(struct auth_xfer* xfr, struct module_env* env,
+	const char* what)
+{
+	if(!env->captive || !captive_active(env->captive, *env->now, NULL))
+		return 0;
+	if(verbosity >= VERB_ALGO) {
+		char zname[LDNS_MAX_DOMAINLEN];
+		dname_str(xfr->name, zname);
+		verbose(VERB_ALGO, "auth zone %s %s held in cafe mode, "
+			"nothing sent", zname, what);
+	}
+	return 1;
+}
+
 /** initiate TCP to the target and fetch zone.
  * returns true if that was successfully started, and timeout setup. */
 static int
@@ -6236,6 +6257,7 @@ xfr_transfer_init_fetch(struct auth_xfer* xfr, struct module_env* env)
 	int timeout;
 	if(!master) return 0;
 	if(master->allow_notify) return 0; /* only for notify */
+	if(xfr_captive_held(xfr, env, "transfer")) return 0;
 
 	/* get master addr */
 	if(xfr->task_transfer->scan_addr) {
@@ -7400,6 +7422,7 @@ xfr_probe_send_probe(struct auth_xfer* xfr, struct module_env* env,
 	if(master->allow_notify) return 0; /* only for notify */
 	if(master->http) return 0; /* only masters get SOA UDP probe,
 		not urls, if those are in this list */
+	if(xfr_captive_held(xfr, env, "soa probe")) return 0;
 
 	/* get master addr */
 	if(xfr->task_probe->scan_addr) {

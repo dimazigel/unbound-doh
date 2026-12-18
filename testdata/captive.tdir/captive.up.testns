@@ -1,0 +1,22 @@
+; the default upstream (the root forward)
+$TTL 300
+
+ENTRY_BEGIN
+MATCH opcode qtype qname
+REPLY QR AA NOERROR
+ADJUST copy_id
+SECTION QUESTION
+a.example. IN A
+SECTION ANSWER
+a.example. 300 IN A 192.0.2.1
+ENTRY_END
+
+ENTRY_BEGIN
+MATCH opcode qtype qname
+REPLY QR AA NOERROR
+ADJUST copy_id
+SECTION QUESTION
+login.example. IN A
+SECTION ANSWER
+login.example. 300 IN A 192.0.2.2
+ENTRY_END

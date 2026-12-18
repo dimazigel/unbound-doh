@@ -3321,6 +3321,16 @@ dead_join_test(void)
 		cache_refresh_done(cr, slot, cr->slots[slot].gen, -1, now);
 		s->refresh_slot = 0;
 	}
+	/* a lookup at the captive resolver (cafe mode, its lease ran out
+	 * while it waits) is not joined: it stores nothing */
+	cr_unfile(cr, e);
+	slot = cr_slot_take(cr, e, now);
+	s->s.captive_used = 1;
+	unit_assert(mesh_new_refresh(env.mesh, &q.qi, BIT_RD, 0, 0,
+		&after, 0, 0, slot, cr->slots[slot].gen) == CR_ISSUE_DROPPED);
+	unit_assert(s->refresh_slot == 0);
+	cache_refresh_done(cr, slot, cr->slots[slot].gen, -1, now);
+	s->s.captive_used = 0;
 	/* who waits for it besides the refresher: a client, a callback or
 	 * another lookup */
 	unit_assert(!mesh_refresh_wanted(&s->s));
@@ -6185,6 +6195,74 @@ clock_test(void)
 	unit_assert(e->gap == gap && e->last_hit == now+1000);
 	(void)ask(cr, "s.example.com.", LDNS_RR_TYPE_A, now+1040);
 	unit_assert(e->gap == (gap*3+40)/4);
+	cache_refresh_delete(cr);
+}
+
+/** cafe mode holds the refresher: the quiet pause, ended neither by a client
+ * query nor by cache-refresh-quiet: 0 while it lasts; the refreshes in
+ * flight released as aborted; ended by its time, by a release, and by a
+ * start or reload */
+static void
+hold_test(void)
+{
+	struct cache_refresh* cr = mkcr(64);
+	struct cr_entry* e;
+	time_t now = 120000;
+	int a, probe;
+	unit_show_feature("cache refresh hold for cafe mode");
+	cr->set.quiet = 600;
+	cr->last_client = now;
+	(void)ask(cr, "h.example.com.", LDNS_RR_TYPE_A, now);
+	e = find(cr, "h.example.com.", LDNS_RR_TYPE_A);
+	clear_pending(cr);
+	a = cr_slot_take(cr, e, now);
+	unit_assert(cr->inflight == 1 && cr->slots[a].gen != 0);
+	/* the first call: the refresh in flight is aborted, not failed */
+	cache_refresh_hold(cr, now+60, now);
+	unit_assert(cr->quiet_on && cr->hold_until == now+60);
+	unit_assert(cr->inflight == 0 && cr->slots[a].gen == 0);
+	unit_assert(e->fails == 0 && e->where != CR_INFLIGHT);
+	unit_assert(!cr_breaker_allows(cr, now+1, &probe));
+	/* a client query does not end the pause while held */
+	(void)ask(cr, "h.example.com.", LDNS_RR_TYPE_A, now+10);
+	unit_assert(cr->quiet_on);
+	/* a renewal moves the end */
+	cache_refresh_hold(cr, now+70, now+10);
+	unit_assert(cr->hold_until == now+70);
+	(void)ask(cr, "h.example.com.", LDNS_RR_TYPE_A, now+69);
+	unit_assert(cr->quiet_on);
+	/* when it passes, the next client query ends the pause */
+	(void)cr_quiet_check(cr, now+70);
+	unit_assert(cr->quiet_on);
+	(void)ask(cr, "h.example.com.", LDNS_RR_TYPE_A, now+70);
+	unit_assert(!cr->quiet_on);
+
+	/* cache-refresh-quiet: 0 does not end a hold either, only its end */
+	cr->set.quiet = 0;
+	cache_refresh_hold(cr, now+200, now+100);
+	unit_assert(cr->quiet_on);
+	unit_assert(cr_quiet_check(cr, now+150));
+	unit_assert(cr->quiet_on);
+	unit_assert(!cr_quiet_check(cr, now+200));
+	unit_assert(!cr->quiet_on);
+
+	/* a release ends the hold and the pause at once */
+	cache_refresh_hold(cr, now+400, now+300);
+	unit_assert(cr->quiet_on);
+	cache_refresh_hold(cr, 0, now+310);
+	unit_assert(!cr->quiet_on && cr->hold_until == 0);
+
+	/* a start or a reload ends it */
+	cache_refresh_hold(cr, now+500, now+400);
+	unit_assert(cr->quiet_on && cr->hold_until == now+500);
+	cache_refresh_timer_started(cr, (long long)(now+401)*1000);
+	unit_assert(!cr->quiet_on && cr->hold_until == 0);
+
+	/* without a hold, a client ends a quiet pause as before */
+	cr->set.quiet = 600;
+	cr->quiet_on = 1;
+	(void)ask(cr, "h.example.com.", LDNS_RR_TYPE_A, now+410);
+	unit_assert(!cr->quiet_on);
 	cache_refresh_delete(cr);
 }
 
@@ -11181,6 +11259,7 @@ cache_refresh_test(void)
 {
 	unit_show_func("services/cache_refresh.c", "cache_refresh");
 	score_test();
+	hold_test();
 	hit_test();
 	trackable_test();
 	active_window_test();

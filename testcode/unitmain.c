@@ -1560,6 +1560,7 @@ main(int argc, char* argv[])
 	doh_test();
 	adblock_test();
 	cache_refresh_test();
+	captive_test();
 #ifdef CLIENT_SUBNET
 	ecs_test();
 #endif /* CLIENT_SUBNET */

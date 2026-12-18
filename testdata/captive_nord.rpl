@@ -1,0 +1,67 @@
+; config options
+server:
+	access-control: 127.0.0.0/8 allow_snoop
+	access-control: ::1 allow_snoop
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: a client's question without RD (allow_snoop) and without a cached answer is held, only one with RD goes to the captive resolver
+
+STEP 1 CAPTIVE 60 192.0.2.53
+STEP 2 QUERY
+ENTRY_BEGIN
+	REPLY
+	SECTION QUESTION
+		norec.example. IN A
+ENTRY_END
+STEP 3 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype rcode
+	REPLY QR RA SERVFAIL
+	SECTION QUESTION
+		norec.example. IN A
+ENTRY_END
+STEP 4 CHECK_NO_OUT_QUERY
+STEP 5 CHECK_CAPTIVE captive: on 192.0.2.53, 60 s left, 0 asked, 1 held
+
+; the same question with RD goes to the captive resolver
+STEP 10 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		norec.example. IN A
+ENTRY_END
+STEP 11 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		norec.example. IN A
+ENTRY_END
+STEP 12 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		norec.example. IN A
+	SECTION ANSWER
+		norec.example. 60 IN A 192.0.2.84
+ENTRY_END
+STEP 13 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		norec.example. IN A
+	SECTION ANSWER
+		norec.example. 10 IN A 192.0.2.84
+ENTRY_END
+STEP 14 CHECK_NO_OUT_QUERY
+STEP 15 CHECK_CAPTIVE captive: on 192.0.2.53, 60 s left, 1 asked, 1 held
+SCENARIO_END

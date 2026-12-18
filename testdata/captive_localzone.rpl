@@ -1,0 +1,63 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	local-zone: "blocked.example." always_nxdomain
+	local-data: "home.example. A 192.0.2.10"
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: local zones and local data answer as always; nothing is sent for them
+
+STEP 1 CAPTIVE 60 192.0.2.53
+STEP 2 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		ads.blocked.example. IN A
+ENTRY_END
+STEP 3 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype rcode
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		ads.blocked.example. IN A
+ENTRY_END
+STEP 4 CHECK_NO_OUT_QUERY
+STEP 5 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		home.example. IN A
+ENTRY_END
+STEP 6 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		home.example. IN A
+	SECTION ANSWER
+		home.example. IN A 192.0.2.10
+ENTRY_END
+STEP 7 CHECK_NO_OUT_QUERY
+; a name under a built-in empty zone (invalid.) is not sent either
+STEP 8 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		portal.invalid. IN A
+ENTRY_END
+STEP 9 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype rcode
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		portal.invalid. IN A
+ENTRY_END
+STEP 10 CHECK_NO_OUT_QUERY
+STEP 11 CHECK_CAPTIVE captive: on 192.0.2.53, 60 s left, 0 asked, 0 held
+SCENARIO_END

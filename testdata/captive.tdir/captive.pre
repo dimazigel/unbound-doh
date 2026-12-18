@@ -1,0 +1,53 @@
+# #-- captive.pre--#
+# source the master var file when it's there
+[ -f ../.tpkg.var.master ] && source ../.tpkg.var.master
+# use .tpkg.var.test for in test variable passing
+[ -f .tpkg.var.test ] && source .tpkg.var.test
+
+. ../common.sh
+# CAPTIVE_TDIR_PORT: a fixed base port (five ports) instead of a random one
+if test -n "$CAPTIVE_TDIR_PORT"; then
+	RND_PORT=$CAPTIVE_TDIR_PORT
+else
+	get_random_port 5
+fi
+UNBOUND_PORT=$RND_PORT
+FWD_PORT=$(($RND_PORT + 1))
+CONTROL_PORT=$(($RND_PORT + 2))
+CAFE_PORT=$(($RND_PORT + 3))
+CORP_PORT=$(($RND_PORT + 4))
+echo "UNBOUND_PORT=$UNBOUND_PORT" >> .tpkg.var.test
+echo "FWD_PORT=$FWD_PORT" >> .tpkg.var.test
+echo "CONTROL_PORT=$CONTROL_PORT" >> .tpkg.var.test
+echo "CAFE_PORT=$CAFE_PORT" >> .tpkg.var.test
+echo "CORP_PORT=$CORP_PORT" >> .tpkg.var.test
+
+# the default upstream, the resolver of the network with the login page,
+# and a corporate resolver
+get_ldns_testns
+$LDNS_TESTNS -v -l 127.0.0.1 -p $FWD_PORT captive.up.testns >fwd.log 2>&1 &
+FWD_PID=$!
+echo "FWD_PID=$FWD_PID" >> .tpkg.var.test
+$LDNS_TESTNS -v -l 127.0.0.1 -p $CAFE_PORT captive.cafe.testns >cafe.log 2>&1 &
+CAFE_PID=$!
+echo "CAFE_PID=$CAFE_PID" >> .tpkg.var.test
+$LDNS_TESTNS -v -l 127.0.0.1 -p $CORP_PORT captive.corp.testns >corp.log 2>&1 &
+CORP_PID=$!
+echo "CORP_PID=$CORP_PID" >> .tpkg.var.test
+
+# make the config file
+sed -e 's/@PORT\@/'$UNBOUND_PORT'/' -e 's/@TOPORT\@/'$FWD_PORT'/' \
+	-e 's/@CONTROL_PORT\@/'$CONTROL_PORT'/' \
+	-e 's/@CORPPORT\@/'$CORP_PORT'/' -e 's/@TLS\@//' \
+	< captive.conf > ub.conf
+# start unbound in the background
+PRE="../.."
+$PRE/unbound -d -c ub.conf >unbound.log 2>&1 &
+UNBOUND_PID=$!
+echo "UNBOUND_PID=$UNBOUND_PID" >> .tpkg.var.test
+
+cat .tpkg.var.test
+wait_ldns_testns_up fwd.log
+wait_ldns_testns_up cafe.log
+wait_ldns_testns_up corp.log
+wait_unbound_up unbound.log
