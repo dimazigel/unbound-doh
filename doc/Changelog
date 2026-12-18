@@ -8,16 +8,18 @@
 	  default upstream that has no cached answer, or only a cached
 	  NXDOMAIN or failure, is sent to that resolver in plain DNS. Its
 	  answer is not stored and not validated, its TTLs are at most 10 s,
-	  private addresses stay. Every other lookup without a cached answer
-	  is held: SERVFAIL, nothing sent. The cache refresher is held until
-	  the lease ends. No zone transfer or SOA probe (auth zones, RPZ,
-	  adblock lists) is started; the zone's retry timer tries again,
-	  with a back-off that grows with each held attempt.
-	  A lookup sends a query only while it fits the state.
-	  Leaving clears the infra cache and, as flush_bogus, the bad keys
-	  and bogus answers that a held DNSKEY or DS fetch left: a cached
-	  answer that must be validated again while its key is not cached
-	  is SERVFAIL in cafe mode. Off unless the command is given;
+	  private addresses stay in A and AAAA records (SVCB/HTTPS address
+	  hints are filtered as always; loopback and unspecified are
+	  removed). Only class IN has a default upstream. Every other lookup
+	  without a cached answer is held: SERVFAIL, nothing sent. The cache
+	  refresher is held until the lease ends. No zone transfer or SOA
+	  probe (auth zones, RPZ, adblock lists) is started; the zone's retry
+	  timer tries again, with a back-off that grows with each held
+	  attempt. A lookup sends a query only while it fits the state.
+	  Leaving clears the infra cache and, as flush_bogus, sets all bad
+	  keys and bogus answers expired, also those that a held DNSKEY or DS
+	  fetch left: a cached answer that must be validated again while its
+	  key is not cached is SERVFAIL in cafe mode. Off unless the command is given;
 	  a reload ends it. No config option. New replay moments CAPTIVE,
 	  CAPTIVE_STATE and CHECK_CAPTIVE for testbound.
 	  The command is refused when module-config has dns64, subnetcache
@@ -25,7 +27,7 @@
 	  address family that is off (do-ip6, do-ip4). An auth
 	  zone for upstream, also a root mirror with either fallback-enabled
 	  value, found as in the normal state (with a forward zone, the auth
-	  zone of its name), answers in cafe mode only with an authoritative
+	  zone of its name; for a DS, one label up), answers in cafe mode only with an authoritative
 	  answer; a name it refers on, has no data for or would fall back for
 	  is a miss as any other. A lookup that asked that resolver sends to
 	  no other server, and the cache refresher does not join it. A port

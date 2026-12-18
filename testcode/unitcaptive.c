@@ -182,6 +182,8 @@ parse_test(void)
 	/* nor the broadcast address, nor these as IPv4-mapped IPv6 */
 	unit_assert(parse("60 255.255.255.255", &a) == captive_cmd_error);
 	unit_assert(parse("60 ::ffff:224.0.0.1", &a) == captive_cmd_error);
+	unit_assert(parse("60 ::ffff:0.0.0.0", &a) == captive_cmd_error);
+	unit_assert(parse("60 ::ffff:0.0.0.0@53", &a) == captive_cmd_error);
 	unit_assert(parse("60 ::ffff:255.255.255.255", &a) ==
 		captive_cmd_error);
 	unit_assert(parse("60 ::ffff:192.0.2.1", &a) == captive_cmd_set);

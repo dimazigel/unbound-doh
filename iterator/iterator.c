@@ -1382,7 +1382,7 @@ forward_request(struct module_qstate* qstate, struct iter_qstate* iq)
 /** cafe mode: whether an auth zone for upstream answers the name, as it
  * would in the normal state: the zone of a forward zone's name when a
  * forward zone covers the name (also the root one), else the zone that
- * covers it. It answers when it has an authoritative answer (AA: data,
+ * covers it; for a DS, the name of its parent. It answers when it has an authoritative answer (AA: data,
  * NODATA or NXDOMAIN). A zone that only refers the name on (a root mirror
  * does for every name below a top-level one), has no data for it (expired,
  * failed its ZONEMD check), or would fall back, is passed over, whatever
@@ -1404,13 +1404,20 @@ iter_captive_authzone(struct module_qstate* qstate, struct iter_qstate* iq)
 	size_t nmlen = 0;
 	struct dns_msg* amsg = NULL;
 	int fwd = 0, fallback = 0;
+	uint8_t* delname = iq->qchase.qname;
+	size_t delnamelen = iq->qchase.qname_len;
 	if(!qstate->env->auth_zones)
 		return 0;
+	/* a DS is asked of the parent's zone, as forward_request and
+	 * processInitRequest look one label higher for it */
+	if(iq->qchase.qtype == LDNS_RR_TYPE_DS &&
+		!dname_is_root(iq->qchase.qname))
+		dname_remove_label(&delname, &delnamelen);
 	if(qstate->env->fwds) {
 		/* the normal state asks the zone named as the forward zone
 		 * (processQueryTargets, with the forward's delegation) */
 		lock_rw_rdlock(&qstate->env->fwds->lock);
-		dp = forwards_lookup(qstate->env->fwds, iq->qchase.qname,
+		dp = forwards_lookup(qstate->env->fwds, delname,
 			qstate->qinfo.qclass, 1);
 		if(dp) {
 			fwd = 1;
@@ -1424,8 +1431,7 @@ iter_captive_authzone(struct module_qstate* qstate, struct iter_qstate* iq)
 	if(!fwd) {
 		lock_rw_rdlock(&qstate->env->auth_zones->lock);
 		z = auth_zones_find_zone(qstate->env->auth_zones,
-			iq->qchase.qname, iq->qchase.qname_len,
-			qstate->qinfo.qclass);
+			delname, delnamelen, qstate->qinfo.qclass);
 		if(z) {
 			lock_rw_rdlock(&z->lock);
 			if(z->for_upstream && z->namelen <= sizeof(nm)) {

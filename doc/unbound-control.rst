@@ -690,8 +690,9 @@ There are several commands that the server understands.
     resumes with a probe, and the infra cache is cleared, as
     **flush_infra** *all* does, so that the upstream servers that did not
     answer while the network was closed are asked at once.
-    The bogus answers and bad keys in the caches are set expired, as
-    **flush_bogus** does: those that a held key fetch left (see below).
+    All bogus answers and bad keys in the caches are set expired, as
+    **flush_bogus** does, also those that a held key fetch left (see
+    below).
     When cafe mode is not in effect, *off* does nothing.
 
     Without arguments the state is printed: ``captive: off``, or
@@ -712,6 +713,8 @@ There are several commands that the server understands.
     The default upstream is the root forward zone or the root hints: no
     forward or stub zone covers the name, or only one with the same servers
     as the root.
+    Only class IN has one: a question of another class (CH, for example
+    ``version.bind`` with **hide-version:** *yes*) is held.
     The answer goes to the client only: nothing of it is stored in any
     cache, it is not validated (no AD bit), its TTLs are at most 10 seconds,
     and private addresses (**private-address:**) stay in its A and AAAA
@@ -725,14 +728,15 @@ There are several commands that the server understands.
     Every other lookup without a cached answer is held: SERVFAIL at once,
     nothing sent.
     That is a name under a named forward or stub zone (also with
-    forward-first), a prefetch, the refetch behind an expired answer, a
+    forward-first, and also the DS of the zone's own name), a prefetch, the refetch behind an expired answer, a
     trust anchor probe, and every lookup that no client asked for.
     Local zones, local data and blocked names answer as always and are not
     sent anywhere.
     An auth zone with **for-upstream:** *yes*, also a root mirror, answers a
     name as in the normal state (when a forward zone covers the name, also
     the root one, the auth zone of the forward zone's name; else the auth
-    zone that covers it), and only with an authoritative answer (data,
+    zone that covers it; for a DS, as in the normal state, the zone of the
+    name one label up), and only with an authoritative answer (data,
     NODATA or NXDOMAIN).
     Where it only refers the name on, has no data (an expired zone, a failed
     ZONEMD check) or would fall back, the zone is passed over, whatever

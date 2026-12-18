@@ -226,9 +226,9 @@ int worker_captive_set(struct worker* worker, struct captive_args* a,
  * request list (the lookups that wait on the captive resolver), end the
  * state and the hold of the cache refresher, and clear the infra cache, as
  * flush_infra all does, so that the upstream servers that did not answer
- * while the network was closed are asked at once. The bogus entries and
- * bad keys are set expired, as flush_bogus does: those a validation left
- * whose DNSKEY or DS fetch was held.
+ * while the network was closed are asked at once. All bogus entries and
+ * bad keys are set expired, as flush_bogus does, also those a validation
+ * left whose DNSKEY or DS fetch was held.
  * @param worker: the worker of the control connection.
  * @return 0 if cafe mode was not in effect: then nothing is dropped or
  *	cleared, and a lease that ran out is only marked off.

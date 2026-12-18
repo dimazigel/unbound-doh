@@ -2601,7 +2601,8 @@ int worker_captive_off(struct worker* worker)
 	(void)captive_leave(worker->env.captive, now);
 	slabhash_clear(worker->env.infra_cache->hosts);
 	/* a lookup that validated with a held DNSKEY or DS fetch stored a
-	 * bad key and a bogus answer, for val-bogus-ttl; as flush_bogus */
+	 * bad key and a bogus answer, for val-bogus-ttl; as flush_bogus,
+	 * all bogus entries and bad keys are set expired, not only those */
 	worker_flush_bogus(worker, 0, NULL, NULL, NULL);
 	if(worker->env.cache_refresh) {
 		cache_refresh_hold(worker->env.cache_refresh, 0, now);

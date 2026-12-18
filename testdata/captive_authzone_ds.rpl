@@ -1,0 +1,112 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+stub-zone:
+	name: "."
+	stub-addr: 198.51.100.1
+auth-zone:
+	name: "example.org."
+	for-downstream: no
+	for-upstream: yes
+	fallback-enabled: yes
+	zonefile:
+TEMPFILE_NAME captive_ds.zone
+TEMPFILE_CONTENTS captive_ds.zone
+example.org. 3600 IN SOA ns.example.org. host.example.org. 1 3600 600 86400 300
+example.org. 3600 IN NS ns.example.org.
+ns.example.org. 3600 IN A 198.51.100.9
+www.example.org. 3600 IN A 192.0.2.9
+TEMPFILE_END
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: a DS is looked up in the zone of the parent, as in the normal state: at the apex of an auth zone for upstream it is a miss for the captive resolver, below the apex the zone answers it
+RANGE_BEGIN 0 5
+	ADDRESS 198.51.100.1
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR AA NOERROR
+SECTION QUESTION
+. IN NS
+SECTION ANSWER
+. 3600 IN NS a.root-servers.net.
+SECTION ADDITIONAL
+a.root-servers.net. 3600 IN A 198.51.100.1
+ENTRY_END
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR AA NOERROR
+SECTION QUESTION
+example.org. IN DS
+SECTION AUTHORITY
+. 60 IN SOA a.root-servers.net. nstld.example. 1 3600 600 86400 60
+ENTRY_END
+RANGE_END
+
+; normal state: the DS at the apex is asked of the parent side
+STEP 1 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		example.org. IN DS
+ENTRY_END
+STEP 4 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype rcode
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		example.org. IN DS
+ENTRY_END
+STEP 5 TIME_PASSES ELAPSE 120
+STEP 6 CAPTIVE 60 192.0.2.53
+; below the apex the zone answers the DS: nothing is sent
+STEP 7 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example.org. IN DS
+ENTRY_END
+STEP 8 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype rcode
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.org. IN DS
+ENTRY_END
+STEP 9 CHECK_NO_OUT_QUERY
+; at the apex it is a miss: it goes to the captive resolver
+STEP 10 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		example.org. IN DS
+ENTRY_END
+STEP 11 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		example.org. IN DS
+ENTRY_END
+STEP 12 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		example.org. IN DS
+	SECTION AUTHORITY
+		. 60 IN SOA a.root-servers.net. nstld.example. 1 3600 600 86400 60
+ENTRY_END
+STEP 13 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype rcode
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		example.org. IN DS
+ENTRY_END
+STEP 14 CHECK_CAPTIVE captive: on 192.0.2.53, 60 s left, 1 asked, 0 held
+SCENARIO_END

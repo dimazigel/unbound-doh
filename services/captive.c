@@ -50,6 +50,7 @@
 #include "util/log.h"
 #include "util/data/packed_rrset.h"
 #include "sldns/sbuffer.h"
+#include "sldns/rrdef.h"
 #ifdef HAVE_NET_IF_H
 #include <net/if.h>
 #endif
@@ -76,10 +77,11 @@ captive_delete(struct captive* c)
 	free(c);
 }
 
-/** multicast or broadcast, nothing a query can be sent to: 224.0.0.0/4,
- * 255.255.255.255, ff00::/8, and the IPv4 ones as IPv4-mapped IPv6 */
+/** unspecified, multicast or broadcast, nothing a query can be sent to:
+ * 0.0.0.0, 224.0.0.0/4, 255.255.255.255, ff00::/8, and the IPv4 ones as
+ * IPv4-mapped IPv6 (:: itself is left to addr_is_any) */
 static int
-captive_addr_mcast_bcast(struct sockaddr_storage* addr, socklen_t len)
+captive_addr_unusable(struct sockaddr_storage* addr, socklen_t len)
 {
 	static const uint8_t mapped[12] = {0,0,0,0, 0,0,0,0, 0,0,0xff,0xff};
 	uint8_t* a;
@@ -96,7 +98,8 @@ captive_addr_mcast_bcast(struct sockaddr_storage* addr, socklen_t len)
 		a += sizeof(mapped);
 	} else	return 0;
 	return (a[0]&0xf0) == 0xe0 ||
-		(a[0] == 0xff && a[1] == 0xff && a[2] == 0xff && a[3] == 0xff);
+		(a[0] == 0xff && a[1] == 0xff && a[2] == 0xff && a[3] == 0xff) ||
+		(a[0] == 0 && a[1] == 0 && a[2] == 0 && a[3] == 0);
 }
 
 /** an IPv6 link-local address, fe80::/10 */
@@ -227,7 +230,7 @@ captive_parse(char* str, struct captive_args* a, char* err, size_t errlen)
 			return captive_cmd_error;
 		}
 		if(addr_is_any(&a->addr[a->num], a->addrlen[a->num]) ||
-			captive_addr_mcast_bcast(&a->addr[a->num],
+			captive_addr_unusable(&a->addr[a->num],
 			a->addrlen[a->num])) {
 			snprintf(err, errlen, "error: address not allowed: "
 				"%s", tok);
@@ -428,6 +431,10 @@ int
 captive_default_upstream(struct module_env* env, struct query_info* qinfo)
 {
 	struct iter_upstream up;
+	/* root hints and forward and stub zones are class IN only: another
+	 * class has no upstream, though no zone is found for it */
+	if(qinfo->qclass != LDNS_RR_CLASS_IN)
+		return 0;
 	iter_stub_fwd_upstream_env(env, qinfo, 0, NULL, &up);
 	return up.key == 0;
 }

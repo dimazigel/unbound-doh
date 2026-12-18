@@ -272,7 +272,8 @@ void captive_status(struct captive* c, time_t now, char* buf, size_t len);
 /**
  * Whether a name resolves through the default upstream: no forward or stub
  * zone covers it, or only the root one, or one with the root's servers.
- * The same definition as the default group of the cache refresher.
+ * The same definition as the default group of the cache refresher. Only
+ * class IN has a default upstream: another class never does.
  * Takes the forwards and hints locks.
  * @param env: the module environment.
  * @param qinfo: the question.
