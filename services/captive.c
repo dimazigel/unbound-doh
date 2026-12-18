@@ -264,7 +264,7 @@ const char*
 captive_unsupported_module(struct module_stack* mods)
 {
 	static const char* names[] = {"dns64", "subnetcache", "cachedb",
-		NULL};
+		"ipsecmod", "ipset", NULL};
 	int i;
 	for(i=0; names[i]; i++) {
 		if(modstack_find(mods, names[i]) != -1)

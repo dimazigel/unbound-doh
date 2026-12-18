@@ -65,8 +65,8 @@
  * An auth zone for upstream (also a root mirror) counts only where it has
  * an authoritative answer, found as in the normal state (with a forward
  * zone, the auth zone of its name); otherwise it is passed over. The
- * modules dns64, subnetcache and cachedb are not supported: the command
- * is refused.
+ * modules dns64, subnetcache, cachedb, ipsecmod and ipset are not
+ * supported: the command is refused.
  *
  * The state is on for a lease of at most CAPTIVE_MAX_SECS seconds. It is
  * renewed with the same command; when nobody renews it, it ends by itself,
@@ -197,7 +197,9 @@ enum captive_cmd captive_parse(char* str, struct captive_args* a,
 /**
  * The first module of the stack that cafe mode does not support: dns64,
  * subnetcache and cachedb store and look up answers by their own rules,
- * which cafe mode does not cover. The stack changes only at a reload,
+ * which cafe mode does not cover; ipsecmod stores the A and AAAA answer
+ * in the cache itself, and ipset adds its addresses to a system set,
+ * where they stay after cafe mode. The stack changes only at a reload,
  * which ends cafe mode (fast_reload keeps the modules).
  * @param mods: the module stack.
  * @return the name of the module, or NULL if all are supported.

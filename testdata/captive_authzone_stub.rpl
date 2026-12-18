@@ -1,0 +1,64 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+stub-zone:
+	name: "corp.test"
+	stub-addr: 198.51.100.9
+	stub-prime: no
+auth-zone:
+	name: "."
+	for-downstream: no
+	for-upstream: yes
+	fallback-enabled: yes
+	zonefile:
+TEMPFILE_NAME captive_authzone_stub.zone
+TEMPFILE_CONTENTS captive_authzone_stub.zone
+. 3600 IN SOA a.root-servers.net. nstld.example. 1 3600 600 86400 300
+. 3600 IN NS a.root-servers.net.
+a.root-servers.net. 3600 IN A 198.41.0.4
+example. 3600 IN NS ns.example.
+ns.example. 3600 IN A 198.51.100.7
+TEMPFILE_END
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode with a root mirror (fallback-enabled: yes) and a stub zone: a CNAME from the captive resolver to a name of the stub, which the mirror answers with NXDOMAIN, ends at its send; the stub server is not asked
+
+STEP 1 CAPTIVE 60 192.0.2.53
+STEP 2 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		login.example. IN A
+ENTRY_END
+STEP 3 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		login.example. IN A
+ENTRY_END
+STEP 4 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		login.example. IN A
+	SECTION ANSWER
+		login.example. 60 IN CNAME host.corp.test.
+ENTRY_END
+; the restart for host.corp.test. takes the normal path (the mirror
+; has an authoritative answer), with the stub as delegation point: it
+; does not fit the state and ends before it sends to 198.51.100.9
+STEP 5 CHECK_NO_OUT_QUERY
+STEP 6 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype rcode
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		login.example. IN A
+ENTRY_END
+STEP 7 CHECK_CAPTIVE captive: on 192.0.2.53, 60 s left, 1 asked, 0 held
+SCENARIO_END

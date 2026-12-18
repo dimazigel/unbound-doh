@@ -1,8 +1,8 @@
 17 December 2026: unbound-doh fork
 	- unbound-control captive: cafe mode, for a network with a login
 	  page that lets no traffic out before the sign-in. "captive SECS
-	  ADDR ..." enters it, or renews its lease of at most 600 s, with the
-	  addresses of the network's resolver; "captive off" leaves it;
+	  ADDR ..." enters it, or renews its lease of at most 600 s, with
+	  the addresses of the network's resolver; "captive off" leaves it;
 	  "captive" shows it. While it is on, a cached answer wins (an
 	  expired one at once), and a client's question about a name of the
 	  default upstream that has no cached answer, or only a cached
@@ -13,28 +13,29 @@
 	  removed). Only class IN has a default upstream. Every other lookup
 	  without a cached answer is held: SERVFAIL, nothing sent. The cache
 	  refresher is held until the lease ends. No zone transfer or SOA
-	  probe (auth zones, RPZ, adblock lists) is started; the zone's retry
-	  timer tries again, with a back-off that grows with each held
+	  probe (auth zones, RPZ, adblock lists) is started; the zone's
+	  retry timer tries again, with a back-off that grows with each held
 	  attempt. A lookup sends a query only while it fits the state.
 	  Leaving clears the infra cache and, as flush_bogus, sets all bad
-	  keys and bogus answers expired, also those that a held DNSKEY or DS
-	  fetch left: a cached answer that must be validated again while its
-	  key is not cached is SERVFAIL in cafe mode. Off unless the command is given;
-	  a reload ends it. No config option. New replay moments CAPTIVE,
-	  CAPTIVE_STATE and CHECK_CAPTIVE for testbound.
-	  The command is refused when module-config has dns64, subnetcache
-	  or cachedb, or an address is on the do-not-query list or of an
-	  address family that is off (do-ip6, do-ip4). An auth
+	  keys and bogus answers expired, also those that a held DNSKEY or
+	  DS fetch left: a cached answer that must be validated again while
+	  its key is not cached is SERVFAIL in cafe mode. Off unless the
+	  command is given; a reload ends it. No config option. New replay
+	  moments CAPTIVE, CAPTIVE_STATE and CHECK_CAPTIVE for testbound.
+	  The command is refused when module-config has dns64, subnetcache,
+	  cachedb, ipsecmod or ipset, or an address is on the do-not-query
+	  list or of an address family that is off (do-ip6, do-ip4). An auth
 	  zone for upstream, also a root mirror with either fallback-enabled
 	  value, found as in the normal state (with a forward zone, the auth
-	  zone of its name; for a DS, one label up), answers in cafe mode only with an authoritative
-	  answer; a name it refers on, has no data for or would fall back for
-	  is a miss as any other. A lookup that asked that resolver sends to
-	  no other server, and the cache refresher does not join it. A port
-	  after '@' must be from 1 to 65535; a link-local address needs the
-	  name or number of an interface the host has, and no other address
-	  takes an %interface. Unspecified, multicast and broadcast addresses
-	  are refused, also as IPv4-mapped IPv6.
+	  zone of its name; for a DS, one label up), answers in cafe mode
+	  only with an authoritative answer; a name it refers on, has no
+	  data for or would fall back for is a miss as any other. A lookup
+	  that asked that resolver sends to no other server, and the cache
+	  refresher does not join it. A port after '@' must be from 1 to
+	  65535; a link-local address needs the name or number of an
+	  interface the host has, and no other address takes an %interface.
+	  Unspecified, multicast and broadcast addresses are refused, also
+	  as IPv4-mapped IPv6.
 
 16 December 2026: unbound-doh fork
 	- cache-refresh: a refresh does not store a CNAME to a name that has

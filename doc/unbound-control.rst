@@ -681,13 +681,15 @@ There are several commands that the server understands.
     **flush_requestlist** does there.
     The command is refused (``error: captive mode does not support the
     dns64 module``, and so on) when **module-config:** has *dns64*,
-    *subnetcache* or *cachedb*: they store and look up answers by rules of
-    their own that cafe mode does not cover.
+    *subnetcache*, *cachedb*, *ipsecmod* or *ipset*: the first three store
+    and look up answers by rules of their own that cafe mode does not
+    cover, *ipsecmod* stores the A and AAAA answer in the cache itself,
+    and *ipset* adds its addresses to a set of the system, where they stay
+    after cafe mode.
 
     With *off* cafe mode is left: the queries that the thread of the
     command works on are dropped, as **flush_requestlist** does, the cache
-    refresher
-    resumes with a probe, and the infra cache is cleared, as
+    refresher resumes with a probe, and the infra cache is cleared, as
     **flush_infra** *all* does, so that the upstream servers that did not
     answer while the network was closed are asked at once.
     All bogus answers and bad keys in the caches are set expired, as
@@ -728,8 +730,9 @@ There are several commands that the server understands.
     Every other lookup without a cached answer is held: SERVFAIL at once,
     nothing sent.
     That is a name under a named forward or stub zone (also with
-    forward-first, and also the DS of the zone's own name), a prefetch, the refetch behind an expired answer, a
-    trust anchor probe, and every lookup that no client asked for.
+    forward-first, and also the DS of the zone's own name), a prefetch,
+    the refetch behind an expired answer, a trust anchor probe, and every
+    lookup that no client asked for.
     Local zones, local data and blocked names answer as always and are not
     sent anywhere.
     An auth zone with **for-upstream:** *yes*, also a root mirror, answers a
@@ -812,8 +815,8 @@ There are several commands that the server understands.
     The modules are those of the start or the last reload (**fast_reload**
     does not change them), so none that the command refuses can come in
     while cafe mode is on.
-    The modules respip, ipsecmod, python and dynlib were not checked for
-    cache stores of their own.
+    The modules respip, python and dynlib were not checked for cache
+    stores of their own.
 
 
 @@UAHL@unbound-control.commands@ratelimit_list@@ [``+a``]

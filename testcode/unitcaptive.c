@@ -430,6 +430,10 @@ modules_test(void)
 		sizeof(n)) && strcmp(n, "cachedb") == 0);
 	unit_assert(modules_unsupported("cachedb iterator", n,
 		sizeof(n)) && strcmp(n, "cachedb") == 0);
+	unit_assert(modules_unsupported("ipsecmod validator iterator", n,
+		sizeof(n)) && strcmp(n, "ipsecmod") == 0);
+	unit_assert(modules_unsupported("ipset validator iterator", n,
+		sizeof(n)) && strcmp(n, "ipset") == 0);
 }
 
 void
