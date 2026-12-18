@@ -1,0 +1,81 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	outbound-msg-retry: 5
+	infra-host-ttl: 86400
+	serve-expired: yes
+	serve-expired-client-timeout: 0
+	prefetch: no
+	discard-timeout: 0
+	cache-refresh: yes
+	cache-refresh-quiet: 0
+	cache-refresh-file:
+TEMPFILE_NAME group_net.state
+TEMPFILE_CONTENTS group_net.state
+; unbound cache-refresh v1
+; saved 1
+v0.example.com. 1 1 0 20 20480 20 1 1 60 14 0 0
+TEMPFILE_END
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: a refresh under way when cafe mode is entered on another thread starts over and is held; a client's question for the name gets its own lookup at the captive resolver
+; The refresh of v0.example.com. at t=2 waits on the upstream. Cafe mode is
+; entered on another thread (CAPTIVE_STATE: nothing is dropped). A client
+; asks for the name: it does not join the refresh, decided before cafe mode,
+; and asks the captive resolver at once. When the refresh's query times
+; out, it does not fit the state: it starts over, and as a lookup with no
+; client in cafe mode it is held: nothing more is sent, to anybody.
+
+STEP 1 TIME_PASSES ELAPSE 1
+STEP 2 TIME_PASSES ELAPSE 1
+STEP 3 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+MATCH qname qtype opcode
+SECTION QUESTION
+v0.example.com. IN A
+ENTRY_END
+STEP 4 CHECK_REFRESH_STAT sent 1
+STEP 5 CAPTIVE_STATE 60 192.0.2.53
+STEP 6 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		v0.example.com. IN A
+ENTRY_END
+STEP 7 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+MATCH qname qtype opcode
+SECTION QUESTION
+v0.example.com. IN A
+ENTRY_END
+STEP 8 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		v0.example.com. IN A
+	SECTION ANSWER
+		v0.example.com. 60 IN A 203.0.113.90
+ENTRY_END
+STEP 9 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		v0.example.com. IN A
+	SECTION ANSWER
+		v0.example.com. 10 IN A 203.0.113.90
+ENTRY_END
+; the refresh's query to the upstream times out: it is not sent again
+STEP 11 TIMEOUT
+STEP 12 CHECK_NO_OUT_QUERY
+STEP 13 CHECK_CAPTIVE captive: on 192.0.2.53, 60 s left, 1 asked, 1 held
+STEP 14 TIME_PASSES ELAPSE 1
+STEP 15 CHECK_NO_OUT_QUERY
+SCENARIO_END

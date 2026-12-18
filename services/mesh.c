@@ -66,6 +66,7 @@
 #include "services/authzone.h"
 #include "adblock/adblock.h"
 #include "services/cache_refresh.h"
+#include "services/captive.h"
 #include "libunbound/worker.h"
 #include "services/listen_dnsport.h"
 #include "util/timeval_func.h"
@@ -488,6 +489,29 @@ mesh_refresh_demand(struct mesh_state* s)
 	s->s.refresh_until = 0;
 }
 
+/** cafe mode (unbound-control captive): a lookup the iterator decided
+ * under another state of cafe mode (before it was entered, left, its lease
+ * ran out or its resolver changed) is not joined by a client's question:
+ * it is made unique, so that it is not found again, and goes on for those
+ * that wait on it. The question gets a lookup of its own.
+ * @param mesh: the mesh area.
+ * @param s: the lookup found for the question, or NULL.
+ * @return s, or NULL if it is not joined. */
+static struct mesh_state*
+mesh_captive_join(struct mesh_area* mesh, struct mesh_state* s)
+{
+	if(!s || !s->s.captive_epoch || !mesh->env->captive ||
+		s->s.captive_epoch == captive_epoch(mesh->env->captive,
+		*mesh->env->now))
+		return s;
+	verbose(VERB_ALGO, "captive: a lookup under another state is not "
+		"joined");
+	(void)rbtree_delete(&mesh->all, &s->node);
+	mesh_state_make_unique(s);
+	(void)rbtree_insert(&mesh->all, &s->node);
+	return NULL;
+}
+
 void mesh_new_client(struct mesh_area* mesh, struct query_info* qinfo,
 	struct respip_client_info* cinfo, uint16_t qflags,
 	struct edns_data* edns, struct comm_reply* rep, uint16_t qid,
@@ -524,7 +548,8 @@ void mesh_new_client(struct mesh_area* mesh, struct query_info* qinfo,
 		return;
 	}
 	if(!unique)
-		s = mesh_area_find(mesh, cinfo, qinfo, mesh_flags, 0, 0);
+		s = mesh_captive_join(mesh, mesh_area_find(mesh, cinfo, qinfo,
+			mesh_flags, 0, 0));
 	mesh_refresh_demand(s);
 	/* does this create a new reply state? */
 	if(!s || s->list_select == mesh_no_list) {
@@ -735,7 +760,8 @@ mesh_new_callback(struct mesh_area* mesh, struct query_info* qinfo,
 	struct mesh_cb* add_cb = NULL;
 	uint16_t mesh_flags = qflags&(BIT_RD|BIT_CD);
 	if(!unique)
-		s = mesh_area_find(mesh, NULL, qinfo, mesh_flags, 0, 0);
+		s = mesh_captive_join(mesh, mesh_area_find(mesh, NULL, qinfo,
+			mesh_flags, 0, 0));
 	mesh_refresh_demand(s);
 
 	/* there are no limits on the number of callbacks */

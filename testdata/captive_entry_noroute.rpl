@@ -1,0 +1,124 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	outbound-msg-retry: 1
+	discard-timeout: 0
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: at the join the captive resolver cannot be reached yet (no route): the client gets no reply, not a SERVFAIL, and its retry is answered
+; A laptop joins a network with a login page. The operating system asks for
+; the sign-in host while the upstream cannot be reached, then cafe mode is
+; entered, and the question is asked again before the network has a route:
+; the queries to the captive resolver do not leave the host (ERROR, as a
+; send that fails with no route). A SERVFAIL would be cached by the client
+; and the sign-in page would not load; no reply makes it ask again, and by
+; then the route is up.
+STEP 1 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		signin.example.com. IN A
+ENTRY_END
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		signin.example.com. IN A
+ENTRY_END
+; entering drops the lookup on its way to the upstream, with no reply
+STEP 3 CAPTIVE 300 192.0.2.53 192.0.2.54
+STEP 4 CHECK_NO_OUT_QUERY
+STEP 5 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		signin.example.com. IN A
+ENTRY_END
+; no route yet: neither query leaves (one to each captive address, in a
+; random order; the upstream is not asked while cafe mode is on)
+STEP 6 CHECK_OUT_QUERY
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		signin.example.com. IN A
+ENTRY_END
+STEP 7 ERROR
+STEP 8 CHECK_OUT_QUERY
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		signin.example.com. IN A
+ENTRY_END
+STEP 9 ERROR
+; no reply, and nothing more is sent (not to the upstream either)
+STEP 10 CHECK_NO_OUT_QUERY
+STEP 11 CHECK_CAPTIVE captive: on 192.0.2.53 192.0.2.54, 300 s left, 1 asked, 0 held
+; the client asks again, a moment later: the route is up
+STEP 12 TIME_PASSES ELAPSE 1
+STEP 13 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		signin.example.com. IN A
+ENTRY_END
+STEP 14 CHECK_OUT_QUERY
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		signin.example.com. IN A
+ENTRY_END
+STEP 15 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		signin.example.com. IN A
+	SECTION ANSWER
+		signin.example.com. 60 IN A 203.0.113.80
+ENTRY_END
+STEP 16 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		signin.example.com. IN A
+	SECTION ANSWER
+		signin.example.com. 10 IN A 203.0.113.80
+ENTRY_END
+; a query that left and was not answered is still a SERVFAIL
+STEP 20 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		silent.example.com. IN A
+ENTRY_END
+STEP 21 CHECK_OUT_QUERY
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		silent.example.com. IN A
+ENTRY_END
+STEP 22 TIMEOUT
+STEP 23 CHECK_OUT_QUERY
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		silent.example.com. IN A
+ENTRY_END
+STEP 24 TIMEOUT
+STEP 25 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		silent.example.com. IN A
+ENTRY_END
+STEP 26 CHECK_NO_OUT_QUERY
+SCENARIO_END

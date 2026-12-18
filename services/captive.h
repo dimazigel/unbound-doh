@@ -61,7 +61,21 @@
  *     fails and the zone's retry timer tries again;
  *  6. a lookup sends a query only while it fits the state: one sent to
  *     the captive resolver needs the state on with the generation it was
- *     sent under, any other one needs the state off.
+ *     sent under, any other one needs the state off. One that does not
+ *     fit any more (the state was entered or left on another thread, its
+ *     lease ran out, its addresses were replaced) starts over with its
+ *     question, as a new lookup would, and goes where the state now says;
+ *     each start over counts as a query restart. A captive lookup that
+ *     would send anywhere but the captive resolver is SERVFAIL;
+ *  7. a client's question does not join a lookup that the iterator
+ *     decided under another state (captive_epoch): that lookup goes on
+ *     for the clients already waiting on it, and the question gets its
+ *     own lookup under the state in effect when it arrives;
+ *  8. a client's question at the captive resolver that ran out of
+ *     addresses with no query that left the host (each send failed at
+ *     once, as with no route just after joining the network) gets no
+ *     reply, not a SERVFAIL that the client would keep: it asks again.
+ *     One whose queries left and were not answered is SERVFAIL.
  * An auth zone for upstream (also a root mirror) counts only where it has
  * an authoritative answer, found as in the normal state (with a forward
  * zone, the auth zone of its name); otherwise it is passed over. The
@@ -87,7 +101,19 @@
  * fail it until the zone's retry timer; the state is checked at send, not
  * at reply: a reply to a query sent to the upstream servers before the
  * state began, that arrives on another thread after it began, is handled
- * and stored as in the normal state.
+ * and stored as in the normal state; likewise a late reply of the old
+ * servers answers the clients that waited on that lookup before the state
+ * changed, never a client that asked after it (rule 7); a lookup that
+ * starts over leaves its queries under way, their replies are not taken,
+ * and if the state keeps changing it ends in SERVFAIL at the limit of
+ * query restarts; no reply when nothing left the host (rule 8) repeats as
+ * long as there is no route: a client then times out instead of getting
+ * a quick SERVFAIL, and a lookup whose sends fail at once for another
+ * reason (a refused address) gets no reply too; the cache refresher and a
+ * prefetch can still find a lookup decided under another state (the
+ * refresher does not join one at the captive resolver, a prefetch is left
+ * out), and a lookup of Unbound's own joins only one decided under the
+ * same state.
  */
 
 #ifndef SERVICES_CAPTIVE_H
@@ -240,6 +266,22 @@ int captive_leave(struct captive* c, time_t now);
  * @return 1 if in effect.
  */
 int captive_active(struct captive* c, time_t now, unsigned int* gen);
+
+/** The state as one number, from captive_active: it changes when cafe
+ * mode is entered, when it is left or its lease runs out, and when its
+ * addresses are replaced. Never 0 */
+#define CAPTIVE_EPOCH(on, gen) (((((unsigned int)(gen))<<1) | \
+	((on)?1u:0u)) + 1u)
+
+/**
+ * The state as one number (CAPTIVE_EPOCH). A lookup notes it when the
+ * iterator decides where it goes (module_qstate captive_epoch); a client's
+ * question does not join a lookup decided under another one.
+ * @param c: the state.
+ * @param now: the time.
+ * @return the number.
+ */
+unsigned int captive_epoch(struct captive* c, time_t now);
 
 /**
  * A delegation point for the captive resolver, named ".", with its

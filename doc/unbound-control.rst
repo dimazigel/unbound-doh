@@ -778,10 +778,27 @@ There are several commands that the server understands.
     one needs it off.
     So once the lease is over or the addresses changed, no query goes to
     the old address, and a lookup that was on its way to the upstream
-    servers on another thread when cafe mode began ends in SERVFAIL at its
-    next send.
+    servers on another thread when cafe mode began sends nothing more there.
+    Such a lookup starts over at its next send, as a new one would, and
+    goes where the state now says (the network's resolver, the upstream
+    servers, or held); its clients get that answer.
+    A state that keeps changing ends it in SERVFAIL at the limit of query
+    restarts.
     One query already handed to the network layer may still be repeated
     there once.
+
+    A client's question does not join a lookup started under another
+    state: one asked just after cafe mode was entered, left, or its addresses
+    replaced is resolved under the new state, while the earlier lookup goes on
+    for the clients that were already waiting on it.
+
+    When none of the queries to the network's resolver left the host (each
+    send failed at once, as when the network has no route yet just after
+    joining it), the client gets no reply instead of SERVFAIL, so that it
+    asks again rather than keeping the failure (an operating system may keep
+    a SERVFAIL for the login page and not load it).
+    This repeats as long as there is no route: the client then times out.
+    When the queries left and were not answered, the client gets SERVFAIL.
 
     A lease that runs out is not the same as *off*: nothing is dropped, the
     infra cache keeps the upstream servers that did not answer held back,
@@ -807,7 +824,10 @@ There are several commands that the server understands.
     The state is checked when a query is sent, not when its reply comes: a
     reply to a query sent to the upstream servers before cafe mode began,
     that arrives on another thread after it began, is handled and stored as
-    in the normal state.
+    in the normal state; a late reply answers only the clients that waited on
+    that lookup before the state changed.
+    A lookup that starts over lets its queries under way go: their replies
+    are not taken.
 
     A reload or a restart ends cafe mode; **fast_reload** keeps it.
     A reload ends it as a lease that runs out does, not as *off*: the infra

@@ -800,8 +800,13 @@ struct module_qstate {
 	int captive_used;
 	/** cafe mode: with captive_used, the generation of the state it was
 	 * sent under; at a send or a CNAME restart under another one, or
-	 * with the state off, the lookup ends in SERVFAIL */
+	 * with the state off, the lookup starts over */
 	unsigned int captive_gen;
+	/** cafe mode: the state (CAPTIVE_EPOCH) under which the iterator
+	 * last decided where the lookup goes, at its start, at a CNAME
+	 * restart or when it started over; 0 before that. A client's
+	 * question does not join a lookup decided under another state */
+	unsigned int captive_epoch;
 
 	/**
 	 * Attributes of clients that share the qstate that may affect IP-based

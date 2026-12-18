@@ -1,3 +1,21 @@
+18 December 2026: unbound-doh fork
+	- unbound-control captive: a client's question asked just after
+	  cafe mode was entered, left, its lease ran out or its addresses
+	  were replaced is resolved under the state in effect when it
+	  arrives: it does not join a lookup decided under the earlier
+	  state (that lookup goes on for the clients already waiting on
+	  it). A lookup that does not fit the state at its next send, or at
+	  a CNAME restart, starts over with its question instead of ending
+	  in SERVFAIL, and goes where the state now says; it counts as a
+	  query restart. A client's question at the network's resolver
+	  whose queries all failed to leave the host (no route yet, just
+	  after joining the network) gets no reply instead of a SERVFAIL
+	  that the operating system would keep, so the login page can load
+	  when it asks again; queries that left and were not answered still
+	  give SERVFAIL. New replays captive_entry_noroute,
+	  captive_entry_race, captive_replaced_race, captive_leave_race and
+	  captive_refresh_restart.
+
 17 December 2026: unbound-doh fork
 	- unbound-control captive: cafe mode, for a network with a login
 	  page that lets no traffic out before the sign-in. "captive SECS
