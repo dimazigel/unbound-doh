@@ -10,7 +10,21 @@ forward-zone:
 	forward-addr: 198.51.100.1
 CONFIG_END
 
-SCENARIO_BEGIN Test cafe mode: private addresses from the captive resolver stay, loopback and unspecified ones are removed, also as IPv4-mapped IPv6; in the normal state private-address applies
+SCENARIO_BEGIN Test cafe mode: private addresses from the captive resolver stay, loopback and unspecified ones are removed, also as IPv4-mapped IPv6; the address hints of SVCB and HTTPS are filtered as always; in the normal state private-address applies
+
+; the captive resolver, for the HTTPS question that it answers every time
+RANGE_BEGIN 0 100
+	ADDRESS 192.0.2.53
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+svc.example. IN HTTPS
+SECTION ANSWER
+svc.example. 60 IN HTTPS 1 . ipv4hint=10.1.2.3
+ENTRY_END
+RANGE_END
 
 STEP 1 CAPTIVE 60 192.0.2.53
 STEP 2 QUERY
@@ -80,6 +94,22 @@ ENTRY_BEGIN
 		portal.example. IN AAAA
 	SECTION ANSWER
 		portal.example. 10 IN AAAA fd00::1
+ENTRY_END
+; an HTTPS record with a private address hint is removed, as
+; private-address does in the normal state: the client gets no HTTPS record
+; (the lookup asks again and then ends with what is left, nothing)
+STEP 10 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		svc.example. IN HTTPS
+ENTRY_END
+STEP 11 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		svc.example. IN HTTPS
 ENTRY_END
 STEP 14 CAPTIVE off
 ; in the normal state the private address is removed

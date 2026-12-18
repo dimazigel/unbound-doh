@@ -10,7 +10,10 @@
 	  answer is not stored and not validated, its TTLs are at most 10 s,
 	  private addresses stay. Every other lookup without a cached answer
 	  is held: SERVFAIL, nothing sent. The cache refresher is held until
-	  the lease ends. A lookup sends a query only while it fits the state.
+	  the lease ends. No zone transfer or SOA probe (auth zones, RPZ,
+	  adblock lists) is started; the zone's retry timer tries again,
+	  with a back-off that grows with each held attempt.
+	  A lookup sends a query only while it fits the state.
 	  Leaving clears the infra cache and, as flush_bogus, the bad keys
 	  and bogus answers that a held DNSKEY or DS fetch left: a cached
 	  answer that must be validated again while its key is not cached
@@ -27,7 +30,9 @@
 	  is a miss as any other. A lookup that asked that resolver sends to
 	  no other server, and the cache refresher does not join it. A port
 	  after '@' must be from 1 to 65535; a link-local address needs the
-	  name or number of an interface the host has.
+	  name or number of an interface the host has, and no other address
+	  takes an %interface. Unspecified, multicast and broadcast addresses
+	  are refused, also as IPv4-mapped IPv6.
 
 16 December 2026: unbound-doh fork
 	- cache-refresh: a refresh does not store a CNAME to a name that has

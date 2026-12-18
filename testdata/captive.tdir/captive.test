@@ -143,6 +143,12 @@ for a in "0 127.0.0.1" "601 127.0.0.1" "60 resolver.example.com" "60 0.0.0.0" \
 	uc captive $a
 	grep "^error" uc.out >/dev/null || fail "captive $a accepted: `cat uc.out`"
 done
+uc captive 60 255.255.255.255
+grep "^error: address not allowed: 255.255.255.255$" uc.out >/dev/null || \
+	fail "captive 60 255.255.255.255: `cat uc.out`"
+uc captive 60 2001:db8::1%nosuchif9
+grep "^error: %interface is only for a link-local address: 2001:db8::1%nosuchif9$" \
+	uc.out >/dev/null || fail "captive 60 2001:db8::1%nosuchif9: `cat uc.out`"
 uc captive || fail "captive"
 grep "^captive: off$" uc.out >/dev/null || fail "a refused command changed the state"
 

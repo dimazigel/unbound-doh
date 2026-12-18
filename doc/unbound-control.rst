@@ -664,9 +664,10 @@ There are several commands that the server understands.
     network's resolver, cafe mode is entered, or its lease renewed, for
     *secs* seconds.
     An address may carry ``'@port'`` (1 to 65535), and a link-local IPv6
-    address ``'%interface'``.
+    address ``'%interface'`` (any other address with one is refused).
     Host names and ``'#tls-auth-name'`` are refused, and so are the
-    unspecified and multicast addresses, an address on the do-not-query list
+    unspecified, multicast and broadcast addresses (also as IPv4-mapped
+    IPv6), an address on the do-not-query list
     (**do-not-query-address:**, and while **do-not-query-localhost:** is
     *yes* also loopback, 0.0.0.0/8, :: and IPv4-mapped IPv6), an address
     of a family the iterator does not use (IPv6 with **do-ip6:** *no*, IPv4
@@ -741,6 +742,18 @@ There are several commands that the server understands.
     exist gets NXDOMAIN from the mirror and does not load.
     The cache refresher (**cache-refresh:**) sends nothing until the lease
     ends.
+    No zone transfer is started (auth zones, also a root mirror, RPZ zones
+    and adblock lists): no SOA probe, AXFR, IXFR or **url:** fetch goes to
+    the masters.
+    Such an attempt fails as one without an answer, and the zone's retry
+    timer tries again (*off* does not start a transfer); a NOTIFY or
+    **auth_zone_transfer** in cafe mode does not start one either.
+    Each held attempt doubles the back-off of the retries, so a zone can
+    be fetched only some time after *off*;
+    **auth_zone_transfer** after *off* fetches it at once.
+    A transfer that was already connected when cafe mode began goes on, and
+    its ZONEMD check, whose DS or DNSKEY lookup is held, can fail it until
+    the retry timer.
 
     A cached answer that must be validated again (one built from cached
     records, a CNAME chain for example) while the key of its zone is no

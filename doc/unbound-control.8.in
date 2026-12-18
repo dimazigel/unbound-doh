@@ -704,9 +704,10 @@ With \fIsecs\fP (1 to 600) and one to four IPv4 or IPv6 addresses of the
 network\(aqs resolver, cafe mode is entered, or its lease renewed, for
 \fIsecs\fP seconds.
 An address may carry \fB\(aq@port\(aq\fP (1 to 65535), and a link\-local IPv6
-address \fB\(aq%interface\(aq\fP\&.
+address \fB\(aq%interface\(aq\fP (any other address with one is refused).
 Host names and \fB\(aq#tls\-auth\-name\(aq\fP are refused, and so are the
-unspecified and multicast addresses, an address on the do\-not\-query list
+unspecified, multicast and broadcast addresses (also as IPv4\-mapped
+IPv6), an address on the do\-not\-query list
 (\fBdo\-not\-query\-address:\fP, and while \fBdo\-not\-query\-localhost:\fP is
 \fIyes\fP also loopback, 0.0.0.0/8, :: and IPv4\-mapped IPv6), an address
 of a family the iterator does not use (IPv6 with \fBdo\-ip6:\fP \fIno\fP, IPv4
@@ -781,6 +782,18 @@ With a root mirror a login page under a top\-level name that does not
 exist gets NXDOMAIN from the mirror and does not load.
 The cache refresher (\fBcache\-refresh:\fP) sends nothing until the lease
 ends.
+No zone transfer is started (auth zones, also a root mirror, RPZ zones
+and adblock lists): no SOA probe, AXFR, IXFR or \fBurl:\fP fetch goes to
+the masters.
+Such an attempt fails as one without an answer, and the zone\(aqs retry
+timer tries again (\fIoff\fP does not start a transfer); a NOTIFY or
+\fBauth_zone_transfer\fP in cafe mode does not start one either.
+Each held attempt doubles the back\-off of the retries, so a zone can
+be fetched only some time after \fIoff\fP;
+\fBauth_zone_transfer\fP after \fIoff\fP fetches it at once.
+A transfer that was already connected when cafe mode began goes on, and
+its ZONEMD check, whose DS or DNSKEY lookup is held, can fail it until
+the retry timer.
 .sp
 A cached answer that must be validated again (one built from cached
 records, a CNAME chain for example) while the key of its zone is no

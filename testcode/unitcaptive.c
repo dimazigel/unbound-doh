@@ -92,7 +92,7 @@ static void
 parse_test(void)
 {
 	struct captive_args a;
-	char s[64];
+	char s[64], err[256];
 #ifdef HAVE_IF_NAMETOINDEX
 	char name[IF_NAMESIZE+1];
 #endif
@@ -179,6 +179,32 @@ parse_test(void)
 	unit_assert(parse("60 ::", &a) == captive_cmd_error);
 	unit_assert(parse("60 224.0.0.251", &a) == captive_cmd_error);
 	unit_assert(parse("60 ff02::fb", &a) == captive_cmd_error);
+	/* nor the broadcast address, nor these as IPv4-mapped IPv6 */
+	unit_assert(parse("60 255.255.255.255", &a) == captive_cmd_error);
+	unit_assert(parse("60 ::ffff:224.0.0.1", &a) == captive_cmd_error);
+	unit_assert(parse("60 ::ffff:255.255.255.255", &a) ==
+		captive_cmd_error);
+	unit_assert(parse("60 ::ffff:192.0.2.1", &a) == captive_cmd_set);
+	unit_assert(parse("60 239.255.255.255", &a) == captive_cmd_error);
+	unit_assert(parse("60 223.255.255.255", &a) == captive_cmd_set);
+	/* an %interface is only for a link-local address: on another
+	 * address it is refused, whether the host has it or not */
+	snprintf(s, sizeof(s), "60 2001:db8::1%%%u", i1);
+	unit_assert(parse(s, &a) == captive_cmd_error);
+	unit_assert(parse("60 2001:db8::1%nosuchif9", &a) ==
+		captive_cmd_error);
+	unit_assert(parse("60 fec0::1%nosuchif9@5353", &a) ==
+		captive_cmd_error);
+	(void)strlcpy(s, "60 2001:db8::1%nosuchif9", sizeof(s));
+	unit_assert(captive_parse(s, &a, err, sizeof(err)) ==
+		captive_cmd_error);
+	unit_assert(strstr(err, "only for a link-local address") != NULL);
+	(void)strlcpy(s, "60 255.255.255.255", sizeof(s));
+	unit_assert(captive_parse(s, &a, err, sizeof(err)) ==
+		captive_cmd_error);
+	unit_assert(strstr(err, "address not allowed") != NULL);
+	unit_assert(parse("60 2001:db8::1", &a) == captive_cmd_set);
+	unit_assert(((struct sockaddr_in6*)&a.addr[0])->sin6_scope_id == 0);
 	/* a link-local address needs a known interface: an unknown name
 	 * would be scope 0, and such an address cannot be sent to */
 	unit_assert(parse("60 fe80::1", &a) == captive_cmd_error);

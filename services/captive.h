@@ -56,14 +56,17 @@
  *     cached answer that must be validated again while its key is not
  *     cached is SERVFAIL, and the validator keeps a bad key and that
  *     failed answer for val-bogus-ttl. Leaving sets them expired;
- *  5. the cache refresher is held until the end of the lease;
+ *  5. the cache refresher is held until the end of the lease, and no
+ *     zone transfer or SOA probe is started (authzone.c): the attempt
+ *     fails and the zone's retry timer tries again;
  *  6. a lookup sends a query only while it fits the state: one sent to
  *     the captive resolver needs the state on with the generation it was
  *     sent under, any other one needs the state off.
  * An auth zone for upstream (also a root mirror) counts only where it has
  * an authoritative answer, found as in the normal state (with a forward
- * zone, the auth zone of its name); otherwise it is passed over. The modules dns64,
- * subnetcache and cachedb are not supported: the command is refused.
+ * zone, the auth zone of its name); otherwise it is passed over. The
+ * modules dns64, subnetcache and cachedb are not supported: the command
+ * is refused.
  *
  * The state is on for a lease of at most CAPTIVE_MAX_SECS seconds. It is
  * renewed with the same command; when nobody renews it, it ends by itself,
@@ -78,11 +81,13 @@
  * CNAME from the captive resolver into a for-upstream auth zone is answered
  * by that zone where it has an authoritative answer, and a zone that
  * changes between that check and its use ends the lookup in SERVFAIL; a
- * query already handed to the network
- * layer may be repeated once to its old address; the state is checked at
- * send, not at reply: a reply to a query sent to the upstream servers before
- * the state began, that arrives on another thread after it began, is
- * handled and stored as in the normal state.
+ * query already handed to the network layer may be repeated once to its
+ * old address; a zone transfer already connected when the state began
+ * goes on, and its ZONEMD check, whose DS or DNSKEY lookup is held, can
+ * fail it until the zone's retry timer; the state is checked at send, not
+ * at reply: a reply to a query sent to the upstream servers before the
+ * state began, that arrives on another thread after it began, is handled
+ * and stored as in the normal state.
  */
 
 #ifndef SERVICES_CAPTIVE_H

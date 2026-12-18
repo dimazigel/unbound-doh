@@ -76,21 +76,27 @@ captive_delete(struct captive* c)
 	free(c);
 }
 
-/** multicast: 224.0.0.0/4, ff00::/8 */
+/** multicast or broadcast, nothing a query can be sent to: 224.0.0.0/4,
+ * 255.255.255.255, ff00::/8, and the IPv4 ones as IPv4-mapped IPv6 */
 static int
-captive_addr_multicast(struct sockaddr_storage* addr, socklen_t len)
+captive_addr_mcast_bcast(struct sockaddr_storage* addr, socklen_t len)
 {
+	static const uint8_t mapped[12] = {0,0,0,0, 0,0,0,0, 0,0,0xff,0xff};
+	uint8_t* a;
 	if(addr->ss_family == AF_INET &&
 		len >= (socklen_t)sizeof(struct sockaddr_in)) {
-		uint8_t* a = (uint8_t*)&((struct sockaddr_in*)addr)->sin_addr;
-		return (a[0]&0xf0) == 0xe0;
-	}
-	if(addr->ss_family == AF_INET6 &&
+		a = (uint8_t*)&((struct sockaddr_in*)addr)->sin_addr;
+	} else if(addr->ss_family == AF_INET6 &&
 		len >= (socklen_t)sizeof(struct sockaddr_in6)) {
-		uint8_t* a = (uint8_t*)&((struct sockaddr_in6*)addr)->sin6_addr;
-		return a[0] == 0xff;
-	}
-	return 0;
+		a = (uint8_t*)&((struct sockaddr_in6*)addr)->sin6_addr;
+		if(a[0] == 0xff)
+			return 1;
+		if(memcmp(a, mapped, sizeof(mapped)) != 0)
+			return 0;
+		a += sizeof(mapped);
+	} else	return 0;
+	return (a[0]&0xf0) == 0xe0 ||
+		(a[0] == 0xff && a[1] == 0xff && a[2] == 0xff && a[3] == 0xff);
 }
 
 /** an IPv6 link-local address, fe80::/10 */
@@ -221,15 +227,21 @@ captive_parse(char* str, struct captive_args* a, char* err, size_t errlen)
 			return captive_cmd_error;
 		}
 		if(addr_is_any(&a->addr[a->num], a->addrlen[a->num]) ||
-			captive_addr_multicast(&a->addr[a->num],
+			captive_addr_mcast_bcast(&a->addr[a->num],
 			a->addrlen[a->num])) {
 			snprintf(err, errlen, "error: address not allowed: "
 				"%s", tok);
 			return captive_cmd_error;
 		}
-		if(captive_addr_linklocal(&a->addr[a->num],
-			a->addrlen[a->num]) &&
-			!captive_scope_ok(tok, &a->addr[a->num])) {
+		if(!captive_addr_linklocal(&a->addr[a->num],
+			a->addrlen[a->num])) {
+			if(strchr(tok, '%')) {
+				snprintf(err, errlen, "error: %%interface is "
+					"only for a link-local address: %s",
+					tok);
+				return captive_cmd_error;
+			}
+		} else if(!captive_scope_ok(tok, &a->addr[a->num])) {
 			/* a link-local address without an interface of the
 			 * host cannot be sent to */
 			snprintf(err, errlen, "error: a link-local address "
