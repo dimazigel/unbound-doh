@@ -195,14 +195,26 @@ parse_test(void)
 	unit_assert(parse("60 ::", &a) == captive_cmd_error);
 	unit_assert(parse("60 224.0.0.251", &a) == captive_cmd_error);
 	unit_assert(parse("60 ff02::fb", &a) == captive_cmd_error);
-	/* nor the broadcast address, nor these as IPv4-mapped IPv6 */
+	/* nor the broadcast address */
 	unit_assert(parse("60 255.255.255.255", &a) == captive_cmd_error);
+	/* nor any IPv4-mapped IPv6 address: the outgoing IPv6 sockets are
+	 * IPv6-only, no reply from one comes back */
 	unit_assert(parse("60 ::ffff:224.0.0.1", &a) == captive_cmd_error);
 	unit_assert(parse("60 ::ffff:0.0.0.0", &a) == captive_cmd_error);
 	unit_assert(parse("60 ::ffff:0.0.0.0@53", &a) == captive_cmd_error);
 	unit_assert(parse("60 ::ffff:255.255.255.255", &a) ==
 		captive_cmd_error);
-	unit_assert(parse("60 ::ffff:192.0.2.1", &a) == captive_cmd_set);
+	unit_assert(parse("60 ::ffff:192.0.2.1", &a) == captive_cmd_error);
+	unit_assert(parse("60 ::ffff:127.0.0.1@5353", &a) ==
+		captive_cmd_error);
+	unit_assert(parse("60 192.0.2.1 ::ffff:198.51.100.1", &a) ==
+		captive_cmd_error);
+	(void)strlcpy(s, "60 ::ffff:192.0.2.1", sizeof(s));
+	unit_assert(captive_parse(s, &a, err, sizeof(err)) ==
+		captive_cmd_error);
+	unit_assert(strstr(err, "use the IPv4 address") != NULL);
+	/* a NAT64 address is an IPv6 address like any other */
+	unit_assert(parse("60 64:ff9b::192.0.2.1", &a) == captive_cmd_set);
 	unit_assert(parse("60 239.255.255.255", &a) == captive_cmd_error);
 	unit_assert(parse("60 223.255.255.255", &a) == captive_cmd_set);
 	/* an %interface is only for a link-local address: on another

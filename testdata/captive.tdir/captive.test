@@ -146,6 +146,11 @@ done
 uc captive 60 255.255.255.255
 grep "^error: address not allowed: 255.255.255.255$" uc.out >/dev/null || \
 	fail "captive 60 255.255.255.255: `cat uc.out`"
+# an IPv4-mapped IPv6 address, here with do-not-query-localhost: no: the
+# outgoing IPv6 sockets are IPv6-only, no reply from it would come back
+uc captive 60 ::ffff:127.0.0.1@$CAFE_PORT
+grep "^error: IPv4-mapped IPv6 address not allowed, use the IPv4 address: ::ffff:127.0.0.1@$CAFE_PORT$" \
+	uc.out >/dev/null || fail "captive 60 ::ffff:127.0.0.1@$CAFE_PORT: `cat uc.out`"
 uc captive 60 2001:db8::1%nosuchif9
 grep "^error: %interface is only for a link-local address: 2001:db8::1%nosuchif9$" \
 	uc.out >/dev/null || fail "captive 60 2001:db8::1%nosuchif9: `cat uc.out`"

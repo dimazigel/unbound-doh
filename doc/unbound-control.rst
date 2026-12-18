@@ -667,10 +667,11 @@ There are several commands that the server understands.
     address must carry ``'%interface'`` (any other address with one is
     refused).
     Host names and ``'#tls-auth-name'`` are refused, and so are the
-    unspecified, multicast and broadcast addresses (also as IPv4-mapped
-    IPv6), an address on the do-not-query list
+    unspecified, multicast and broadcast addresses, every IPv4-mapped IPv6
+    address (give the IPv4 address: the outgoing IPv6 sockets are
+    IPv6-only), an address on the do-not-query list
     (**do-not-query-address:**, and while **do-not-query-localhost:** is
-    *yes* also loopback, 0.0.0.0/8, :: and IPv4-mapped IPv6), an address
+    *yes* also loopback and 0.0.0.0/8), an address
     of a family the iterator does not use (IPv6 with **do-ip6:** *no*, IPv4
     with **do-ip4:** *no* unless **do-nat64:** is *yes*), and a link-local
     IPv6 address whose ``'%interface'`` is not the name or the number of an

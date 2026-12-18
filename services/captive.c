@@ -78,28 +78,38 @@ captive_delete(struct captive* c)
 }
 
 /** unspecified, multicast or broadcast, nothing a query can be sent to:
- * 0.0.0.0, 224.0.0.0/4, 255.255.255.255, ff00::/8, and the IPv4 ones as
- * IPv4-mapped IPv6 (:: itself is left to addr_is_any) */
+ * 0.0.0.0, 224.0.0.0/4, 255.255.255.255, ff00::/8 (:: itself is left to
+ * addr_is_any) */
 static int
 captive_addr_unusable(struct sockaddr_storage* addr, socklen_t len)
 {
-	static const uint8_t mapped[12] = {0,0,0,0, 0,0,0,0, 0,0,0xff,0xff};
 	uint8_t* a;
-	if(addr->ss_family == AF_INET &&
-		len >= (socklen_t)sizeof(struct sockaddr_in)) {
-		a = (uint8_t*)&((struct sockaddr_in*)addr)->sin_addr;
-	} else if(addr->ss_family == AF_INET6 &&
+	if(addr->ss_family == AF_INET6 &&
 		len >= (socklen_t)sizeof(struct sockaddr_in6)) {
 		a = (uint8_t*)&((struct sockaddr_in6*)addr)->sin6_addr;
-		if(a[0] == 0xff)
-			return 1;
-		if(memcmp(a, mapped, sizeof(mapped)) != 0)
-			return 0;
-		a += sizeof(mapped);
-	} else	return 0;
+		return a[0] == 0xff;
+	}
+	if(addr->ss_family != AF_INET ||
+		len < (socklen_t)sizeof(struct sockaddr_in))
+		return 0;
+	a = (uint8_t*)&((struct sockaddr_in*)addr)->sin_addr;
 	return (a[0]&0xf0) == 0xe0 ||
-		(a[0] == 0xff && a[1] == 0xff && a[2] == 0xff && a[3] == 0xff) ||
+		(a[0] == 0xff && a[1] == 0xff && a[2] == 0xff &&
+		a[3] == 0xff) ||
 		(a[0] == 0 && a[1] == 0 && a[2] == 0 && a[3] == 0);
+}
+
+/** an IPv4-mapped IPv6 address, ::ffff:0:0/96. The outgoing IPv6 sockets
+ * are IPv6-only, so no reply from such an address comes back */
+static int
+captive_addr_mapped(struct sockaddr_storage* addr, socklen_t len)
+{
+	static const uint8_t mapped[12] = {0,0,0,0, 0,0,0,0, 0,0,0xff,0xff};
+	if(addr->ss_family == AF_INET6 &&
+		len >= (socklen_t)sizeof(struct sockaddr_in6))
+		return memcmp(&((struct sockaddr_in6*)addr)->sin6_addr,
+			mapped, sizeof(mapped)) == 0;
+	return 0;
 }
 
 /** an IPv6 link-local address, fe80::/10 */
@@ -244,6 +254,11 @@ captive_parse(char* str, struct captive_args* a, char* err, size_t errlen)
 			captive_addr_unusable(&addr, addrlen)) {
 			snprintf(err, errlen, "error: address not allowed: "
 				"%s", tok);
+			return captive_cmd_error;
+		}
+		if(captive_addr_mapped(&addr, addrlen)) {
+			snprintf(err, errlen, "error: IPv4-mapped IPv6 address "
+				"not allowed, use the IPv4 address: %s", tok);
 			return captive_cmd_error;
 		}
 		if(!captive_addr_linklocal(&addr, addrlen)) {
@@ -432,13 +447,14 @@ captive_status(struct captive* c, time_t now, char* buf, size_t len)
 	for(i=0; i<c->num && n < len; i++) {
 		char a[128];
 		int port = ntohs(((struct sockaddr_in*)&c->addr[i])->sin_port);
+		struct sockaddr_in6* in6 = (struct sockaddr_in6*)&c->addr[i];
 		addr_to_str(&c->addr[i], c->addrlen[i], a, sizeof(a));
 		if(addr_is_ip6(&c->addr[i], c->addrlen[i]) &&
-			((struct sockaddr_in6*)&c->addr[i])->sin6_scope_id != 0) {
+			in6->sin6_scope_id != 0) {
 			/* the scope as a number, which the command takes */
 			size_t l = strlen(a);
-			snprintf(a+l, sizeof(a)-l, "%%%u", (unsigned)
-				((struct sockaddr_in6*)&c->addr[i])->sin6_scope_id);
+			snprintf(a+l, sizeof(a)-l, "%%%u",
+				(unsigned)in6->sin6_scope_id);
 		}
 		if(port != UNBOUND_DNS_PORT)
 			n += (size_t)snprintf(buf+n, len-n, " %s@%d", a, port);

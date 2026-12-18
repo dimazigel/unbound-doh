@@ -707,10 +707,11 @@ An address may carry \fB\(aq@port\(aq\fP (1 to 65535); a link\-local IPv6
 address must carry \fB\(aq%interface\(aq\fP (any other address with one is
 refused).
 Host names and \fB\(aq#tls\-auth\-name\(aq\fP are refused, and so are the
-unspecified, multicast and broadcast addresses (also as IPv4\-mapped
-IPv6), an address on the do\-not\-query list
+unspecified, multicast and broadcast addresses, every IPv4\-mapped IPv6
+address (give the IPv4 address: the outgoing IPv6 sockets are
+IPv6\-only), an address on the do\-not\-query list
 (\fBdo\-not\-query\-address:\fP, and while \fBdo\-not\-query\-localhost:\fP is
-\fIyes\fP also loopback, 0.0.0.0/8, :: and IPv4\-mapped IPv6), an address
+\fIyes\fP also loopback and 0.0.0.0/8), an address
 of a family the iterator does not use (IPv6 with \fBdo\-ip6:\fP \fIno\fP, IPv4
 with \fBdo\-ip4:\fP \fIno\fP unless \fBdo\-nat64:\fP is \fIyes\fP), and a link\-local
 IPv6 address whose \fB\(aq%interface\(aq\fP is not the name or the number of an

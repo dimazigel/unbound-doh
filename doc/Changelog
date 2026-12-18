@@ -34,10 +34,11 @@
 	  refresher does not join it. A port after '@' must be from 1 to
 	  65535; a link-local address needs the name or number of an
 	  interface the host has, and no other address takes an %interface.
-	  Unspecified, multicast and broadcast addresses are refused, also
-	  as IPv4-mapped IPv6. The same addresses in another order renew
-	  the lease; other addresses replace those in effect. An address
-	  given more than once counts once.
+	  Unspecified, multicast and broadcast addresses are refused, and
+	  every IPv4-mapped IPv6 address (the outgoing IPv6 sockets are
+	  IPv6-only; give the IPv4 address). The same addresses in another
+	  order renew the lease; other addresses replace those in effect.
+	  An address given more than once counts once.
 
 16 December 2026: unbound-doh fork
 	- cache-refresh: a refresh does not store a CNAME to a name that has

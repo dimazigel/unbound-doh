@@ -1379,19 +1379,19 @@ forward_request(struct module_qstate* qstate, struct iter_qstate* iq)
 	return 1;
 }
 
-/** cafe mode: whether an auth zone for upstream answers the name, as it
- * would in the normal state: the zone of a forward zone's name when a
- * forward zone covers the name (also the root one), else the zone that
- * covers it; for a DS, the name of its parent. It answers when it has an authoritative answer (AA: data,
- * NODATA or NXDOMAIN). A zone that only refers the name on (a root mirror
- * does for every name below a top-level one), has no data for it (expired,
- * failed its ZONEMD check), or would fall back, is passed over, whatever
- * its fallback-enabled says: the name is a miss as any other, for the
- * captive resolver or held. A stub zone is not looked at: under a root
- * mirror a name of a stub that the mirror answers goes the normal way and
- * ends at its send (iter_captive_fits), SERVFAIL as held, not counted. The
- * zone is read again when the lookup uses it; a zone that changes in
- * between is a race the send check of iter_captive_fits ends.
+/** cafe mode: whether an auth zone for upstream answers the name, as it would
+ * in the normal state: the zone of a forward zone's name when a forward zone
+ * covers the name (also the root one), else the zone that covers it; for a DS,
+ * the name of its parent. It answers when it has an authoritative answer (AA:
+ * data, NODATA or NXDOMAIN). A zone that only refers the name on (a root
+ * mirror does for every name below a top-level one), has no data for it
+ * (expired, failed its ZONEMD check), or would fall back, is passed over,
+ * whatever its fallback-enabled says: the name is a miss as any other, for the
+ * captive resolver or held. A stub zone is not looked at: under a root mirror
+ * a name of a stub that the mirror answers goes the normal way and ends at its
+ * send (iter_captive_fits), SERVFAIL as held, not counted. The zone is read
+ * again when the lookup uses it; a zone that changes in between is a race the
+ * send check of iter_captive_fits ends.
  * @param qstate: query state.
  * @param iq: iterator query state, its qchase is the name.
  * @return 1 if the zone answers the name */
@@ -1674,7 +1674,8 @@ processInitRequest(struct module_qstate* qstate, struct iter_qstate* iq,
 				}
 				qstate->return_msg->qinfo = qstate->qinfo;
 				if(qstate->captive_used)
-					iter_captive_ttl(qstate->return_msg->rep);
+					iter_captive_ttl(
+						qstate->return_msg->rep);
 				return 0;
 			}
 			/* Follow the CNAME response */
@@ -4200,7 +4201,8 @@ processQueryResponse(struct module_qstate* qstate, struct iter_qstate* iq,
 				}
 				qstate->return_msg->qinfo = qstate->qinfo;
 				if(qstate->captive_used)
-					iter_captive_ttl(qstate->return_msg->rep);
+					iter_captive_ttl(
+						qstate->return_msg->rep);
 				return 0;
 			}
 		}
