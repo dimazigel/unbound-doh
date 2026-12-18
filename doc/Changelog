@@ -25,6 +25,21 @@
 	  (its addresses in backoff in the infra cache), SERVFAIL as
 	  before. New replays captive_shared_target and
 	  captive_infra_backoff.
+	- unbound-control captive, review fixes (round 2): a lookup starts
+	  over at its send only when the state changed since the iterator
+	  decided where it goes; one that cafe mode sent the normal way (a
+	  stub zone's name that a root mirror answers) no longer starts
+	  over to the limit of query restarts and stores that SERVFAIL, it
+	  is SERVFAIL as held, not stored. A start over at the limit of
+	  query restarts is not stored either. A client's question that
+	  joins a lookup started by something else before cafe mode began
+	  (a prefetch) lets that lookup ask the network's resolver when it
+	  starts over, instead of being held. The state a lookup notes is
+	  taken with the addresses it is given. A lookup that starts over
+	  is a first hop again for the cache refresher (its forward-first
+	  fallback and its count of queries out are cleared). New replays
+	  captive_stub_mirror, captive_prefetch_join and
+	  captive_flip_limit.
 
 17 December 2026: unbound-doh fork
 	- unbound-control captive: cafe mode, for a network with a login

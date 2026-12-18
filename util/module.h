@@ -791,9 +791,9 @@ struct module_qstate {
 	 * query for this lookup's own name (the first hop), with any answer
 	 * or error, before a fallback */
 	int refresh_replied;
-	/** cafe mode (unbound-control captive): the lookup was created for
-	 * a client's question with RD set, and may go to the captive
-	 * resolver. Not set for a client that joins another lookup */
+	/** cafe mode (unbound-control captive): a client's question with RD
+	 * set created or joined the lookup, and it may go to the captive
+	 * resolver */
 	int captive_ok;
 	/** cafe mode: the lookup was sent to the captive resolver. Nothing
 	 * is stored, nothing is validated, TTLs are capped */

@@ -1389,9 +1389,10 @@ forward_request(struct module_qstate* qstate, struct iter_qstate* iq)
  * whatever its fallback-enabled says: the name is a miss as any other, for the
  * captive resolver or held. A stub zone is not looked at: under a root mirror
  * a name of a stub that the mirror answers goes the normal way and ends at its
- * send (iter_captive_fits), SERVFAIL as held, not counted. The zone is read
- * again when the lookup uses it; a zone that changes in between is a race the
- * send check of iter_captive_fits ends.
+ * send (iter_captive_fits, the state unchanged), SERVFAIL as held, not counted
+ * and not stored. The zone is read again when the lookup uses it; a zone that
+ * changes in between is a race the send check of iter_captive_fits ends the
+ * same way.
  * @param qstate: query state.
  * @param iq: iterator query state, its qchase is the name.
  * @return 1 if the zone answers the name */
@@ -1504,6 +1505,8 @@ iter_captive_init(struct module_qstate* qstate, struct iter_qstate* iq,
 		errinf(qstate, "cafe mode ended, or malloc failure");
 		return 2;
 	}
+	/* the addresses may have been replaced since captive_active */
+	qstate->captive_epoch = CAPTIVE_EPOCH(1, gen);
 	iq->dp = dp;
 	iq->captive_dp = dp;
 	iq->chase_flags |= BIT_RD;
@@ -1520,8 +1523,12 @@ iter_captive_init(struct module_qstate* qstate, struct iter_qstate* iq,
 /** cafe mode: whether a lookup may send a query. One that asked the
  * captive resolver needs the state on with its generation, and sends only
  * to the captive resolver; any other one needs the state off.
- * @return 1 if it fits; 0 if the state changed under it (it starts over);
- *	-1 if it asked the captive resolver and would send elsewhere. */
+ * @return 1 if it fits; 0 if the state changed since the iterator decided
+ *	where the lookup goes (captive_epoch): it starts over; -1 if it asked
+ *	the captive resolver and would send elsewhere; -2 if it took the
+ *	normal way under the state on (an auth zone answered the name at the
+ *	decision) and would send: the same state gives the same decision,
+ *	so it does not start over. */
 static int
 iter_captive_fits(struct module_qstate* qstate, struct iter_qstate* iq)
 {
@@ -1533,7 +1540,9 @@ iter_captive_fits(struct module_qstate* qstate, struct iter_qstate* iq)
 			return 0;
 		return iq->dp == iq->captive_dp ? 1 : -1;
 	}
-	return !on;
+	if(!on)
+		return 1;
+	return qstate->captive_epoch == CAPTIVE_EPOCH(on, gen) ? -2 : 0;
 }
 
 /** cafe mode: the lookup does not fit the state any more: cafe mode was
@@ -1543,12 +1552,15 @@ iter_captive_fits(struct module_qstate* qstate, struct iter_qstate* iq)
  * get that answer, not a SERVFAIL. Its queries under way are let go, their
  * replies are not taken; what it found is left out (the upstream's part is
  * in the cache, the captive resolver's is not kept). It counts as a query
- * restart: a state that keeps changing ends it in SERVFAIL.
+ * restart: a state that keeps changing ends it in SERVFAIL, not stored (it
+ * is no failure of the name).
  * @param qstate: query state.
  * @param iq: iterator query state.
- * @return true, go on in INIT_REQUEST_STATE. */
+ * @param id: module id.
+ * @return true, go on in INIT_REQUEST_STATE; false at the limit. */
 static int
-iter_captive_restart(struct module_qstate* qstate, struct iter_qstate* iq)
+iter_captive_restart(struct module_qstate* qstate, struct iter_qstate* iq,
+	int id)
 {
 	verbose(VERB_ALGO, "captive: the lookup does not fit the state, it "
 		"starts over");
@@ -1583,6 +1595,13 @@ iter_captive_restart(struct module_qstate* qstate, struct iter_qstate* iq)
 	 * more: the rest is an ordinary lookup, as after a referral */
 	iq->empty_nodata_found = 0;
 	qstate->refresh_allow_probe = refresh_probe_none;
+	/* for the cache refresher it is a first hop again: a forward-first
+	 * fallback is over (it was told when it began), and the queries
+	 * let go below are not counted as asked; a reply or an answer of
+	 * the zone's servers before (refresh_replied, refresh_answered)
+	 * stays true */
+	qstate->refresh_fallback = 0;
+	qstate->refresh_asked = 0;
 	iq->auth_zone_response = 0;
 	iq->refetch_glue = 0;
 	iq->wait_priming_stub = 0;
@@ -1602,6 +1621,12 @@ iter_captive_restart(struct module_qstate* qstate, struct iter_qstate* iq)
 	fptr_ok(fptr_whitelist_modenv_detach_subs(qstate->env->detach_subs));
 	(*qstate->env->detach_subs)(qstate);
 	iq->num_target_queries = 0;
+	if(iq->query_restart_count > ((struct iter_env*)qstate->env->modinfo[
+		id])->max_query_restarts) {
+		errinf(qstate, "cafe mode kept changing, the limit of query "
+			"restarts");
+		return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
+	}
 	return next_state(iq, INIT_REQUEST_STATE);
 }
 
@@ -1801,7 +1826,7 @@ processInitRequest(struct module_qstate* qstate, struct iter_qstate* iq,
 	if(qstate->env->captive) {
 		int r = iter_captive_init(qstate, iq, &msg);
 		if(r == 3)
-			return iter_captive_restart(qstate, iq);
+			return iter_captive_restart(qstate, iq, id);
 		if(r == 2)
 			return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
 		if(r == 1)
@@ -3423,9 +3448,17 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 			return error_response(qstate, id,
 				LDNS_RCODE_SERVFAIL);
 		}
+		if(fits == -2) {
+			/* not stored: it is no answer of the normal state */
+			errinf(qstate, "held in cafe mode, nothing sent");
+			verbose(VERB_ALGO, "captive: the lookup does not fit "
+				"the state, nothing sent");
+			return error_response(qstate, id,
+				LDNS_RCODE_SERVFAIL);
+		}
 		/* cafe mode began, ended or changed its resolver: no query
 		 * goes to the old servers; the lookup starts over */
-		return iter_captive_restart(qstate, iq);
+		return iter_captive_restart(qstate, iq, id);
 	}
 	if(qstate->refresh_until && *qstate->env->now >=
 		qstate->refresh_until) {

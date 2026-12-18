@@ -1,0 +1,110 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: yes
+	outbound-msg-retry: 1
+	discard-timeout: 0
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: a client that joined a prefetch before cafe mode began (another thread) gets the captive resolver's answer, not a held SERVFAIL
+STEP 1 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		pf.example.com. IN A
+ENTRY_END
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		pf.example.com. IN A
+ENTRY_END
+STEP 3 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		pf.example.com. IN A
+	SECTION ANSWER
+		pf.example.com. 100 IN A 203.0.113.1
+ENTRY_END
+STEP 4 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		pf.example.com. IN A
+	SECTION ANSWER
+		pf.example.com. 100 IN A 203.0.113.1
+ENTRY_END
+; within the last tenth of the TTL: the answer comes from the cache and a
+; prefetch asks the upstream
+STEP 5 TIME_PASSES ELAPSE 95
+STEP 6 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		pf.example.com. IN A
+ENTRY_END
+STEP 7 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		pf.example.com. IN A
+	SECTION ANSWER
+		pf.example.com. 5 IN A 203.0.113.1
+ENTRY_END
+STEP 8 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		pf.example.com. IN A
+ENTRY_END
+; the entry expires; the client's question joins the prefetch lookup
+STEP 9 TIME_PASSES ELAPSE 10
+STEP 10 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		pf.example.com. IN A
+ENTRY_END
+; cafe mode is entered on another thread; the prefetch's query times out
+; and its next send starts it over: a client waits, so it asks the
+; captive resolver
+STEP 12 CAPTIVE_STATE 60 192.0.2.53
+STEP 13 TIMEOUT
+STEP 14 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		pf.example.com. IN A
+ENTRY_END
+STEP 15 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		pf.example.com. IN A
+	SECTION ANSWER
+		pf.example.com. 300 IN A 192.0.2.80
+ENTRY_END
+; the captive resolver's answer, its TTL capped
+STEP 16 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		pf.example.com. IN A
+	SECTION ANSWER
+		pf.example.com. 10 IN A 192.0.2.80
+ENTRY_END
+STEP 17 CHECK_NO_OUT_QUERY
+SCENARIO_END

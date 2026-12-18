@@ -781,9 +781,13 @@ There are several commands that the server understands.
     servers on another thread when cafe mode began sends nothing more there.
     Such a lookup starts over at its next send, as a new one would, and
     goes where the state now says (the network's resolver, the upstream
-    servers, or held); its clients get that answer.
+    servers, or held); its clients get that answer, also a client that
+    joined a prefetch before cafe mode began.
     A state that keeps changing ends it in SERVFAIL at the limit of query
-    restarts.
+    restarts; that SERVFAIL is not kept in the cache.
+    A lookup that cafe mode itself sent the normal way does not start over
+    while the state stays the same: a name of a stub zone that a root mirror
+    answers is SERVFAIL, not kept in the cache.
     One query already handed to the network layer may still be repeated
     there once.
 

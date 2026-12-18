@@ -620,10 +620,6 @@ void mesh_new_client(struct mesh_area* mesh, struct query_info* qinfo,
 		if(unique)
 			mesh_state_make_unique(s);
 		s->s.rpz_passthru = rpz_passthru;
-		/* cafe mode: a client's question may go to the captive
-		 * resolver; one that joins another lookup does not change it */
-		if((qflags&BIT_RD))
-			s->s.captive_ok = 1;
 		/* copy the edns options we got from the front */
 		if(edns->opt_list_in) {
 			s->s.edns_opts_front_in = edns_opt_copy_region(edns->opt_list_in,
@@ -662,6 +658,13 @@ void mesh_new_client(struct mesh_area* mesh, struct query_info* qinfo,
 		goto servfail_mem;
 	}
 	added_reply_without_accounting = 1;
+	/* cafe mode: a client's question may go to the captive resolver,
+	 * also when it joins a lookup that another started (a prefetch, a
+	 * callback, a subquery) before cafe mode began: that lookup starts
+	 * over at its next send and asks it for the client. Under cafe mode
+	 * a lookup without it was held and ended at once */
+	if((qflags&BIT_RD))
+		s->s.captive_ok = 1;
 	if(rep->c->tcp_req_info) {
 		if(!tcp_req_info_add_meshstate(rep->c->tcp_req_info, mesh, s)) {
 			log_err("mesh_new_client: out of memory add tcpreqinfo");

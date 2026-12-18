@@ -50,7 +50,9 @@
  *     about a name of the default upstream (a cached NODATA is);
  *  3. such a question without a cached answer goes to the captive
  *     resolver: nothing is stored, nothing is validated, TTLs are capped,
- *     private addresses stay, and nobody else is asked;
+ *     private addresses stay, and nobody else is asked. A client's
+ *     question that joined a lookup that something else started (a
+ *     prefetch, a callback, a subquery) makes that lookup one too;
  *  4. every other lookup without a cached answer is held: SERVFAIL,
  *     nothing sent. A validator's DNSKEY or DS fetch is held too: a
  *     cached answer that must be validated again while its key is not
@@ -65,8 +67,13 @@
  *     fit any more (the state was entered or left on another thread, its
  *     lease ran out, its addresses were replaced) starts over with its
  *     question, as a new lookup would, and goes where the state now says;
- *     each start over counts as a query restart. A captive lookup that
- *     would send anywhere but the captive resolver is SERVFAIL;
+ *     each start over counts as a query restart, and at the limit it is
+ *     SERVFAIL, not stored. Only a change of the state since the iterator
+ *     decided (captive_epoch) starts it over: one that the state on sent
+ *     the normal way (an auth zone answered the name at the decision, as
+ *     the root mirror does for a stub zone's name) and that would send is
+ *     SERVFAIL as held, not stored. A captive lookup that would send
+ *     anywhere but the captive resolver is SERVFAIL;
  *  7. a client's question (mesh_new_client) and a lookup of Unbound's
  *     own (mesh_new_callback) do not join a lookup that the iterator
  *     decided under another state (captive_epoch): that lookup is left as
@@ -113,7 +120,12 @@
  * the question gets a new lookup of its own, not one shared with the
  * repeats before it; a lookup that starts over leaves its queries under
  * way, their replies are not taken, and if the state keeps changing it
- * ends in SERVFAIL at the limit of query restarts; no reply when nothing
+ * ends in SERVFAIL at the limit of query restarts (not stored); for the
+ * cache refresher a lookup that starts over is a first hop again, but a
+ * reply or an answer of the zone's servers before it stays noted; a
+ * lookup that a client joined and that is also a subquery of another
+ * lookup gives that one the captive resolver's answer, which starts over
+ * at its own next send (rule 6); no reply when nothing
  * left the host (rule 8) repeats as long as there is no route: a client
  * then times out instead of getting a quick SERVFAIL, and a lookup whose
  * sends fail at once for another reason (a refused address) gets no reply
