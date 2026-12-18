@@ -50,6 +50,12 @@
 #include "util/log.h"
 #include "util/data/packed_rrset.h"
 #include "sldns/sbuffer.h"
+#ifdef HAVE_NET_IF_H
+#include <net/if.h>
+#endif
+#ifdef HAVE_NETIOAPI_H
+#include <netioapi.h>
+#endif
 
 struct captive*
 captive_create(void)
@@ -87,18 +93,49 @@ captive_addr_multicast(struct sockaddr_storage* addr, socklen_t len)
 	return 0;
 }
 
-/** an IPv6 link-local address, fe80::/10, without a scope */
+/** an IPv6 link-local address, fe80::/10 */
 static int
-captive_addr_linklocal_noscope(struct sockaddr_storage* addr, socklen_t len)
+captive_addr_linklocal(struct sockaddr_storage* addr, socklen_t len)
 {
 	if(addr->ss_family == AF_INET6 &&
 		len >= (socklen_t)sizeof(struct sockaddr_in6)) {
 		struct sockaddr_in6* in6 = (struct sockaddr_in6*)addr;
 		uint8_t* a = (uint8_t*)&in6->sin6_addr;
-		return a[0] == 0xfe && (a[1]&0xc0) == 0x80 &&
-			in6->sin6_scope_id == 0;
+		return a[0] == 0xfe && (a[1]&0xc0) == 0x80;
 	}
 	return 0;
+}
+
+/** the scope of a link-local IPv6 address: the text tok has after '%'
+ * (up to '@') must be the name or the number of an interface the host
+ * has. The address parser takes an unknown name as its leading number or
+ * as 0 (none), and any number as is. Without if_nametoindex the parser
+ * has no names, and any number but 0 goes */
+static int
+captive_scope_ok(const char* tok, struct sockaddr_storage* addr)
+{
+	struct sockaddr_in6* in6 = (struct sockaddr_in6*)addr;
+#ifdef HAVE_IF_NAMETOINDEX
+	const char* p = strchr(tok, '%');
+	char name[IF_NAMESIZE+1], num[16];
+	size_t n;
+	if(!p || in6->sin6_scope_id == 0)
+		return 0;
+	p++;
+	n = strcspn(p, "@");
+	if(n < sizeof(name)) {
+		memmove(name, p, n);
+		name[n] = 0;
+		if(if_nametoindex(name) == in6->sin6_scope_id)
+			return 1;
+	}
+	snprintf(num, sizeof(num), "%u", (unsigned)in6->sin6_scope_id);
+	return strlen(num) == n && strncmp(p, num, n) == 0 &&
+		if_indextoname(in6->sin6_scope_id, name) != NULL;
+#else
+	(void)tok;
+	return in6->sin6_scope_id != 0;
+#endif
 }
 
 /** a port after '@': a number from 1 to 65535. The address parser
@@ -190,10 +227,11 @@ captive_parse(char* str, struct captive_args* a, char* err, size_t errlen)
 				"%s", tok);
 			return captive_cmd_error;
 		}
-		if(captive_addr_linklocal_noscope(&a->addr[a->num],
-			a->addrlen[a->num])) {
-			/* an unknown %interface is taken as scope 0, and a
-			 * link-local address without one cannot be sent to */
+		if(captive_addr_linklocal(&a->addr[a->num],
+			a->addrlen[a->num]) &&
+			!captive_scope_ok(tok, &a->addr[a->num])) {
+			/* a link-local address without an interface of the
+			 * host cannot be sent to */
 			snprintf(err, errlen, "error: a link-local address "
 				"needs a known %%interface: %s", tok);
 			return captive_cmd_error;
@@ -254,7 +292,6 @@ captive_set(struct captive* c, struct captive_args* a, time_t now)
 		r = captive_entered;
 		c->gen++;
 		c->on = 1;
-		c->since = now;
 		c->asked = 0;
 		c->held = 0;
 	} else if(captive_same_addrs(c, a)) {

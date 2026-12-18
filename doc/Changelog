@@ -18,15 +18,16 @@
 	  a reload ends it. No config option. New replay moments CAPTIVE,
 	  CAPTIVE_STATE and CHECK_CAPTIVE for testbound.
 	  The command is refused when module-config has dns64, subnetcache
-	  or cachedb, or an address is on the do-not-query list. An auth
+	  or cachedb, or an address is on the do-not-query list or of an
+	  address family that is off (do-ip6, do-ip4). An auth
 	  zone for upstream, also a root mirror with either fallback-enabled
 	  value, found as in the normal state (with a forward zone, the auth
 	  zone of its name), answers in cafe mode only with an authoritative
 	  answer; a name it refers on, has no data for or would fall back for
 	  is a miss as any other. A lookup that asked that resolver sends to
 	  no other server, and the cache refresher does not join it. A port
-	  after '@' must be from 1 to 65535; a link-local address needs a
-	  known interface.
+	  after '@' must be from 1 to 65535; a link-local address needs the
+	  name or number of an interface the host has.
 
 16 December 2026: unbound-doh fork
 	- cache-refresh: a refresh does not store a CNAME to a name that has

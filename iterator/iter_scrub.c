@@ -1176,10 +1176,12 @@ scrub_sanitize(sldns_buffer* pkt, struct msg_parse* msg,
 			 * many drops of other people using rfc1918 space */
 			/* also do not remove entire rrset, unless all records
 			 * in it are bad */
+			/* cafe mode: private addresses stay in A and AAAA;
+			 * SVCB and HTTPS address hints are filtered as
+			 * always */
 			if(qstate && qstate->captive_used &&
 				rrset->type != LDNS_RR_TYPE_SVCB &&
 				rrset->type != LDNS_RR_TYPE_HTTPS) {
-				/* cafe mode: private addresses stay */
 				if(captive_rrset_bad(pkt, rrset)) {
 					remove_rrset(NULL, pkt, msg, prev,
 						&rrset);

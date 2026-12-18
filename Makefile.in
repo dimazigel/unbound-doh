@@ -1466,11 +1466,15 @@ unitdoh.lo unitdoh.o: $(srcdir)/testcode/unitdoh.c config.h $(srcdir)/testcode/u
 captive.lo captive.o: $(srcdir)/services/captive.c config.h $(srcdir)/services/captive.h \
  $(srcdir)/services/modstack.h \
  $(srcdir)/util/locks.h $(srcdir)/util/log.h $(srcdir)/iterator/iter_delegpt.h \
- $(srcdir)/iterator/iter_utils.h $(srcdir)/util/module.h $(srcdir)/util/net_help.h \
+ $(srcdir)/iterator/iter_utils.h $(srcdir)/iterator/iter_resptype.h $(srcdir)/util/module.h \
+ $(srcdir)/util/data/msgreply.h $(srcdir)/util/storage/lruhash.h $(srcdir)/util/data/msgparse.h \
+ $(srcdir)/sldns/pkthdr.h $(srcdir)/sldns/rrdef.h $(srcdir)/util/random.h $(srcdir)/util/net_help.h \
  $(srcdir)/util/regional.h $(srcdir)/util/data/packed_rrset.h $(srcdir)/sldns/sbuffer.h
 unitcaptive.lo unitcaptive.o: $(srcdir)/testcode/unitcaptive.c config.h $(srcdir)/testcode/unitmain.h \
  $(srcdir)/services/captive.h $(srcdir)/services/modstack.h $(srcdir)/util/module.h \
- $(srcdir)/util/locks.h \
+ $(srcdir)/util/locks.h $(srcdir)/util/data/msgreply.h $(srcdir)/util/storage/lruhash.h \
+ $(srcdir)/util/data/msgparse.h $(srcdir)/util/data/packed_rrset.h $(srcdir)/sldns/pkthdr.h \
+ $(srcdir)/sldns/rrdef.h $(srcdir)/util/random.h \
  $(srcdir)/util/log.h $(srcdir)/util/net_help.h $(srcdir)/util/regional.h \
  $(srcdir)/iterator/iter_delegpt.h
 unitcacherefresh.lo unitcacherefresh.o: $(srcdir)/testcode/unitcacherefresh.c config.h \
@@ -1604,6 +1608,8 @@ unbound.lo unbound.o: $(srcdir)/daemon/unbound.c config.h $(srcdir)/util/log.h $
  $(srcdir)/daemon/stats.h $(srcdir)/util/timehist.h $(srcdir)/libunbound/unbound.h $(srcdir)/respip/respip.h \
  $(srcdir)/util/net_help.h $(srcdir)/util/random.h $(srcdir)/util/ub_event.h
 worker.lo worker.o: $(srcdir)/daemon/worker.c $(srcdir)/services/captive.h config.h $(srcdir)/services/cache_refresh.h $(srcdir)/util/log.h $(srcdir)/util/net_help.h \
+ $(srcdir)/iterator/iterator.h $(srcdir)/iterator/iter_donotq.h $(srcdir)/validator/val_kcache.h \
+ $(srcdir)/validator/val_kentry.h $(srcdir)/cachedb/cachedb.h \
  $(srcdir)/adblock/adblock.h \
  $(srcdir)/util/random.h $(srcdir)/daemon/worker.h $(srcdir)/libunbound/worker.h $(srcdir)/sldns/sbuffer.h \
  $(srcdir)/util/data/packed_rrset.h $(srcdir)/util/storage/lruhash.h $(srcdir)/util/locks.h \
@@ -1647,6 +1653,8 @@ testpkts.lo testpkts.o: $(srcdir)/testcode/testpkts.c config.h $(srcdir)/testcod
  $(srcdir)/util/net_help.h $(srcdir)/util/log.h $(srcdir)/util/random.h $(srcdir)/sldns/sbuffer.h $(srcdir)/sldns/rrdef.h \
  $(srcdir)/sldns/pkthdr.h $(srcdir)/sldns/str2wire.h $(srcdir)/sldns/wire2str.h
 worker.lo worker.o: $(srcdir)/daemon/worker.c $(srcdir)/services/captive.h config.h $(srcdir)/services/cache_refresh.h $(srcdir)/util/log.h $(srcdir)/util/net_help.h \
+ $(srcdir)/iterator/iterator.h $(srcdir)/iterator/iter_donotq.h $(srcdir)/validator/val_kcache.h \
+ $(srcdir)/validator/val_kentry.h $(srcdir)/cachedb/cachedb.h \
  $(srcdir)/util/random.h $(srcdir)/daemon/worker.h $(srcdir)/libunbound/worker.h $(srcdir)/sldns/sbuffer.h \
  $(srcdir)/util/data/packed_rrset.h $(srcdir)/util/storage/lruhash.h $(srcdir)/util/locks.h \
  $(srcdir)/util/netevent.h $(srcdir)/dnscrypt/dnscrypt.h  \

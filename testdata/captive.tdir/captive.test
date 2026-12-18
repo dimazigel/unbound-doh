@@ -139,7 +139,7 @@ echo "> wrong arguments are refused"
 for a in "0 127.0.0.1" "601 127.0.0.1" "60 resolver.example.com" "60 0.0.0.0" \
 	"60 192.0.2.1#dns.example.com" "60" "on" "60 192.0.2.1@0" \
 	"60 192.0.2.1@70000" "60 198.51.100.53" "60 192.0.2.1 198.51.100.53" \
-	"60 fe80::1%nosuchif9" "60 fe80::1"; do
+	"60 fe80::1%nosuchif9" "60 fe80::1" "60 fe80::1%99999"; do
 	uc captive $a
 	grep "^error" uc.out >/dev/null || fail "captive $a accepted: `cat uc.out`"
 done

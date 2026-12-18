@@ -1,0 +1,20 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	minimal-responses: no
+	prefetch: no
+	do-ip4: no
+forward-zone:
+	name: "."
+	forward-addr: 2001:db8::1
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: with do-ip4 no (and no NAT64) an IPv4 address, which the iterator would not send to, is refused
+
+STEP 1 CAPTIVE 60 192.0.2.53
+STEP 2 CHECK_CAPTIVE captive: off
+STEP 3 CAPTIVE 60 2001:db8::53 192.0.2.53
+STEP 4 CHECK_CAPTIVE captive: off
+STEP 5 CAPTIVE 60 2001:db8::53
+STEP 6 CHECK_CAPTIVE captive: on 2001:db8::53, 60 s left, 0 asked, 0 held
+SCENARIO_END

@@ -708,9 +708,11 @@ address \fB\(aq%interface\(aq\fP\&.
 Host names and \fB\(aq#tls\-auth\-name\(aq\fP are refused, and so are the
 unspecified and multicast addresses, an address on the do\-not\-query list
 (\fBdo\-not\-query\-address:\fP, and while \fBdo\-not\-query\-localhost:\fP is
-\fIyes\fP also loopback, 0.0.0.0/8, :: and IPv4\-mapped IPv6), and a
-link\-local IPv6 address without a known \fB\(aq%interface\(aq\fP (an unknown
-interface name would be taken as none).
+\fIyes\fP also loopback, 0.0.0.0/8, :: and IPv4\-mapped IPv6), an address
+of a family the iterator does not use (IPv6 with \fBdo\-ip6:\fP \fIno\fP, IPv4
+with \fBdo\-ip4:\fP \fIno\fP unless \fBdo\-nat64:\fP is \fIyes\fP), and a link\-local
+IPv6 address whose \fB\(aq%interface\(aq\fP is not the name or the number of an
+interface the host has.
 Other addresses than those in effect replace them.
 When nobody renews the lease, cafe mode ends by itself; the same command
 after that enters it again.
@@ -751,8 +753,10 @@ forward or stub zone covers the name, or only one with the same servers
 as the root.
 The answer goes to the client only: nothing of it is stored in any
 cache, it is not validated (no AD bit), its TTLs are at most 10 seconds,
-and private addresses (\fBprivate\-address:\fP) stay in it; only loopback
-and unspecified addresses are removed, also as IPv4\-mapped IPv6.
+and private addresses (\fBprivate\-address:\fP) stay in its A and AAAA
+records (the address hints of SVCB and HTTPS records are filtered as
+always); only loopback and unspecified addresses are removed, also as
+IPv4\-mapped IPv6.
 When that resolver does not answer, nobody else is asked: SERVFAIL.
 It is asked in plain DNS, also with \fBtls\-upstream:\fP \fIyes\fP\&.
 A CNAME in its answer is followed under the same rules.

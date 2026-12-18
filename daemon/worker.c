@@ -2515,13 +2515,15 @@ void worker_flush_bogus(struct worker* worker, int remcachedb,
 	if(num_keys) *num_keys = inf.num_keys;
 }
 
-/** cafe mode: the first address the iterator would not send to, because
- * it is on the do-not-query list (do-not-query-address, and with
- * do-not-query-localhost: yes also loopback, 0.0.0.0/8, :: and IPv4-mapped
- * IPv6). The iterator lets an address of the NAT64 prefix through the list;
- * the command does not. Returns 0 and the error text if there is one */
+/** cafe mode: the first address the iterator would not send to, as
+ * iter_filter_unsuitable decides: it is on the do-not-query list
+ * (do-not-query-address, and with do-not-query-localhost: yes also
+ * loopback, 0.0.0.0/8, :: and IPv4-mapped IPv6), or its address family is
+ * off (do-ip6: no; do-ip4: no without NAT64). The iterator lets an address
+ * of the NAT64 prefix through the list; the command does not. Returns 0
+ * and the error text if there is one */
 static int
-worker_captive_donotq(struct worker* worker, struct captive_args* a,
+worker_captive_unsuitable(struct worker* worker, struct captive_args* a,
 	char* err, size_t errlen)
 {
 	int m = modstack_find(&worker->env.mesh->mods, "iterator"), i;
@@ -2531,11 +2533,19 @@ worker_captive_donotq(struct worker* worker, struct captive_args* a,
 		return 1;
 	ie = (struct iter_env*)worker->env.modinfo[m];
 	for(i=0; i<a->num; i++) {
+		int ip6 = addr_is_ip6(&a->addr[i], a->addrlen[i]);
 		if(ie->donotq && donotq_lookup(ie->donotq, &a->addr[i],
 			a->addrlen[i])) {
 			addr_to_str(&a->addr[i], a->addrlen[i], s, sizeof(s));
 			snprintf(err, errlen, "error: address on the "
 				"do-not-query list: %s", s);
+			return 0;
+		}
+		if((ip6 && !ie->supports_ipv6) || (!ip6 &&
+			!ie->supports_ipv4 && !ie->nat64.use_nat64)) {
+			addr_to_str(&a->addr[i], a->addrlen[i], s, sizeof(s));
+			snprintf(err, errlen, "error: address family is off "
+				"(%s: no): %s", ip6?"do-ip6":"do-ip4", s);
 			return 0;
 		}
 	}
@@ -2558,7 +2568,7 @@ int worker_captive_set(struct worker* worker, struct captive_args* a,
 			"the %s module", m);
 		return 0;
 	}
-	if(!worker_captive_donotq(worker, a, err, errlen))
+	if(!worker_captive_unsuitable(worker, a, err, errlen))
 		return 0;
 	/* the hold first: the refreshes in flight are released as aborted
 	 * before the request list goes */

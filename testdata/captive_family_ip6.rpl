@@ -1,0 +1,24 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	minimal-responses: no
+	prefetch: no
+	do-ip6: no
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: with do-ip6 no an IPv6 address, which the iterator would not send to, is refused, and the state does not change
+
+STEP 1 CAPTIVE 60 2001:db8::53
+STEP 2 CHECK_CAPTIVE captive: off
+; also as the second address
+STEP 3 CAPTIVE 60 192.0.2.53 2001:db8::53
+STEP 4 CHECK_CAPTIVE captive: off
+STEP 5 CAPTIVE 60 192.0.2.53
+STEP 6 CHECK_CAPTIVE captive: on 192.0.2.53, 60 s left, 0 asked, 0 held
+; a refused renewal leaves the state as it was
+STEP 7 CAPTIVE 60 2001:db8::53
+STEP 8 CHECK_CAPTIVE captive: on 192.0.2.53, 60 s left, 0 asked, 0 held
+SCENARIO_END

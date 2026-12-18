@@ -112,8 +112,6 @@ struct captive {
 	int on;
 	/** the end of the lease */
 	time_t until;
-	/** when it was entered */
-	time_t since;
 	/** generation: changes when it is entered and when the addresses
 	 * are replaced. A lookup sent to the captive resolver carries it */
 	unsigned int gen;
@@ -179,8 +177,9 @@ void captive_delete(struct captive* c);
 /**
  * Parse the arguments of the captive command.
  * Refuses the unspecified address, multicast, and a link-local IPv6
- * address without a known %interface. An address on the do-not-query list
- * is refused by worker_captive_set.
+ * address without the name or number of an interface the host has. An
+ * address on the do-not-query list, or of a family that is off (do-ip6,
+ * do-ip4), is refused by worker_captive_set.
  * @param str: the arguments, after the command word; changed.
  * @param a: filled in for captive_cmd_set.
  * @param err: the error text for captive_cmd_error.
@@ -221,7 +220,9 @@ int captive_leave(struct captive* c, time_t now);
 /**
  * Whether cafe mode is in effect. Takes the lock, a mutex shared by all
  * threads: the iterator asks at the start of every lookup and before every
- * query it sends, also when the command was never given. With several
+ * query it sends, and the worker for every cache hit that is expired or
+ * not NOERROR (answer_from_cache; with serve-expired every expired hit),
+ * also when the command was never given. With several
  * threads that is contention on one more lock on the path of every lookup
  * (it already takes the forwards and auth zones read locks there). An
  * unlocked read would be a data race.

@@ -47,6 +47,31 @@
 #include "util/log.h"
 #include "util/net_help.h"
 #include "util/regional.h"
+#ifdef HAVE_NET_IF_H
+#include <net/if.h>
+#endif
+#ifdef HAVE_NETIOAPI_H
+#include <netioapi.h>
+#endif
+
+/** the index of the n-th interface of the host (n from 1), 0 if there is
+ * none. Without if_nametoindex the parser does not check the index, and
+ * any number goes */
+static unsigned int
+ll_index(int n)
+{
+#ifdef HAVE_IF_NAMETOINDEX
+	char name[IF_NAMESIZE+1];
+	unsigned int i;
+	for(i=1; i<10000; i++) {
+		if(if_indextoname(i, name) && --n == 0)
+			return i;
+	}
+	return 0;
+#else
+	return (unsigned int)n;
+#endif
+}
 
 /** parse a copy of the arguments */
 static enum captive_cmd
@@ -68,6 +93,10 @@ parse_test(void)
 {
 	struct captive_args a;
 	char s[64];
+#ifdef HAVE_IF_NAMETOINDEX
+	char name[IF_NAMESIZE+1];
+#endif
+	unsigned int i1 = ll_index(1);
 	unit_show_feature("captive command arguments");
 	unit_assert(parse("", &a) == captive_cmd_show);
 	unit_assert(parse("  ", &a) == captive_cmd_show);
@@ -117,15 +146,34 @@ parse_test(void)
 	unit_assert(parse("60 2001:db8::1@5353", &a) == captive_cmd_set);
 	unit_assert(ntohs(((struct sockaddr_in6*)&a.addr[0])->sin6_port) ==
 		5353);
-	unit_assert(parse("60 fe80::1%1@5353", &a) == captive_cmd_set);
-	unit_assert(ntohs(((struct sockaddr_in6*)&a.addr[0])->sin6_port) ==
-		5353);
-	unit_assert(parse("60 fe80::1%1@0", &a) == captive_cmd_error);
+	if(i1) {
+		snprintf(s, sizeof(s), "60 fe80::1%%%u@5353", i1);
+		unit_assert(parse(s, &a) == captive_cmd_set);
+		unit_assert(ntohs(((struct sockaddr_in6*)&a.addr[0])->
+			sin6_port) == 5353);
+		unit_assert(((struct sockaddr_in6*)&a.addr[0])->sin6_scope_id
+			== i1);
+		snprintf(s, sizeof(s), "60 fe80::1%%%u@0", i1);
+		unit_assert(parse(s, &a) == captive_cmd_error);
+#ifdef HAVE_IF_NAMETOINDEX
+		/* the interface by its name */
+		if(if_indextoname(i1, name)) {
+			snprintf(s, sizeof(s), "60 fe80::1%%%s", name);
+			unit_assert(parse(s, &a) == captive_cmd_set);
+			unit_assert(((struct sockaddr_in6*)&a.addr[0])->
+				sin6_scope_id == i1);
+		}
+		/* the number, with text after it or a leading zero, is
+		 * neither the name nor the number of the interface */
+		snprintf(s, sizeof(s), "60 fe80::1%%%uabc", i1);
+		unit_assert(parse(s, &a) == captive_cmd_error);
+		snprintf(s, sizeof(s), "60 fe80::1%%0%u", i1);
+		unit_assert(parse(s, &a) == captive_cmd_error);
+#endif
+	}
 	unit_assert(parse("60 192.0.2.1", &a) == captive_cmd_set);
 	unit_assert(ntohs(((struct sockaddr_in*)&a.addr[0])->sin_port) ==
 		UNBOUND_DNS_PORT);
-	unit_assert(parse("60 fe80::1%lo0", &a) == captive_cmd_set ||
-		parse("60 fe80::1%1", &a) == captive_cmd_set);
 	/* the unspecified address and multicast are never allowed */
 	unit_assert(parse("60 0.0.0.0", &a) == captive_cmd_error);
 	unit_assert(parse("60 ::", &a) == captive_cmd_error);
@@ -136,6 +184,15 @@ parse_test(void)
 	unit_assert(parse("60 fe80::1", &a) == captive_cmd_error);
 	unit_assert(parse("60 fe80::1%nosuchif9", &a) == captive_cmd_error);
 	unit_assert(parse("60 fe80::1%0", &a) == captive_cmd_error);
+#ifdef HAVE_IF_NAMETOINDEX
+	/* an interface number the host does not have */
+	if(!if_indextoname(99999, name)) {
+		unit_assert(parse("60 fe80::1%99999", &a) == captive_cmd_error);
+		unit_assert(parse("60 fe80::1%99999@5353", &a) ==
+			captive_cmd_error);
+	}
+	unit_assert(parse("60 fe80::1%-1", &a) == captive_cmd_error);
+#endif
 	unit_assert(parse("60 febf::1", &a) == captive_cmd_error);
 	unit_assert(parse("60 fec0::1", &a) == captive_cmd_set);
 	/* loopback is left to the do-not-query list of the iterator
@@ -159,6 +216,15 @@ set(struct captive* c, const char* str, time_t now)
 	return captive_set(c, &a, now);
 }
 
+/** set from a string with %u for the interface index */
+static enum captive_change
+set_ll(struct captive* c, const char* fmt, unsigned int idx, time_t now)
+{
+	char buf[128];
+	snprintf(buf, sizeof(buf), fmt, idx);
+	return set(c, buf, now);
+}
+
 /** enter, renew, replace, leave, and the lease */
 static void
 state_test(void)
@@ -166,7 +232,8 @@ state_test(void)
 	struct captive* c = captive_create();
 	time_t now = 100000;
 	unsigned int g0, g1, g2, g;
-	char buf[512];
+	unsigned int i1 = ll_index(1), i2 = ll_index(2);
+	char buf[512], want[128];
 	unit_show_feature("captive enter, renew, replace, leave");
 	unit_assert(c);
 	unit_assert(!captive_active(c, now, &g0));
@@ -229,19 +296,26 @@ state_test(void)
 		captive_renewed);
 	/* the same link-local address on another interface replaces it; the
 	 * scope is printed as a number, in a form the command takes */
-	unit_assert(set(c, "60 fe80::1%1@5353", now+213) == captive_replaced);
-	unit_assert(captive_active(c, now+213, &g2));
-	captive_status(c, now+213, buf, sizeof(buf));
-	unit_assert(strcmp(buf, "captive: on fe80::1%1@5353, 60 s left, "
-		"0 asked, 0 held") == 0);
-	unit_assert(set(c, "60 fe80::1%2@5353", now+214) == captive_replaced);
-	unit_assert(captive_active(c, now+214, &g) && g != g2);
-	g2 = g;
-	unit_assert(set(c, "60 fe80::1%2@5353", now+215) == captive_renewed);
-	unit_assert(captive_active(c, now+215, &g) && g == g2);
-	captive_status(c, now+215, buf, sizeof(buf));
-	unit_assert(strcmp(buf, "captive: on fe80::1%2@5353, 60 s left, "
-		"0 asked, 0 held") == 0);
+	if(i1 && i2) {
+		unit_assert(set_ll(c, "60 fe80::1%%%u@5353", i1, now+213) ==
+			captive_replaced);
+		unit_assert(captive_active(c, now+213, &g2));
+		captive_status(c, now+213, buf, sizeof(buf));
+		snprintf(want, sizeof(want), "captive: on fe80::1%%%u@5353, "
+			"60 s left, 0 asked, 0 held", i1);
+		unit_assert(strcmp(buf, want) == 0);
+		unit_assert(set_ll(c, "60 fe80::1%%%u@5353", i2, now+214) ==
+			captive_replaced);
+		unit_assert(captive_active(c, now+214, &g) && g != g2);
+		g2 = g;
+		unit_assert(set_ll(c, "60 fe80::1%%%u@5353", i2, now+215) ==
+			captive_renewed);
+		unit_assert(captive_active(c, now+215, &g) && g == g2);
+		captive_status(c, now+215, buf, sizeof(buf));
+		snprintf(want, sizeof(want), "captive: on fe80::1%%%u@5353, "
+			"60 s left, 0 asked, 0 held", i2);
+		unit_assert(strcmp(buf, want) == 0);
+	}
 
 	/* leave */
 	unit_assert(captive_leave(c, now+220) == 1);

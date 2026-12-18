@@ -668,9 +668,11 @@ There are several commands that the server understands.
     Host names and ``'#tls-auth-name'`` are refused, and so are the
     unspecified and multicast addresses, an address on the do-not-query list
     (**do-not-query-address:**, and while **do-not-query-localhost:** is
-    *yes* also loopback, 0.0.0.0/8, :: and IPv4-mapped IPv6), and a
-    link-local IPv6 address without a known ``'%interface'`` (an unknown
-    interface name would be taken as none).
+    *yes* also loopback, 0.0.0.0/8, :: and IPv4-mapped IPv6), an address
+    of a family the iterator does not use (IPv6 with **do-ip6:** *no*, IPv4
+    with **do-ip4:** *no* unless **do-nat64:** is *yes*), and a link-local
+    IPv6 address whose ``'%interface'`` is not the name or the number of an
+    interface the host has.
     Other addresses than those in effect replace them.
     When nobody renews the lease, cafe mode ends by itself; the same command
     after that enters it again.
@@ -711,8 +713,10 @@ There are several commands that the server understands.
     as the root.
     The answer goes to the client only: nothing of it is stored in any
     cache, it is not validated (no AD bit), its TTLs are at most 10 seconds,
-    and private addresses (**private-address:**) stay in it; only loopback
-    and unspecified addresses are removed, also as IPv4-mapped IPv6.
+    and private addresses (**private-address:**) stay in its A and AAAA
+    records (the address hints of SVCB and HTTPS records are filtered as
+    always); only loopback and unspecified addresses are removed, also as
+    IPv4-mapped IPv6.
     When that resolver does not answer, nobody else is asked: SERVFAIL.
     It is asked in plain DNS, also with **tls-upstream:** *yes*.
     A CNAME in its answer is followed under the same rules.

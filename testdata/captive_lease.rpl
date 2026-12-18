@@ -328,4 +328,39 @@ ENTRY_BEGIN
 		alias.example. IN A
 ENTRY_END
 STEP 81 CHECK_NO_OUT_QUERY
+; a CNAME from the old resolver after the addresses were replaced, while
+; the state is still on, is not followed: the lookup ends in SERVFAIL and
+; sends nothing to the new resolver
+STEP 85 CAPTIVE 60 192.0.2.53
+STEP 86 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		c.example. IN A
+ENTRY_END
+STEP 87 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		c.example. IN A
+ENTRY_END
+STEP 88 CAPTIVE 60 192.0.2.54
+STEP 89 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		c.example. IN A
+	SECTION ANSWER
+		c.example. 60 IN CNAME t.example.
+ENTRY_END
+STEP 90 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		c.example. IN A
+ENTRY_END
+STEP 91 CHECK_NO_OUT_QUERY
 SCENARIO_END

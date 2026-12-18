@@ -210,7 +210,8 @@ struct captive_args;
  * way to the upstream servers (other threads end theirs at their next
  * send). Refused, with nothing changed, when the module stack has a
  * module cafe mode does not support (captive_unsupported_module), or an
- * address is on the iterator's do-not-query list.
+ * address the iterator would not send to: on its do-not-query list, or of
+ * an address family that is off (do-ip6: no, do-ip4: no without NAT64).
  * @param worker: the worker of the control connection.
  * @param a: the parsed arguments.
  * @param err: the error text when refused.
