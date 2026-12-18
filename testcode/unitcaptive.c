@@ -316,10 +316,20 @@ state_test(void)
 	captive_status(c, now+210, buf, sizeof(buf));
 	unit_assert(strcmp(buf, "captive: on 192.0.2.1 198.51.100.1@5353, "
 		"60 s left, 0 asked, 0 held") == 0);
-	/* the same set in another order is another list */
+	/* the same set in another order renews: the same generation, the
+	 * new order is shown */
 	unit_assert(set(c, "60 198.51.100.1@5353 192.0.2.1", now+211) ==
+		captive_renewed);
+	unit_assert(captive_active(c, now+211, &g) && g == g2);
+	captive_status(c, now+211, buf, sizeof(buf));
+	unit_assert(strcmp(buf, "captive: on 198.51.100.1@5353 192.0.2.1, "
+		"60 s left, 0 asked, 0 held") == 0);
+	/* an address twice is not the set of two others */
+	unit_assert(set(c, "60 192.0.2.1 192.0.2.1", now+212) ==
 		captive_replaced);
-	unit_assert(captive_active(c, now+211, &g) && g != g2);
+	unit_assert(captive_active(c, now+212, &g) && g != g2);
+	unit_assert(set(c, "60 192.0.2.1 198.51.100.1@5353", now+212) ==
+		captive_replaced);
 	unit_assert(set(c, "60 198.51.100.1@5353 192.0.2.1", now+212) ==
 		captive_renewed);
 	/* the same link-local address on another interface replaces it; the

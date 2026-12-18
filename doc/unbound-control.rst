@@ -663,8 +663,9 @@ There are several commands that the server understands.
     With *secs* (1 to 600) and one to four IPv4 or IPv6 addresses of the
     network's resolver, cafe mode is entered, or its lease renewed, for
     *secs* seconds.
-    An address may carry ``'@port'`` (1 to 65535), and a link-local IPv6
-    address ``'%interface'`` (any other address with one is refused).
+    An address may carry ``'@port'`` (1 to 65535); a link-local IPv6
+    address must carry ``'%interface'`` (any other address with one is
+    refused).
     Host names and ``'#tls-auth-name'`` are refused, and so are the
     unspecified, multicast and broadcast addresses (also as IPv4-mapped
     IPv6), an address on the do-not-query list
@@ -674,7 +675,8 @@ There are several commands that the server understands.
     with **do-ip4:** *no* unless **do-nat64:** is *yes*), and a link-local
     IPv6 address whose ``'%interface'`` is not the name or the number of an
     interface the host has.
-    Other addresses than those in effect replace them.
+    Other addresses than those in effect replace them; the same addresses
+    in another order renew the lease.
     When nobody renews the lease, cafe mode ends by itself; the same command
     after that enters it again.
     Entering drops the queries that the thread of the command works on, as

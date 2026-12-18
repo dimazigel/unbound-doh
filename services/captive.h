@@ -160,7 +160,8 @@ enum captive_cmd {
 enum captive_change {
 	/** it was off and is on now, with a new generation */
 	captive_entered = 0,
-	/** it was on with the same addresses: the lease is renewed */
+	/** it was on with the same addresses, in any order: the lease is
+	 * renewed, the new order kept */
 	captive_renewed,
 	/** it was on with other addresses: they are replaced, with a new
 	 * generation */

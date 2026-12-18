@@ -280,8 +280,23 @@ captive_on_locked(struct captive* c, time_t now)
 	return c->on && now < c->until;
 }
 
-/** the addresses are those of the state, in the same order, also the
- * scope of a link-local IPv6 address. Lock held */
+/** the address is in the list, also with the scope of a link-local IPv6
+ * address */
+static int
+captive_has_addr(struct sockaddr_storage* list, socklen_t* lens, int num,
+	struct sockaddr_storage* addr, socklen_t len)
+{
+	int i;
+	for(i=0; i<num; i++) {
+		if(sockaddr_cmp_scopeid(&list[i], lens[i], addr, len) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+/** the addresses are those of the state, in any order: the list of the
+ * operating system may come in another order at the next renewal. Lock
+ * held */
 static int
 captive_same_addrs(struct captive* c, struct captive_args* a)
 {
@@ -289,8 +304,10 @@ captive_same_addrs(struct captive* c, struct captive_args* a)
 	if(c->num != a->num)
 		return 0;
 	for(i=0; i<a->num; i++) {
-		if(sockaddr_cmp_scopeid(&c->addr[i], c->addrlen[i],
-			&a->addr[i], a->addrlen[i]) != 0)
+		if(!captive_has_addr(c->addr, c->addrlen, c->num,
+			&a->addr[i], a->addrlen[i]) ||
+			!captive_has_addr(a->addr, a->addrlen, a->num,
+			&c->addr[i], c->addrlen[i]))
 			return 0;
 	}
 	return 1;

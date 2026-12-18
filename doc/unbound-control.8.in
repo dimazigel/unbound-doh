@@ -703,8 +703,9 @@ and leaves it after the sign\-in.
 With \fIsecs\fP (1 to 600) and one to four IPv4 or IPv6 addresses of the
 network\(aqs resolver, cafe mode is entered, or its lease renewed, for
 \fIsecs\fP seconds.
-An address may carry \fB\(aq@port\(aq\fP (1 to 65535), and a link\-local IPv6
-address \fB\(aq%interface\(aq\fP (any other address with one is refused).
+An address may carry \fB\(aq@port\(aq\fP (1 to 65535); a link\-local IPv6
+address must carry \fB\(aq%interface\(aq\fP (any other address with one is
+refused).
 Host names and \fB\(aq#tls\-auth\-name\(aq\fP are refused, and so are the
 unspecified, multicast and broadcast addresses (also as IPv4\-mapped
 IPv6), an address on the do\-not\-query list
@@ -714,7 +715,8 @@ of a family the iterator does not use (IPv6 with \fBdo\-ip6:\fP \fIno\fP, IPv4
 with \fBdo\-ip4:\fP \fIno\fP unless \fBdo\-nat64:\fP is \fIyes\fP), and a link\-local
 IPv6 address whose \fB\(aq%interface\(aq\fP is not the name or the number of an
 interface the host has.
-Other addresses than those in effect replace them.
+Other addresses than those in effect replace them; the same addresses
+in another order renew the lease.
 When nobody renews the lease, cafe mode ends by itself; the same command
 after that enters it again.
 Entering drops the queries that the thread of the command works on, as
