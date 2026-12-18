@@ -66,6 +66,7 @@
 #include "services/authzone.h"
 #include "adblock/adblock.h"
 #include "services/cache_refresh.h"
+#include "services/captive.h"
 #include "libunbound/worker.h"
 #include "services/listen_dnsport.h"
 #include "util/timeval_func.h"
@@ -488,6 +489,28 @@ mesh_refresh_demand(struct mesh_state* s)
 	s->s.refresh_until = 0;
 }
 
+/** cafe mode (unbound-control captive): whether a lookup was decided by
+ * the iterator under another state of cafe mode (before it was entered,
+ * left, its lease ran out or its resolver changed). A client's question
+ * does not join it: it gets a new lookup of its own, made unique so that
+ * it is not found instead of the old one; the old one is not touched and
+ * goes on for those that wait on it (its key orders the mesh's trees and
+ * those of its subqueries and the lookups it serves, so it is not changed).
+ * @param mesh: the mesh area.
+ * @param s: the lookup found for the question, or NULL.
+ * @return true if s is not joined. */
+static int
+mesh_captive_stale(struct mesh_area* mesh, struct mesh_state* s)
+{
+	if(!s || !s->s.captive_epoch || !mesh->env->captive ||
+		s->s.captive_epoch == captive_epoch(mesh->env->captive,
+		*mesh->env->now))
+		return 0;
+	verbose(VERB_ALGO, "captive: a lookup under another state is not "
+		"joined");
+	return 1;
+}
+
 void mesh_new_client(struct mesh_area* mesh, struct query_info* qinfo,
 	struct respip_client_info* cinfo, uint16_t qflags,
 	struct edns_data* edns, struct comm_reply* rep, uint16_t qid,
@@ -523,8 +546,13 @@ void mesh_new_client(struct mesh_area* mesh, struct query_info* qinfo,
 		comm_point_send_reply(rep);
 		return;
 	}
-	if(!unique)
+	if(!unique) {
 		s = mesh_area_find(mesh, cinfo, qinfo, mesh_flags, 0, 0);
+		if(mesh_captive_stale(mesh, s)) {
+			s = NULL;
+			unique = 1;
+		}
+	}
 	mesh_refresh_demand(s);
 	/* does this create a new reply state? */
 	if(!s || s->list_select == mesh_no_list) {
@@ -592,10 +620,6 @@ void mesh_new_client(struct mesh_area* mesh, struct query_info* qinfo,
 		if(unique)
 			mesh_state_make_unique(s);
 		s->s.rpz_passthru = rpz_passthru;
-		/* cafe mode: a client's question may go to the captive
-		 * resolver; one that joins another lookup does not change it */
-		if((qflags&BIT_RD))
-			s->s.captive_ok = 1;
 		/* copy the edns options we got from the front */
 		if(edns->opt_list_in) {
 			s->s.edns_opts_front_in = edns_opt_copy_region(edns->opt_list_in,
@@ -634,6 +658,13 @@ void mesh_new_client(struct mesh_area* mesh, struct query_info* qinfo,
 		goto servfail_mem;
 	}
 	added_reply_without_accounting = 1;
+	/* cafe mode: a client's question may go to the captive resolver,
+	 * also when it joins a lookup that another started (a prefetch, a
+	 * callback, a subquery) before cafe mode began: that lookup starts
+	 * over at its next send and asks it for the client. Under cafe mode
+	 * a lookup without it was held and ended at once */
+	if((qflags&BIT_RD))
+		s->s.captive_ok = 1;
 	if(rep->c->tcp_req_info) {
 		if(!tcp_req_info_add_meshstate(rep->c->tcp_req_info, mesh, s)) {
 			log_err("mesh_new_client: out of memory add tcpreqinfo");
@@ -734,8 +765,13 @@ mesh_new_callback(struct mesh_area* mesh, struct query_info* qinfo,
 	int added = 0;
 	struct mesh_cb* add_cb = NULL;
 	uint16_t mesh_flags = qflags&(BIT_RD|BIT_CD);
-	if(!unique)
+	if(!unique) {
 		s = mesh_area_find(mesh, NULL, qinfo, mesh_flags, 0, 0);
+		if(mesh_captive_stale(mesh, s)) {
+			s = NULL;
+			unique = 1;
+		}
+	}
 	mesh_refresh_demand(s);
 
 	/* there are no limits on the number of callbacks */

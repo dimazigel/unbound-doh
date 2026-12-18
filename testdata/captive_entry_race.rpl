@@ -1,0 +1,96 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	outbound-msg-retry: 1
+	; the lookups below wait longer than 1900 ms; their replies are not
+	; dropped for it
+	discard-timeout: 0
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: a question asked again after cafe mode began, while the first lookup still waits on the upstream (another thread), goes to the captive resolver at once; the first one asks it at its next send
+; The operating system asks for the sign-in host while the upstream cannot
+; be reached, cafe mode is entered, and it asks again. On the thread of the
+; command entering drops the first lookup (captive_inflight.rpl); here it
+; is on another thread, and stays.
+STEP 1 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		signin.example.com. IN A
+ENTRY_END
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		signin.example.com. IN A
+ENTRY_END
+STEP 3 CAPTIVE_STATE 300 192.0.2.53
+; the repeat does not join the lookup of the normal state
+STEP 4 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		signin.example.com. IN A
+ENTRY_END
+STEP 5 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		signin.example.com. IN A
+ENTRY_END
+STEP 6 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		signin.example.com. IN A
+	SECTION ANSWER
+		signin.example.com. 60 IN A 203.0.113.80
+ENTRY_END
+STEP 7 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		signin.example.com. IN A
+	SECTION ANSWER
+		signin.example.com. 10 IN A 203.0.113.80
+ENTRY_END
+; the first lookup's query to the upstream times out: it is not sent again
+; there, and not ended as a SERVFAIL: it starts over under cafe mode
+STEP 8 TIMEOUT
+STEP 9 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		signin.example.com. IN A
+ENTRY_END
+STEP 10 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		signin.example.com. IN A
+	SECTION ANSWER
+		signin.example.com. 60 IN A 203.0.113.80
+ENTRY_END
+STEP 11 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		signin.example.com. IN A
+	SECTION ANSWER
+		signin.example.com. 10 IN A 203.0.113.80
+ENTRY_END
+STEP 12 CHECK_NO_OUT_QUERY
+STEP 13 CHECK_CAPTIVE captive: on 192.0.2.53, 300 s left, 2 asked, 0 held
+SCENARIO_END

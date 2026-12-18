@@ -1389,9 +1389,10 @@ forward_request(struct module_qstate* qstate, struct iter_qstate* iq)
  * whatever its fallback-enabled says: the name is a miss as any other, for the
  * captive resolver or held. A stub zone is not looked at: under a root mirror
  * a name of a stub that the mirror answers goes the normal way and ends at its
- * send (iter_captive_fits), SERVFAIL as held, not counted. The zone is read
- * again when the lookup uses it; a zone that changes in between is a race the
- * send check of iter_captive_fits ends.
+ * send (iter_captive_fits, the state unchanged), SERVFAIL as held, not counted
+ * and not stored. The zone is read again when the lookup uses it; a zone that
+ * changes in between is a race the send check of iter_captive_fits ends the
+ * same way.
  * @param qstate: query state.
  * @param iq: iterator query state, its qchase is the name.
  * @return 1 if the zone answers the name */
@@ -1457,13 +1458,13 @@ iter_captive_authzone(struct module_qstate* qstate, struct iter_qstate* iq)
  * default upstream: such a question goes to the captive resolver. Every
  * other lookup without a cached answer is held. A lookup that asked the
  * captive resolver under another generation, or before the state ended,
- * stops.
+ * starts over. The state of the decision is noted (captive_epoch).
  * @param qstate: query state.
  * @param iq: iterator query state.
  * @param msg: the cached answer, or NULL; set to NULL if it is no answer.
  * @return 0 to go on as in the normal state, 1 if the lookup goes to the
  *	captive resolver (iq->dp is set), 2 for SERVFAIL: nothing is sent and
- *	nothing is stored.
+ *	nothing is stored, 3 to start over (iter_captive_restart).
  */
 static int
 iter_captive_init(struct module_qstate* qstate, struct iter_qstate* iq,
@@ -1474,10 +1475,9 @@ iter_captive_init(struct module_qstate* qstate, struct iter_qstate* iq,
 	unsigned int gen = 0;
 	int on = captive_active(c, now, &gen), client, rc = 0;
 	struct delegpt* dp;
-	if(qstate->captive_used && (!on || gen != qstate->captive_gen)) {
-		errinf(qstate, "cafe mode ended or its resolver changed");
-		return 2;
-	}
+	if(qstate->captive_used && (!on || gen != qstate->captive_gen))
+		return 3;
+	qstate->captive_epoch = CAPTIVE_EPOCH(on, gen);
 	if(!on || iter_captive_authzone(qstate, iq))
 		return 0;
 	if(*msg) {
@@ -1505,6 +1505,8 @@ iter_captive_init(struct module_qstate* qstate, struct iter_qstate* iq,
 		errinf(qstate, "cafe mode ended, or malloc failure");
 		return 2;
 	}
+	/* the addresses may have been replaced since captive_active */
+	qstate->captive_epoch = CAPTIVE_EPOCH(1, gen);
 	iq->dp = dp;
 	iq->captive_dp = dp;
 	iq->chase_flags |= BIT_RD;
@@ -1520,17 +1522,112 @@ iter_captive_init(struct module_qstate* qstate, struct iter_qstate* iq,
 
 /** cafe mode: whether a lookup may send a query. One that asked the
  * captive resolver needs the state on with its generation, and sends only
- * to the captive resolver; any other one needs the state off */
+ * to the captive resolver; any other one needs the state off.
+ * @return 1 if it fits; 0 if the state changed since the iterator decided
+ *	where the lookup goes (captive_epoch): it starts over; -1 if it asked
+ *	the captive resolver and would send elsewhere; -2 if it took the
+ *	normal way under the state on (an auth zone answered the name at the
+ *	decision) and would send: the same state gives the same decision,
+ *	so it does not start over. */
 static int
 iter_captive_fits(struct module_qstate* qstate, struct iter_qstate* iq)
 {
 	unsigned int gen = 0;
 	int on = captive_active(qstate->env->captive, *qstate->env->now,
 		&gen);
+	if(qstate->captive_used) {
+		if(!on || gen != qstate->captive_gen)
+			return 0;
+		return iq->dp == iq->captive_dp ? 1 : -1;
+	}
+	if(!on)
+		return 1;
+	return qstate->captive_epoch == CAPTIVE_EPOCH(on, gen) ? -2 : 0;
+}
+
+/** cafe mode: the lookup does not fit the state any more: cafe mode was
+ * entered, left, its lease ran out or its resolver changed while it was
+ * under way. It starts over with its question, as a new lookup would, and
+ * the iterator decides again where it goes; the clients that wait on it
+ * get that answer, not a SERVFAIL. Its queries under way are let go, their
+ * replies are not taken; what it found is left out (the upstream's part is
+ * in the cache, the captive resolver's is not kept). It counts as a query
+ * restart: a state that keeps changing ends it in SERVFAIL, not stored (it
+ * is no failure of the name).
+ * @param qstate: query state.
+ * @param iq: iterator query state.
+ * @param id: module id.
+ * @return true, go on in INIT_REQUEST_STATE; false at the limit. */
+static int
+iter_captive_restart(struct module_qstate* qstate, struct iter_qstate* iq,
+	int id)
+{
+	verbose(VERB_ALGO, "captive: the lookup does not fit the state, it "
+		"starts over");
 	if(qstate->captive_used)
-		return on && gen == qstate->captive_gen &&
-			iq->dp == iq->captive_dp;
-	return !on;
+		qstate->no_cache_store = 0;
+	qstate->captive_used = 0;
+	qstate->captive_gen = 0;
+	iq->captive_dp = NULL;
+	iq->captive_tried = 0;
+	iq->captive_left = 0;
+	iq->qchase = qstate->qinfo;
+	iq->chase_flags = qstate->query_flags;
+	iq->an_prepend_list = NULL;
+	iq->an_prepend_last = NULL;
+	iq->ns_prepend_list = NULL;
+	iq->ns_prepend_last = NULL;
+	iq->response = NULL;
+	iq->deleg_msg = NULL;
+	iq->dp = NULL;
+	iq->chase_to_rd = 0;
+	/* a 0x20 fallback under way: its replies came under the old state */
+	iq->caps_fallback = 0;
+	iq->caps_server = 0;
+	iq->caps_reply = NULL;
+	iq->caps_response = NULL;
+	iq->dsns_point = NULL;
+	iq->dsns_count = 0;
+	iq->store_parent_NS = NULL;
+	iq->query_for_pside_glue = 0;
+	iq->pside_glue = NULL;
+	/* the cache refresher's probe of a dead name is not one query any
+	 * more: the rest is an ordinary lookup, as after a referral */
+	iq->empty_nodata_found = 0;
+	qstate->refresh_allow_probe = refresh_probe_none;
+	/* for the cache refresher it is a first hop again: a forward-first
+	 * fallback is over (it was told when it began), and the queries
+	 * let go below are not counted as asked; a reply or an answer of
+	 * the zone's servers before (refresh_replied, refresh_answered)
+	 * stays true */
+	qstate->refresh_fallback = 0;
+	qstate->refresh_asked = 0;
+	iq->auth_zone_response = 0;
+	iq->refetch_glue = 0;
+	iq->wait_priming_stub = 0;
+	iq->dnssec_expected = 0;
+	iq->dnssec_lame_query = 0;
+	iq->timeout_count = 0;
+	iq->minimise_count = 0;
+	memset(&iq->qinfo_out, 0, sizeof(iq->qinfo_out));
+	iq->query_restart_count++;
+	iq->sent_count = 0;
+	iq->dp_target_count = 0;
+	if(qstate->env->cfg->qname_minimisation)
+		iq->minimisation_state = INIT_MINIMISE_STATE;
+	else	iq->minimisation_state = DONOT_MINIMISE_STATE;
+	outbound_list_clear(&iq->outlist);
+	iq->num_current_queries = 0;
+	fptr_ok(fptr_whitelist_modenv_detach_subs(qstate->env->detach_subs));
+	(*qstate->env->detach_subs)(qstate);
+	iq->num_target_queries = 0;
+	if(iq->query_restart_count > ((struct iter_env*)qstate->env->modinfo[
+		id])->max_query_restarts) {
+		errinf(qstate, "cafe mode kept changing, the limit of query "
+			"restarts");
+		return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
+	}
+	return next_state(iq, INIT_REQUEST_STATE);
 }
 
 /** cafe mode: the TTLs of an answer from the captive resolver are capped.
@@ -1728,6 +1825,8 @@ processInitRequest(struct module_qstate* qstate, struct iter_qstate* iq,
 	}
 	if(qstate->env->captive) {
 		int r = iter_captive_init(qstate, iq, &msg);
+		if(r == 3)
+			return iter_captive_restart(qstate, iq, id);
 		if(r == 2)
 			return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
 		if(r == 1)
@@ -2364,7 +2463,16 @@ processLastResort(struct module_qstate* qstate, struct iter_qstate* iq,
 
 	if(qstate->captive_used) {
 		/* cafe mode: nobody but the captive resolver is asked */
-		errinf(qstate, "the captive resolver did not answer");
+		if(iq->captive_tried && !iq->captive_left) {
+			/* queries were sent, and none left the host: no
+			 * route yet, as just after joining the network. No
+			 * reply: the client asks again, where it would keep
+			 * a SERVFAIL. When nothing was sent (the addresses
+			 * are in backoff in the infra cache), SERVFAIL */
+			errinf(qstate, "the captive resolver could not be "
+				"reached, no reply");
+			qstate->is_drop = 1;
+		} else	errinf(qstate, "the captive resolver did not answer");
 		return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
 	}
 
@@ -2850,6 +2958,7 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 	int sq_was_ratelimited = 0;
 	int can_do_promisc = 0;
 	int refresh_probe;
+	int fits;
 
 	/* NOTE: a request will encounter this state for each target it
 	 * needs to send a query to. That is, at least one per referral,
@@ -3330,13 +3439,26 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 		}
 	}
 
-	if(qstate->env->captive && !iter_captive_fits(qstate, iq)) {
+	if(qstate->env->captive && (fits = iter_captive_fits(qstate, iq))
+		!= 1) {
+		if(fits == -1) {
+			/* nobody but the captive resolver is asked */
+			errinf(qstate, "the captive resolver sent the lookup "
+				"elsewhere, nothing sent");
+			return error_response(qstate, id,
+				LDNS_RCODE_SERVFAIL);
+		}
+		if(fits == -2) {
+			/* not stored: it is no answer of the normal state */
+			errinf(qstate, "held in cafe mode, nothing sent");
+			verbose(VERB_ALGO, "captive: the lookup does not fit "
+				"the state, nothing sent");
+			return error_response(qstate, id,
+				LDNS_RCODE_SERVFAIL);
+		}
 		/* cafe mode began, ended or changed its resolver: no query
-		 * goes to the old servers */
-		errinf(qstate, "cafe mode changed, nothing sent");
-		verbose(VERB_ALGO, "captive: the lookup does not fit the "
-			"state, nothing sent");
-		return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
+		 * goes to the old servers; the lookup starts over */
+		return iter_captive_restart(qstate, iq, id);
 	}
 	if(qstate->refresh_until && *qstate->env->now >=
 		qstate->refresh_until) {
@@ -3540,6 +3662,8 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 		qstate, &sq_was_ratelimited,
 		&iq->ratelimit_incremented);
 	qstate->refresh_no_backoff = 0;
+	if(qstate->captive_used)
+		iq->captive_tried = 1;
 	if(!outq) {
 		if(sq_was_ratelimited) {
 			lock_basic_lock(&ie->queries_ratelimit_lock);
@@ -4972,6 +5096,10 @@ process_response(struct module_qstate* qstate, struct iter_qstate* iq,
 		iter_refresh_reported(qstate, iq, outbound,
 			event == module_event_reply ||
 			event == module_event_capsfail);
+	if(qstate->captive_used && (event == module_event_reply ||
+		event == module_event_capsfail || (outbound && outbound->qsent &&
+		outnet_serviced_query_sent(outbound->qsent))))
+		iq->captive_left = 1;
 	iq->response = NULL;
 	iq->state = QUERY_RESP_STATE;
 	if(event == module_event_noreply || event == module_event_error) {

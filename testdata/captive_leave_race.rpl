@@ -1,0 +1,160 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	outbound-msg-retry: 1
+	; the lookups below wait longer than 1900 ms; their replies are not
+	; dropped for it
+	discard-timeout: 0
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: a question asked again after cafe mode ended, while the first lookup still waits on the captive resolver, goes to the upstream at once, never to the captive resolver
+STEP 1 CAPTIVE 300 192.0.2.53
+STEP 2 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		signin.example.com. IN A
+ENTRY_END
+STEP 3 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		signin.example.com. IN A
+ENTRY_END
+; left, as another thread sees it: the lookup stays
+STEP 4 CAPTIVE_STATE off
+STEP 5 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		signin.example.com. IN A
+ENTRY_END
+STEP 6 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		signin.example.com. IN A
+ENTRY_END
+STEP 7 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		signin.example.com. IN A
+	SECTION ANSWER
+		signin.example.com. 300 IN A 203.0.113.90
+ENTRY_END
+STEP 8 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		signin.example.com. IN A
+	SECTION ANSWER
+		signin.example.com. 300 IN A 203.0.113.90
+ENTRY_END
+; the query to the captive resolver times out: the lookup starts over in
+; the normal state, and the answer is in the cache now
+STEP 9 TIMEOUT
+STEP 10 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		signin.example.com. IN A
+	SECTION ANSWER
+		signin.example.com. 300 IN A 203.0.113.90
+ENTRY_END
+STEP 11 CHECK_NO_OUT_QUERY
+; a lease that runs out
+STEP 20 CAPTIVE 30 192.0.2.53
+STEP 21 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		lapse.example.com. IN A
+ENTRY_END
+STEP 22 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		lapse.example.com. IN A
+ENTRY_END
+STEP 23 TIME_PASSES ELAPSE 31
+STEP 24 CHECK_CAPTIVE captive: off
+STEP 25 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		lapse.example.com. IN A
+ENTRY_END
+STEP 26 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		lapse.example.com. IN A
+ENTRY_END
+STEP 27 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		lapse.example.com. IN A
+	SECTION ANSWER
+		lapse.example.com. 300 IN A 203.0.113.91
+ENTRY_END
+STEP 28 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		lapse.example.com. IN A
+	SECTION ANSWER
+		lapse.example.com. 300 IN A 203.0.113.91
+ENTRY_END
+; the late reply of the captive resolver answers only the client that
+; waited on it, and is not stored
+STEP 29 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		lapse.example.com. IN A
+	SECTION ANSWER
+		lapse.example.com. 60 IN A 203.0.113.92
+ENTRY_END
+STEP 30 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		lapse.example.com. IN A
+	SECTION ANSWER
+		lapse.example.com. 10 IN A 203.0.113.92
+ENTRY_END
+STEP 31 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		lapse.example.com. IN A
+ENTRY_END
+STEP 32 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		lapse.example.com. IN A
+	SECTION ANSWER
+		lapse.example.com. 300 IN A 203.0.113.91
+ENTRY_END
+STEP 33 CHECK_NO_OUT_QUERY
+SCENARIO_END

@@ -50,7 +50,9 @@
  *     about a name of the default upstream (a cached NODATA is);
  *  3. such a question without a cached answer goes to the captive
  *     resolver: nothing is stored, nothing is validated, TTLs are capped,
- *     private addresses stay, and nobody else is asked;
+ *     private addresses stay, and nobody else is asked. A client's
+ *     question that joined a lookup that something else started (a
+ *     prefetch, a callback, a subquery) makes that lookup one too;
  *  4. every other lookup without a cached answer is held: SERVFAIL,
  *     nothing sent. A validator's DNSKEY or DS fetch is held too: a
  *     cached answer that must be validated again while its key is not
@@ -61,7 +63,31 @@
  *     fails and the zone's retry timer tries again;
  *  6. a lookup sends a query only while it fits the state: one sent to
  *     the captive resolver needs the state on with the generation it was
- *     sent under, any other one needs the state off.
+ *     sent under, any other one needs the state off. One that does not
+ *     fit any more (the state was entered or left on another thread, its
+ *     lease ran out, its addresses were replaced) starts over with its
+ *     question, as a new lookup would, and goes where the state now says;
+ *     each start over counts as a query restart, and at the limit it is
+ *     SERVFAIL, not stored. Only a change of the state since the iterator
+ *     decided (captive_epoch) starts it over: one that the state on sent
+ *     the normal way (an auth zone answered the name at the decision, as
+ *     the root mirror does for a stub zone's name) and that would send is
+ *     SERVFAIL as held, not stored. A captive lookup that would send
+ *     anywhere but the captive resolver is SERVFAIL;
+ *  7. a client's question (mesh_new_client) and a lookup of Unbound's
+ *     own (mesh_new_callback) do not join a lookup that the iterator
+ *     decided under another state (captive_epoch): that lookup is left as
+ *     it is and goes on for those already waiting on it, and the question
+ *     gets a new lookup, made unique, under the state in effect when it
+ *     arrives;
+ *  8. a client's question at the captive resolver that ran out of
+ *     addresses after queries were sent of which none left the host (each
+ *     send failed at once, as with no route just after joining the
+ *     network) gets no reply, not a SERVFAIL that the client would keep:
+ *     it asks again. One whose queries left and were not answered is
+ *     SERVFAIL, and so is one that sent nothing (every address in backoff
+ *     in the infra cache). No reply also skips the mesh's serve-expired
+ *     fallback for that question.
  * An auth zone for upstream (also a root mirror) counts only where it has
  * an authoritative answer, found as in the normal state (with a forward
  * zone, the auth zone of its name); otherwise it is passed over. The
@@ -87,7 +113,27 @@
  * fail it until the zone's retry timer; the state is checked at send, not
  * at reply: a reply to a query sent to the upstream servers before the
  * state began, that arrives on another thread after it began, is handled
- * and stored as in the normal state.
+ * and stored as in the normal state; likewise a late reply of the old
+ * servers answers the clients that waited on that lookup before the state
+ * changed, never a client that asked after it (rule 7); until the old
+ * lookup starts over or ends it is still the one found, so each repeat of
+ * the question gets a new lookup of its own, not one shared with the
+ * repeats before it; a lookup that starts over leaves its queries under
+ * way, their replies are not taken, and if the state keeps changing it
+ * ends in SERVFAIL at the limit of query restarts (not stored); for the
+ * cache refresher a lookup that starts over is a first hop again, but a
+ * reply or an answer of the zone's servers before it stays noted; a
+ * lookup that a client joined and that is also a subquery of another
+ * lookup gives that one the captive resolver's answer, which starts over
+ * at its own next send (rule 6); no reply when nothing
+ * left the host (rule 8) repeats as long as there is no route: a client
+ * then times out instead of getting a quick SERVFAIL, and a lookup whose
+ * sends fail at once for another reason (a refused address) gets no reply
+ * too; the cache refresher and a prefetch can still find a lookup decided
+ * under another state (the refresher does not join one at the captive
+ * resolver, a prefetch is left out), and so can a subquery of the
+ * iterator or the validator (mesh_add_sub, mesh_attach_sub), which waits
+ * on that lookup until it starts over at its next send (rule 6) or ends.
  */
 
 #ifndef SERVICES_CAPTIVE_H
@@ -240,6 +286,22 @@ int captive_leave(struct captive* c, time_t now);
  * @return 1 if in effect.
  */
 int captive_active(struct captive* c, time_t now, unsigned int* gen);
+
+/** The state as one number, from captive_active: it changes when cafe
+ * mode is entered, when it is left or its lease runs out, and when its
+ * addresses are replaced. Never 0 */
+#define CAPTIVE_EPOCH(on, gen) (((((unsigned int)(gen))<<1) | \
+	((on)?1u:0u)) + 1u)
+
+/**
+ * The state as one number (CAPTIVE_EPOCH). A lookup notes it when the
+ * iterator decides where it goes (module_qstate captive_epoch); a client's
+ * question does not join a lookup decided under another one.
+ * @param c: the state.
+ * @param now: the time.
+ * @return the number.
+ */
+unsigned int captive_epoch(struct captive* c, time_t now);
 
 /**
  * A delegation point for the captive resolver, named ".", with its

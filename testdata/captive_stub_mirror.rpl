@@ -1,0 +1,82 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+stub-zone:
+	name: "stub.lan"
+	stub-addr: 198.51.100.9
+	stub-prime: no
+auth-zone:
+	name: "."
+	for-downstream: no
+	for-upstream: yes
+	fallback-enabled: yes
+	zonefile:
+TEMPFILE_NAME captive_stub_mirror.zone
+TEMPFILE_CONTENTS captive_stub_mirror.zone
+. 3600 IN SOA a.root-servers.net. nstld.example. 1 3600 600 86400 300
+. 3600 IN NS a.root-servers.net.
+a.root-servers.net. 3600 IN A 198.41.0.4
+example. 3600 IN NS ns.example.
+ns.example. 3600 IN A 198.51.100.7
+TEMPFILE_END
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: a name of a stub zone that the root mirror answers (NXDOMAIN, AA) goes the normal way and ends at its send, once, with a SERVFAIL that is not stored; after cafe mode it goes to the stub
+; The cafe decision takes the mirror's authoritative answer as the normal
+; state's, so the lookup is not held; it then goes to the stub's server,
+; which does not fit the state. The state did not change since the
+; decision, so the lookup does not start over (it would get the same
+; decision each time, up to the limit of query restarts, and that SERVFAIL
+; would be stored and served after cafe mode).
+STEP 1 CAPTIVE 60 192.0.2.53
+STEP 2 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		host.stub.lan. IN A
+ENTRY_END
+STEP 3 CHECK_NO_OUT_QUERY
+STEP 4 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype rcode
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		host.stub.lan. IN A
+ENTRY_END
+STEP 5 CAPTIVE_STATE off
+STEP 6 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		host.stub.lan. IN A
+ENTRY_END
+; not a SERVFAIL from the cache: the stub's server is asked
+STEP 7 CHECK_OUT_QUERY ADDRESS 198.51.100.9
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		host.stub.lan. IN A
+ENTRY_END
+STEP 8 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR AA NOERROR
+	SECTION QUESTION
+		host.stub.lan. IN A
+	SECTION ANSWER
+		host.stub.lan. 3600 IN A 203.0.113.9
+ENTRY_END
+STEP 9 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		host.stub.lan. IN A
+	SECTION ANSWER
+		host.stub.lan. 3600 IN A 203.0.113.9
+ENTRY_END
+SCENARIO_END

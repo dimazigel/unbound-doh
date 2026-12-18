@@ -1,0 +1,181 @@
+; config options
+server:
+	target-fetch-policy: "3 2 1 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	do-ip6: no
+	discard-timeout: 0
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: two lookups of another state share a target query; a repeat of one is not joined to it, and the other starts over and leaves the target query cleanly
+; www.example.org A and AAAA both wait on the same target query for
+; ns1.example.net A (the A lookup made it, the AAAA lookup joined it), and
+; each has a query under way to ns2.example.org. Cafe mode is entered on
+; another thread. The A question asked again gets a lookup of its own,
+; and the lookup it found is left as it is: it sits in the target query's
+; list of lookups to inform, which is ordered by it. The AAAA lookup times
+; out, starts over and leaves that list; then the target query is answered
+; and informs only the A lookup, which starts over too.
+
+RANGE_BEGIN 0 100
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR NOERROR
+SECTION QUESTION
+. IN NS
+SECTION ANSWER
+. IN NS	K.ROOT-SERVERS.NET.
+SECTION ADDITIONAL
+K.ROOT-SERVERS.NET.	IN	A	193.0.14.129
+ENTRY_END
+RANGE_END
+
+RANGE_BEGIN 0 100
+	ADDRESS 193.0.14.129
+ENTRY_BEGIN
+MATCH opcode subdomain
+ADJUST copy_id copy_query
+REPLY QR NOERROR
+SECTION QUESTION
+example.org. IN A
+SECTION AUTHORITY
+example.org.	IN NS	ns1.example.net.
+example.org.	IN NS	ns2.example.org.
+SECTION ADDITIONAL
+ns2.example.org.	IN 	A	192.0.2.20
+ENTRY_END
+RANGE_END
+
+; the target query is answered only from step 30 on
+RANGE_BEGIN 30 100
+	ADDRESS 193.0.14.129
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR AA NOERROR
+SECTION QUESTION
+ns1.example.net. IN A
+SECTION ANSWER
+ns1.example.net.	IN 	A	192.0.2.30
+ENTRY_END
+RANGE_END
+
+STEP 1 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example.org. IN A
+ENTRY_END
+STEP 2 CHECK_OUT_QUERY ADDRESS 192.0.2.20
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		www.example.org. IN A
+ENTRY_END
+STEP 3 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example.org. IN AAAA
+ENTRY_END
+STEP 4 CHECK_OUT_QUERY ADDRESS 192.0.2.20
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		www.example.org. IN AAAA
+ENTRY_END
+; the state goes on, as on another thread: these lookups stay
+STEP 5 CAPTIVE_STATE 300 192.0.2.53
+; the A question again: a lookup of its own, at the captive resolver
+STEP 6 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example.org. IN A
+ENTRY_END
+STEP 7 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		www.example.org. IN A
+ENTRY_END
+STEP 8 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.org. IN A
+	SECTION ANSWER
+		www.example.org. 60 IN A 203.0.113.80
+ENTRY_END
+STEP 9 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.org. IN A
+	SECTION ANSWER
+		www.example.org. 10 IN A 203.0.113.80
+ENTRY_END
+; the AAAA lookup's query times out: it starts over at the captive
+; resolver, and leaves the target query
+STEP 10 TIMEOUT
+STEP 11 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		www.example.org. IN AAAA
+ENTRY_END
+STEP 12 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.org. IN AAAA
+	SECTION ANSWER
+		www.example.org. 60 IN AAAA 2001:db8::80
+ENTRY_END
+STEP 13 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.org. IN AAAA
+	SECTION ANSWER
+		www.example.org. 10 IN AAAA 2001:db8::80
+ENTRY_END
+; the target query is answered: it informs the A lookup alone, which
+; still waits on its query to ns2.example.org; that one times out, and the
+; lookup starts over at the captive resolver
+STEP 30 TIMEOUT
+STEP 31 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		www.example.org. IN A
+ENTRY_END
+STEP 32 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.org. IN A
+	SECTION ANSWER
+		www.example.org. 60 IN A 203.0.113.80
+ENTRY_END
+STEP 33 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.org. IN A
+	SECTION ANSWER
+		www.example.org. 10 IN A 203.0.113.80
+ENTRY_END
+STEP 34 CHECK_NO_OUT_QUERY
+SCENARIO_END

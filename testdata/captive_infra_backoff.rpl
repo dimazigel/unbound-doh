@@ -1,0 +1,39 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode: a captive resolver that is in backoff in the infra cache is not asked, and the client gets SERVFAIL at once, not silence
+; The captive resolver did not answer earlier queries, so the infra cache
+; holds it as unresponsive. Nothing is sent; that is not a send that failed
+; for want of a route, so the client gets its SERVFAIL at once and is not
+; left to wait until the probe delay has passed.
+STEP 1 CAPTIVE 600 192.0.2.53
+STEP 2 INFRA_RTT 192.0.2.53 . 120000
+STEP 3 INFRA_RTT 192.0.2.53 . -1
+STEP 4 INFRA_RTT 192.0.2.53 . -1
+STEP 5 INFRA_RTT 192.0.2.53 . -1
+STEP 6 INFRA_RTT 192.0.2.53 . -1
+STEP 10 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		silent.example. IN A
+ENTRY_END
+STEP 11 CHECK_NO_OUT_QUERY
+STEP 12 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		silent.example. IN A
+ENTRY_END
+STEP 13 CHECK_NO_OUT_QUERY
+SCENARIO_END

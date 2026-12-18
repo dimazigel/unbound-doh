@@ -1,3 +1,46 @@
+18 December 2026: unbound-doh fork
+	- unbound-control captive: a client's question asked just after
+	  cafe mode was entered, left, its lease ran out or its addresses
+	  were replaced is resolved under the state in effect when it
+	  arrives: it does not join a lookup decided under the earlier
+	  state (that lookup goes on for the clients already waiting on
+	  it). A lookup that does not fit the state at its next send, or at
+	  a CNAME restart, starts over with its question instead of ending
+	  in SERVFAIL, and goes where the state now says; it counts as a
+	  query restart. A client's question at the network's resolver
+	  whose queries all failed to leave the host (no route yet, just
+	  after joining the network) gets no reply instead of a SERVFAIL
+	  that the operating system would keep, so the login page can load
+	  when it asks again; queries that left and were not answered still
+	  give SERVFAIL. New replays captive_entry_noroute,
+	  captive_entry_race, captive_replaced_race, captive_leave_race and
+	  captive_refresh_restart.
+	- unbound-control captive, review fixes: a question that does not
+	  join a lookup decided under another state gets a new lookup made
+	  unique; the old one is no longer re-keyed while it sits in the
+	  lists of its subqueries and of the lookups it serves (a lookup
+	  that left such a list could stay behind in it, and be informed
+	  after it ended). No reply only when queries to the network's
+	  resolver were sent and none left the host; when none was sent
+	  (its addresses in backoff in the infra cache), SERVFAIL as
+	  before. New replays captive_shared_target and
+	  captive_infra_backoff.
+	- unbound-control captive, review fixes (round 2): a lookup starts
+	  over at its send only when the state changed since the iterator
+	  decided where it goes; one that cafe mode sent the normal way (a
+	  stub zone's name that a root mirror answers) no longer starts
+	  over to the limit of query restarts and stores that SERVFAIL, it
+	  is SERVFAIL as held, not stored. A start over at the limit of
+	  query restarts is not stored either. A client's question that
+	  joins a lookup started by something else before cafe mode began
+	  (a prefetch) lets that lookup ask the network's resolver when it
+	  starts over, instead of being held. The state a lookup notes is
+	  taken with the addresses it is given. A lookup that starts over
+	  is a first hop again for the cache refresher (its forward-first
+	  fallback and its count of queries out are cleared). New replays
+	  captive_stub_mirror, captive_prefetch_join and
+	  captive_flip_limit.
+
 17 December 2026: unbound-doh fork
 	- unbound-control captive: cafe mode, for a network with a login
 	  page that lets no traffic out before the sign-in. "captive SECS

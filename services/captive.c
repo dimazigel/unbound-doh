@@ -351,7 +351,8 @@ captive_set(struct captive* c, struct captive_args* a, time_t now)
 	} else if(captive_same_addrs(c, a)) {
 		r = captive_renewed;
 	} else {
-		/* a lookup sent to the old addresses ends at its next send */
+		/* a lookup sent to the old addresses starts over at its next
+		 * send, and asks the new ones */
 		r = captive_replaced;
 		c->gen++;
 	}
@@ -386,6 +387,14 @@ captive_active(struct captive* c, time_t now, unsigned int* gen)
 		*gen = c->gen;
 	lock_basic_unlock(&c->lock);
 	return r;
+}
+
+unsigned int
+captive_epoch(struct captive* c, time_t now)
+{
+	unsigned int gen = 0;
+	int on = captive_active(c, now, &gen);
+	return CAPTIVE_EPOCH(on, gen);
 }
 
 struct delegpt*
