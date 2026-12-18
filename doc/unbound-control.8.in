@@ -715,6 +715,7 @@ of a family the iterator does not use (IPv6 with \fBdo\-ip6:\fP \fIno\fP, IPv4
 with \fBdo\-ip4:\fP \fIno\fP unless \fBdo\-nat64:\fP is \fIyes\fP), and a link\-local
 IPv6 address whose \fB\(aq%interface\(aq\fP is not the name or the number of an
 interface the host has.
+An address given more than once counts once.
 Other addresses than those in effect replace them; the same addresses
 in another order renew the lease.
 When nobody renews the lease, cafe mode ends by itself; the same command
@@ -850,6 +851,8 @@ in the normal state.
 A reload or a restart ends cafe mode; \fBfast_reload\fP keeps it.
 A reload ends it as a lease that runs out does, not as \fIoff\fP: the infra
 cache is kept; \fBflush_infra\fP \fIall\fP clears it.
+Unlike after a lease that ran out, the cache refresher of the reloaded
+workers starts at once with a probe, not after the next client query.
 The state is one for all threads: the command is not distributed.
 With more than one worker process (a build without threads) it is
 refused.

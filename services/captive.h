@@ -138,7 +138,7 @@ struct captive_args {
 	int secs;
 	/** number of addresses */
 	int num;
-	/** the addresses */
+	/** the addresses, each once: captive_parse drops a repeat */
 	struct sockaddr_storage addr[CAPTIVE_MAX_ADDRS];
 	/** their lengths */
 	socklen_t addrlen[CAPTIVE_MAX_ADDRS];

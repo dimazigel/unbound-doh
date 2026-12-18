@@ -36,7 +36,8 @@
 	  interface the host has, and no other address takes an %interface.
 	  Unspecified, multicast and broadcast addresses are refused, also
 	  as IPv4-mapped IPv6. The same addresses in another order renew
-	  the lease; other addresses replace those in effect.
+	  the lease; other addresses replace those in effect. An address
+	  given more than once counts once.
 
 16 December 2026: unbound-doh fork
 	- cache-refresh: a refresh does not store a CNAME to a name that has

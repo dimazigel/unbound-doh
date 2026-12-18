@@ -164,11 +164,27 @@ captive_port_ok(const char* p)
 	return port >= 1 && port <= 65535;
 }
 
+/** the address is in the list, also with the scope of a link-local IPv6
+ * address */
+static int
+captive_has_addr(struct sockaddr_storage* list, socklen_t* lens, int num,
+	struct sockaddr_storage* addr, socklen_t len)
+{
+	int i;
+	for(i=0; i<num; i++) {
+		if(sockaddr_cmp_scopeid(&list[i], lens[i], addr, len) == 0)
+			return 1;
+	}
+	return 0;
+}
+
 enum captive_cmd
 captive_parse(char* str, struct captive_args* a, char* err, size_t errlen)
 {
 	char* p = str, *tok, *end, *at;
 	long secs;
+	struct sockaddr_storage addr;
+	socklen_t addrlen;
 	memset(a, 0, sizeof(*a));
 	if(err && errlen > 0)
 		err[0] = 0;
@@ -211,11 +227,6 @@ captive_parse(char* str, struct captive_args* a, char* err, size_t errlen)
 			*p++ = 0;
 		while(*p == ' ' || *p == '\t')
 			p++;
-		if(a->num >= CAPTIVE_MAX_ADDRS) {
-			snprintf(err, errlen, "error: at most %d addresses",
-				CAPTIVE_MAX_ADDRS);
-			return captive_cmd_error;
-		}
 		if((at = strchr(tok, '@')) != NULL && !captive_port_ok(at+1)) {
 			snprintf(err, errlen, "error: bad port, not from 1 to "
 				"65535: %s", tok);
@@ -223,34 +234,45 @@ captive_parse(char* str, struct captive_args* a, char* err, size_t errlen)
 		}
 		/* addresses only: no host name, no #tls-auth-name. The
 		 * resolver of a login network cannot be authenticated */
-		if(strchr(tok, '#') || !extstrtoaddr(tok, &a->addr[a->num],
-			&a->addrlen[a->num], UNBOUND_DNS_PORT)) {
+		if(strchr(tok, '#') || !extstrtoaddr(tok, &addr, &addrlen,
+			UNBOUND_DNS_PORT)) {
 			snprintf(err, errlen, "error: not an IP address: %s",
 				tok);
 			return captive_cmd_error;
 		}
-		if(addr_is_any(&a->addr[a->num], a->addrlen[a->num]) ||
-			captive_addr_unusable(&a->addr[a->num],
-			a->addrlen[a->num])) {
+		if(addr_is_any(&addr, addrlen) ||
+			captive_addr_unusable(&addr, addrlen)) {
 			snprintf(err, errlen, "error: address not allowed: "
 				"%s", tok);
 			return captive_cmd_error;
 		}
-		if(!captive_addr_linklocal(&a->addr[a->num],
-			a->addrlen[a->num])) {
+		if(!captive_addr_linklocal(&addr, addrlen)) {
 			if(strchr(tok, '%')) {
 				snprintf(err, errlen, "error: %%interface is "
 					"only for a link-local address: %s",
 					tok);
 				return captive_cmd_error;
 			}
-		} else if(!captive_scope_ok(tok, &a->addr[a->num])) {
+		} else if(!captive_scope_ok(tok, &addr)) {
 			/* a link-local address without an interface of the
 			 * host cannot be sent to */
 			snprintf(err, errlen, "error: a link-local address "
 				"needs a known %%interface: %s", tok);
 			return captive_cmd_error;
 		}
+		/* an address given twice is kept once: the list of a network
+		 * may repeat one, and a renewal without the repeat is the
+		 * same set */
+		if(captive_has_addr(a->addr, a->addrlen, a->num, &addr,
+			addrlen))
+			continue;
+		if(a->num >= CAPTIVE_MAX_ADDRS) {
+			snprintf(err, errlen, "error: at most %d addresses",
+				CAPTIVE_MAX_ADDRS);
+			return captive_cmd_error;
+		}
+		memmove(&a->addr[a->num], &addr, addrlen);
+		a->addrlen[a->num] = addrlen;
 		a->num++;
 	}
 	if(a->num == 0) {
@@ -280,23 +302,10 @@ captive_on_locked(struct captive* c, time_t now)
 	return c->on && now < c->until;
 }
 
-/** the address is in the list, also with the scope of a link-local IPv6
- * address */
-static int
-captive_has_addr(struct sockaddr_storage* list, socklen_t* lens, int num,
-	struct sockaddr_storage* addr, socklen_t len)
-{
-	int i;
-	for(i=0; i<num; i++) {
-		if(sockaddr_cmp_scopeid(&list[i], lens[i], addr, len) == 0)
-			return 1;
-	}
-	return 0;
-}
-
 /** the addresses are those of the state, in any order: the list of the
- * operating system may come in another order at the next renewal. Lock
- * held */
+ * operating system may come in another order at the next renewal. Both
+ * lists hold each address once (captive_parse), so the same number and
+ * each of a in c is the same set. Lock held */
 static int
 captive_same_addrs(struct captive* c, struct captive_args* a)
 {
@@ -305,9 +314,7 @@ captive_same_addrs(struct captive* c, struct captive_args* a)
 		return 0;
 	for(i=0; i<a->num; i++) {
 		if(!captive_has_addr(c->addr, c->addrlen, c->num,
-			&a->addr[i], a->addrlen[i]) ||
-			!captive_has_addr(a->addr, a->addrlen, a->num,
-			&c->addr[i], c->addrlen[i]))
+			&a->addr[i], a->addrlen[i]))
 			return 0;
 	}
 	return 1;

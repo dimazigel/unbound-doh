@@ -123,6 +123,22 @@ parse_test(void)
 		"192.0.2.2", &a) == captive_cmd_set && a.num == 4);
 	unit_assert(parse("60 192.0.2.1 198.51.100.1 2001:db8::1 "
 		"192.0.2.2 192.0.2.3", &a) == captive_cmd_error);
+	/* an address given twice is kept once, and does not count
+	 * against the four: the list of a network may repeat one */
+	unit_assert(parse("60 192.0.2.1 192.0.2.1", &a) == captive_cmd_set &&
+		a.num == 1);
+	unit_assert(parse("60 192.0.2.1 192.0.2.1@53", &a) ==
+		captive_cmd_set && a.num == 1);
+	unit_assert(parse("60 192.0.2.1 192.0.2.1@5353", &a) ==
+		captive_cmd_set && a.num == 2);
+	unit_assert(parse("60 192.0.2.1 198.51.100.1 2001:db8::1 "
+		"192.0.2.1 192.0.2.2", &a) == captive_cmd_set && a.num == 4);
+	unit_assert(parse("60 192.0.2.1 198.51.100.1 2001:db8::1 "
+		"192.0.2.2 192.0.2.2 192.0.2.3", &a) == captive_cmd_error);
+	if(i1) {
+		snprintf(s, sizeof(s), "60 fe80::1%%%u FE80::1%%%u", i1, i1);
+		unit_assert(parse(s, &a) == captive_cmd_set && a.num == 1);
+	}
 	unit_assert(parse("60 resolver.example.com", &a) ==
 		captive_cmd_error);
 	unit_assert(parse("60 192.0.2.1#dns.example.com", &a) ==
@@ -324,10 +340,17 @@ state_test(void)
 	captive_status(c, now+211, buf, sizeof(buf));
 	unit_assert(strcmp(buf, "captive: on 198.51.100.1@5353 192.0.2.1, "
 		"60 s left, 0 asked, 0 held") == 0);
-	/* an address twice is not the set of two others */
+	/* an address given twice is one address: not the set of two */
 	unit_assert(set(c, "60 192.0.2.1 192.0.2.1", now+212) ==
 		captive_replaced);
 	unit_assert(captive_active(c, now+212, &g) && g != g2);
+	/* it is kept once: the same address without the repeat renews */
+	g2 = g;
+	unit_assert(set(c, "60 192.0.2.1", now+212) == captive_renewed);
+	unit_assert(captive_active(c, now+212, &g) && g == g2);
+	captive_status(c, now+212, buf, sizeof(buf));
+	unit_assert(strcmp(buf, "captive: on 192.0.2.1, 60 s left, "
+		"0 asked, 0 held") == 0);
 	unit_assert(set(c, "60 192.0.2.1 198.51.100.1@5353", now+212) ==
 		captive_replaced);
 	unit_assert(set(c, "60 198.51.100.1@5353 192.0.2.1", now+212) ==

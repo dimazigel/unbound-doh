@@ -675,6 +675,7 @@ There are several commands that the server understands.
     with **do-ip4:** *no* unless **do-nat64:** is *yes*), and a link-local
     IPv6 address whose ``'%interface'`` is not the name or the number of an
     interface the host has.
+    An address given more than once counts once.
     Other addresses than those in effect replace them; the same addresses
     in another order renew the lease.
     When nobody renews the lease, cafe mode ends by itself; the same command
@@ -810,6 +811,8 @@ There are several commands that the server understands.
     A reload or a restart ends cafe mode; **fast_reload** keeps it.
     A reload ends it as a lease that runs out does, not as *off*: the infra
     cache is kept; **flush_infra** *all* clears it.
+    Unlike after a lease that ran out, the cache refresher of the reloaded
+    workers starts at once with a probe, not after the next client query.
     The state is one for all threads: the command is not distributed.
     With more than one worker process (a build without threads) it is
     refused.
