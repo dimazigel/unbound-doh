@@ -941,6 +941,11 @@ struct ub_server_stats {
 	/** cache refresh: upstream groups other than the default that are
 	 * paused or probing (gauge) */
 	long long refresh_groups_open;
+	/** cafe mode: sockets bound to the interface of the command, since
+	 * the start (thread 0 reports, the state is one for all) */
+	long long captive_scoped_sends;
+	/** cafe mode: sockets that could not be bound, so not sent */
+	long long captive_scoped_errors;
 };
 
 /**
