@@ -689,9 +689,14 @@ There are several commands that the server understands.
     sends, so that the query leaves through that network even when the
     interface has no default route (macOS holds a network with a login
     page back until the user signs in).
-    The name is looked up when the command is given; an unknown one, or one
-    on a system that cannot bind a socket to an interface, is refused
-    (``error: unknown interface in if=...``) and cafe mode is not entered.
+    The name is looked up, and a socket is bound to the interface as a
+    trial, when the command is given. An unknown name is refused
+    (``error: unknown interface in if=...``), a system that cannot bind a
+    socket to an interface is refused (``error: this system cannot bind a
+    socket to an interface; leave out if=...``), and so is an interface to
+    which the process cannot bind (Linux before 5.7 needs CAP_NET_RAW,
+    which Unbound drops: ``error: cannot bind a socket to interface ...``).
+    Cafe mode is not entered in these cases.
     A socket that cannot be bound is a failed send, never sent without the
     interface (counted in ``num.captive.scoped_errors``).
     Another interface, or none, replaces the one in effect, like other
