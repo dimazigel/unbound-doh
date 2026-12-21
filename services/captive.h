@@ -119,7 +119,10 @@
  * another number is not followed: sends fail, the next renewal resolves
  * it again); the state is read when the socket is opened, so a send
  * that was decided just before the state changed goes the way the state
- * then says; a scoped send walks around a split routing setup on purpose
+ * then says; a DNS-over-HTTPS/2 connection that is opened scoped because
+ * the state changed between the decision and the connect is not marked
+ * scoped, so a later unscoped query may attach to it (a window of
+ * microseconds at a change of state); a scoped send walks around a split routing setup on purpose
  * (the user chose the interface); on Linux the option is set after the
  * socket is bound to its local address, and whether an unprivileged
  * process may do that depends on the kernel (not verified); a lease that

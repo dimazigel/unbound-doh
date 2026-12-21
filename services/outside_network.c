@@ -3164,6 +3164,10 @@ reuse_tcp_remove_serviced_keep(struct waiting_tcp* w,
 		 * eg. iterator no longer interested in this query */
 		return 1;
 	}
+	/* a scoped connection is never reused (see outnet_tcp_cb), so it is
+	 * not kept idle in the reuse tree either */
+	if(pend_tcp->scoped)
+		return 0;
 	/* if still open and want to keep it open */
 	if(pend_tcp->c->fd != -1 && sq->outnet->tcp_reuse.count <
 		sq->outnet->tcp_reuse_max) {
