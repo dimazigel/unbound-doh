@@ -93,11 +93,11 @@
  *     to a destination that is not loopback while the state is in effect
  *     (UDP, TCP, DNS-over-HTTPS and the HTTP and zone-transfer clients) is
  *     bound to that interface (IP_BOUND_IF and IPV6_BOUND_IF on macOS,
- *     SO_BINDTODEVICE on Linux; other systems refuse if=) before it connects or sends, so
- *     that a query leaves through the network's own interface even when
- *     that interface has no default route (macOS keeps a login network at
- *     rank Never until the user signs in, and sends nothing unscoped
- *     there). A scoped UDP socket is opened for its query, never taken
+ *     SO_BINDTODEVICE on Linux; other systems refuse if=) before it connects
+ *     or sends, so that a query leaves through the network's own
+ *     interface even when that interface has no default route (macOS
+ *     keeps a login network at rank Never until the user signs in, and
+ *     sends nothing unscoped there). A scoped UDP socket is opened for its query, never taken
  *     from or returned to the pool of shared sockets, and a connection
  *     opened before the state, or scoped, is not reused for the other kind
  *     of send. FAIL CLOSED: a socket that cannot be scoped is a failed
@@ -278,7 +278,8 @@ void captive_delete(struct captive* c);
  * ...]. The token if=NAME may stand anywhere after SECS, once; NAME is
  * looked up (if_nametoindex) now, and an unknown one is an error, so cafe
  * mode is not entered. An interface is refused on a system that cannot
- * bind a socket to one (captive_scope_supported).
+ * bind a socket to one (captive_scope_supported), and when a trial bind
+ * fails (captive_scope_probe).
  * Refuses the unspecified address, multicast, and a link-local IPv6
  * address without the name or number of an interface the host has. An
  * address on the do-not-query list, or of a family that is off (do-ip6,
@@ -403,6 +404,16 @@ int captive_default_upstream(struct module_env* env, struct query_info* qinfo);
  * @return 1 if it can.
  */
 int captive_scope_supported(void);
+
+/**
+ * Whether a socket can be bound to this interface by this process: tries
+ * it on a throwaway UDP socket that is not connected. Fails where the
+ * option needs a privilege that Unbound dropped (SO_BINDTODEVICE on Linux
+ * before 5.7) and for a stale interface number.
+ * @param ifindex: the interface.
+ * @return 0 if it can, else -1 with errno set.
+ */
+int captive_scope_probe(unsigned int ifindex);
 
 /**
  * Set captive-scope. Called at start and at every reload.

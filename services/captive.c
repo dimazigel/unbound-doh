@@ -288,6 +288,18 @@ captive_parse(char* str, struct captive_args* a, char* err, size_t errlen)
 					"interface in %s", tok);
 				return captive_cmd_error;
 			}
+			if(captive_scope_probe(a->ifindex) != 0) {
+				/* e.g. SO_BINDTODEVICE without CAP_NET_RAW on
+				 * Linux before 5.7: every scoped send would
+				 * fail, so do not enter cafe mode */
+				snprintf(err, errlen, "error: cannot bind a "
+					"socket to interface %s: %s; leave "
+					"out %s", a->ifname, strerror(errno),
+					tok);
+				a->ifindex = 0;
+				a->ifname[0] = 0;
+				return captive_cmd_error;
+			}
 			continue;
 		}
 		if((at = strchr(tok, '@')) != NULL && !captive_port_ok(at+1)) {
@@ -561,6 +573,31 @@ captive_scope_supported(void)
 #else
 	return 0;
 #endif
+}
+
+int
+captive_scope_probe(unsigned int ifindex)
+{
+	/* a throwaway datagram socket, never connected or sent on */
+	struct sockaddr_storage addr;
+	socklen_t len = 0;
+	int fd, r, e;
+	memset(&addr, 0, sizeof(addr));
+	if((fd = socket(AF_INET, SOCK_DGRAM, 0)) != -1) {
+		struct sockaddr_in* in = (struct sockaddr_in*)&addr;
+		in->sin_family = AF_INET;
+		len = (socklen_t)sizeof(*in);
+	} else if((fd = socket(AF_INET6, SOCK_DGRAM, 0)) != -1) {
+		struct sockaddr_in6* in6 = (struct sockaddr_in6*)&addr;
+		in6->sin6_family = AF_INET6;
+		len = (socklen_t)sizeof(*in6);
+	} else
+		return -1;
+	r = captive_bind_socket(fd, &addr, len, ifindex);
+	e = errno;
+	sock_close(fd);
+	errno = e;
+	return r;
 }
 
 void

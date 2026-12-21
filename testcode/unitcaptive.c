@@ -551,6 +551,7 @@ scope_test(void)
 	unit_assert(a.ifindex == 0 && a.ifname[0] == 0);
 #ifdef HAVE_IF_NAMETOINDEX
 	if(captive_scope_supported() && i1 != 0 &&
+		captive_scope_probe(i1) == 0 &&
 		if_indextoname(i1, name) != NULL) {
 		/* if=NAME anywhere after SECS, once; the number is looked up */
 		snprintf(cmd, sizeof(cmd), "60 if=%s 192.0.2.53 198.51.100.53",
@@ -613,6 +614,9 @@ scope_test(void)
 #else
 	(void)i1; (void)buf; (void)name; (void)cmd;
 #endif
+	/* a stale interface number cannot be bound: the probe says so */
+	unit_assert(!captive_scope_supported() ||
+		captive_scope_probe(65000) == -1);
 	/* an unknown interface is an error, the state is not entered */
 	unit_assert(parse("60 if=nosuchif0 192.0.2.53", &a) ==
 		captive_cmd_error);
