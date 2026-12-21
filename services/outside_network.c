@@ -358,14 +358,17 @@ outnet_scope_bind(struct outside_network* outnet, int s,
 	struct sockaddr_storage* addr, socklen_t addrlen, unsigned int ifindex)
 {
 	if(captive_bind_socket(s, addr, addrlen, ifindex) != 0) {
+		/* the counter takes a lock, which can change errno */
+		int e = errno;
 		captive_count_scoped(outnet->captive, 1);
 		if(verbosity >= VERB_OPS) {
 			char buf[128];
 			addr_to_str(addr, addrlen, buf, sizeof(buf));
 			verbose(VERB_OPS, "cafe mode: cannot bind the socket "
 				"to interface %u for %s: %s, not sent",
-				ifindex, buf, sock_strerror(errno));
+				ifindex, buf, sock_strerror(e));
 		}
+		errno = e;
 		return 0;
 	}
 	captive_count_scoped(outnet->captive, 0);
