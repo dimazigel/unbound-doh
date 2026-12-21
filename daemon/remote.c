@@ -5302,9 +5302,11 @@ fr_check_compat_cfg(struct fast_reload_thread* fr, struct config_file* newcfg)
 	FR_CHECK_CHANGED_CFG_STRLIST("tls-additional-port", tls_additional_port, changed_str);
 	FR_CHECK_CHANGED_CFG_STR("interface-automatic-ports", if_automatic_ports, changed_str);
 	FR_CHECK_CHANGED_CFG("udp-upstream-without-downstream", udp_upstream_without_downstream, changed_str);
+	/* captive-scope is applied at daemon_apply_cfg only (a reload
+	 * applies it with captive_set_scope). */
+	FR_CHECK_CHANGED_CFG("captive-scope", captive_scope, changed_str);
 	/* The cache refresher table is allocated by reload only; the
 	 * workers copied its pointer when they were created. */
-	FR_CHECK_CHANGED_CFG("captive-scope", captive_scope, changed_str);
 	FR_CHECK_CHANGED_CFG("cache-refresh", cache_refresh, changed_str);
 	if(cfg->cache_refresh && newcfg->cache_refresh) {
 		FR_CHECK_CHANGED_CFG("cache-refresh-max-names",

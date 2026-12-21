@@ -5,7 +5,8 @@
 	  opens to a destination that is not loopback while cafe mode is on
 	  (UDP, TCP, DNS-over-HTTPS, the HTTP and zone-transfer clients) is
 	  bound to that interface before it connects or sends (IP_BOUND_IF
-	  and IPV6_BOUND_IF on macOS and BSD, SO_BINDTODEVICE on Linux), so
+	  and IPV6_BOUND_IF on macOS, SO_BINDTODEVICE on Linux; other
+	  systems refuse if=), so
 	  that a query leaves through the network's own interface even when
 	  it has no default route (macOS holds a login network at rank Never
 	  until the user signs in). A scoped UDP socket is opened for its

@@ -4886,8 +4886,8 @@ HTTP and zone\-transfer clients.
 The queries then leave through the network of the interface even when
 it has no default route, as a network with a login page does not have
 one on macOS until the user signs in.
-Uses \fBIP_BOUND_IF\fP and \fBIPV6_BOUND_IF\fP (macOS, BSD) or
-\fBSO_BINDTODEVICE\fP (Linux).
+Uses \fBIP_BOUND_IF\fP and \fBIPV6_BOUND_IF\fP (macOS) or
+\fBSO_BINDTODEVICE\fP (Linux); other systems refuse \fBif=\fP.
 A socket that cannot be bound is a failed send, never sent without the
 interface; \fBnum.captive.scoped_errors\fP counts them and
 \fBnum.captive.scoped_sends\fP the sockets that were bound.

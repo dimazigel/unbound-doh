@@ -4330,8 +4330,8 @@ These options are part of the ``server:`` section.
     The queries then leave through the network of the interface even when
     it has no default route, as a network with a login page does not have
     one on macOS until the user signs in.
-    Uses ``IP_BOUND_IF`` and ``IPV6_BOUND_IF`` (macOS, BSD) or
-    ``SO_BINDTODEVICE`` (Linux).
+    Uses ``IP_BOUND_IF`` and ``IPV6_BOUND_IF`` (macOS) or
+    ``SO_BINDTODEVICE`` (Linux); other systems refuse ``if=``.
     A socket that cannot be bound is a failed send, never sent without the
     interface; ``num.captive.scoped_errors`` counts them and
     ``num.captive.scoped_sends`` the sockets that were bound.
