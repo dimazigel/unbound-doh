@@ -398,6 +398,9 @@ replay_moment_read(char* remain, FILE* in, const char* name,
 	} else if(parse_keyword(&remain, "CAPTIVE")) {
 		mom->evt_type = repevt_captive;
 		read_rest_string(&remain, mom);
+	} else if(parse_keyword(&remain, "CHECK_CAPTIVE_EXACT")) {
+		mom->evt_type = repevt_check_captive_exact;
+		read_rest_string(&remain, mom);
 	} else if(parse_keyword(&remain, "CHECK_CAPTIVE")) {
 		mom->evt_type = repevt_check_captive;
 		read_rest_string(&remain, mom);

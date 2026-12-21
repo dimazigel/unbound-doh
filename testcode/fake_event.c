@@ -184,6 +184,7 @@ repevt_string(enum replay_event_type t)
 	case repevt_captive: return "CAPTIVE";
 	case repevt_captive_state: return "CAPTIVE_STATE";
 	case repevt_check_captive: return "CHECK_CAPTIVE";
+	case repevt_check_captive_exact: return "CHECK_CAPTIVE_EXACT";
 	default:		 return "UNKNOWN";
 	}
 }
@@ -942,18 +943,23 @@ do_captive(struct replay_runtime* runtime, struct replay_moment* mom,
 
 /** cafe mode: check the state line */
 static void
-do_check_captive(struct replay_runtime* runtime, struct replay_moment* mom)
+do_check_captive(struct replay_runtime* runtime, struct replay_moment* mom,
+	int exact)
 {
 	struct daemon* d = runtime->daemon;
-	char buf[512];
+	char buf[512], want[512];
 	if(!d || !d->captive || !mom->string)
 		fatal_exit("testbound: STEP %d CHECK_CAPTIVE: no daemon or "
 			"no text", mom->time_step);
+	(void)strlcpy(want, mom->string, sizeof(want));
+	captive_loopback_name(want, sizeof(want));
 	captive_status(d->captive, runtime->now_secs, buf, sizeof(buf));
 	log_info("testbound: CHECK_CAPTIVE %s", buf);
-	if(strncmp(buf, mom->string, strlen(mom->string)) != 0)
-		fatal_exit("testbound: STEP %d CHECK_CAPTIVE: got '%s', "
-			"wanted '%s'", mom->time_step, buf, mom->string);
+	if(exact ? strcmp(buf, want) != 0 :
+		strncmp(buf, want, strlen(want)) != 0)
+		fatal_exit("testbound: STEP %d CHECK_CAPTIVE%s: got '%s', "
+			"wanted '%s'", mom->time_step, exact?"_EXACT":"", buf,
+			want);
 }
 
 /** check the counts of answers served expired, by how long past their
@@ -1383,7 +1389,11 @@ do_moment_and_advance(struct replay_runtime* runtime)
 		advance_moment(runtime);
 		break;
 	case repevt_check_captive:
-		do_check_captive(runtime, runtime->now);
+		do_check_captive(runtime, runtime->now, 0);
+		advance_moment(runtime);
+		break;
+	case repevt_check_captive_exact:
+		do_check_captive(runtime, runtime->now, 1);
 		advance_moment(runtime);
 		break;
 	case repevt_flush_message:

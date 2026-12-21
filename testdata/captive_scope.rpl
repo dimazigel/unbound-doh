@@ -14,9 +14,10 @@ SCENARIO_BEGIN Test cafe mode with an interface: the state and the status line s
 
 ; the interface name is the host's loopback one (testbound has no real
 ; sockets: the binding itself is checked by the unit test and by the live
-; probe; here the state and the routing of the lookups)
+; probe; here the state line, checked whole, and the routing of the
+; lookups. The unit test covers the interface after a replacement.)
 STEP 1 CAPTIVE 30 if=@LOOPBACK@ 192.0.2.53
-STEP 2 CHECK_CAPTIVE captive: on 192.0.2.53, 30 s left, 0 asked, 0 held, interface
+STEP 2 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 30 s left, 0 asked, 0 held, interface @LOOPBACK@
 STEP 3 QUERY
 ENTRY_BEGIN
 	REPLY RD
@@ -48,17 +49,17 @@ ENTRY_BEGIN
 	SECTION ANSWER
 		one.example. 10 IN A 192.0.2.80
 ENTRY_END
-STEP 7 CHECK_CAPTIVE captive: on 192.0.2.53, 30 s left, 1 asked, 0 held, interface
+STEP 7 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 30 s left, 1 asked, 0 held, interface @LOOPBACK@
 
 ; renewed with the same interface: still the same state
 STEP 10 TIME_PASSES ELAPSE 10
 STEP 11 CAPTIVE 30 if=@LOOPBACK@ 192.0.2.53
-STEP 12 CHECK_CAPTIVE captive: on 192.0.2.53, 30 s left, 1 asked, 0 held, interface
+STEP 12 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 30 s left, 1 asked, 0 held, interface @LOOPBACK@
 
 ; the same address without the interface replaces the state: the status
 ; line has no interface, and the lookups go on to the captive resolver
 STEP 20 CAPTIVE 30 192.0.2.53
-STEP 21 CHECK_CAPTIVE captive: on 192.0.2.53, 30 s left, 1 asked, 0 held
+STEP 21 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 30 s left, 1 asked, 0 held
 STEP 22 QUERY
 ENTRY_BEGIN
 	REPLY RD
@@ -93,9 +94,9 @@ ENTRY_END
 
 ; and back with the interface, then it ends: nothing is left of it
 STEP 30 CAPTIVE 30 if=@LOOPBACK@ 192.0.2.53
-STEP 31 CHECK_CAPTIVE captive: on 192.0.2.53, 30 s left, 2 asked, 0 held, interface
+STEP 31 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 30 s left, 2 asked, 0 held, interface @LOOPBACK@
 STEP 32 CAPTIVE off
-STEP 33 CHECK_CAPTIVE captive: off
+STEP 33 CHECK_CAPTIVE_EXACT captive: off
 STEP 34 QUERY
 ENTRY_BEGIN
 	REPLY RD
