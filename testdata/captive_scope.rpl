@@ -1,0 +1,132 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	captive-scope: yes
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test cafe mode with an interface: the state and the status line show it, the lookups still go to the captive resolver, a change of the interface replaces the state, and leaving ends it
+
+; the interface name is the host's loopback one (testbound has no real
+; sockets: the binding itself is checked by the unit test and by the live
+; probe; here the state line, checked whole, and the routing of the
+; lookups. The unit test covers the interface after a replacement.)
+STEP 1 CAPTIVE 30 if=@LOOPBACK@ 192.0.2.53
+STEP 2 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 30 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 3 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		one.example. IN A
+ENTRY_END
+STEP 4 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		one.example. IN A
+ENTRY_END
+STEP 5 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		one.example. IN A
+	SECTION ANSWER
+		one.example. 60 IN A 192.0.2.80
+ENTRY_END
+STEP 6 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		one.example. IN A
+	SECTION ANSWER
+		one.example. 10 IN A 192.0.2.80
+ENTRY_END
+STEP 7 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 30 s left, 1 asked, 0 held, interface @LOOPBACK@
+
+; renewed with the same interface: still the same state
+STEP 10 TIME_PASSES ELAPSE 10
+STEP 11 CAPTIVE 30 if=@LOOPBACK@ 192.0.2.53
+STEP 12 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 30 s left, 1 asked, 0 held, interface @LOOPBACK@
+
+; the same address without the interface replaces the state: the status
+; line has no interface, and the lookups go on to the captive resolver
+STEP 20 CAPTIVE 30 192.0.2.53
+STEP 21 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 30 s left, 1 asked, 0 held
+STEP 22 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		two.example. IN A
+ENTRY_END
+STEP 23 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		two.example. IN A
+ENTRY_END
+STEP 24 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		two.example. IN A
+	SECTION ANSWER
+		two.example. 60 IN A 192.0.2.81
+ENTRY_END
+STEP 25 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		two.example. IN A
+	SECTION ANSWER
+		two.example. 10 IN A 192.0.2.81
+ENTRY_END
+
+; and back with the interface, then it ends: nothing is left of it
+STEP 30 CAPTIVE 30 if=@LOOPBACK@ 192.0.2.53
+STEP 31 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 30 s left, 2 asked, 0 held, interface @LOOPBACK@
+STEP 32 CAPTIVE off
+STEP 33 CHECK_CAPTIVE_EXACT captive: off
+STEP 34 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		three.example. IN A
+ENTRY_END
+STEP 35 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		three.example. IN A
+ENTRY_END
+STEP 36 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		three.example. IN A
+	SECTION ANSWER
+		three.example. 300 IN A 192.0.2.3
+ENTRY_END
+STEP 37 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		three.example. IN A
+	SECTION ANSWER
+		three.example. 300 IN A 192.0.2.3
+ENTRY_END
+
+SCENARIO_END

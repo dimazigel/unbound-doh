@@ -75,6 +75,7 @@ struct shared_ports_if;
 struct doh_query;
 struct doh_h2_conn;
 struct nghttp2_session;
+struct captive;
 
 /**
  * Send queries to outside servers and wait for answers from servers.
@@ -83,6 +84,9 @@ struct nghttp2_session;
 struct outside_network {
 	/** Base for select calls */
 	struct comm_base* base;
+	/** cafe mode: the state that says whether sockets are bound to an
+	 * interface (services/captive.h). NULL: never. Set by the worker */
+	struct captive* captive;
 	/** pointer to time in seconds */
 	time_t* now_secs;
 	/** pointer to time in microseconds */
@@ -292,6 +296,9 @@ struct port_comm {
 	int index;
 	/** number of outstanding queries on this port */
 	int num_outstanding;
+	/** bound to the interface of cafe mode: for one query, never
+	 * reused by a send that is not scoped */
+	int scoped;
 	/** UDP commpoint, fd=-1 if not in use */
 	struct comm_point* cp;
 };
@@ -450,6 +457,9 @@ struct pending_tcp {
 	struct comm_point* c;
 	/** the query being serviced, NULL if the pending_tcp is unused. */
 	struct waiting_tcp* query;
+	/** the connection is bound to the interface of cafe mode: not put
+	 * in the reuse tree */
+	int scoped;
 	/** the pre-allocated reuse tcp structure.  if ->pending is nonNULL
 	 * it is in use and the connection is waiting for reuse.
 	 * It is here for memory pre-allocation, and used to make this

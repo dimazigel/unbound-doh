@@ -232,7 +232,7 @@ extern struct config_parser_state* cfg_parser;
 %token VAR_CACHE_REFRESH_HALF_LIFE VAR_CACHE_REFRESH_ACTIVE_FACTOR
 %token VAR_CACHE_REFRESH_QUIET VAR_CACHE_REFRESH_WARM_INTERVAL
 %token VAR_CACHE_REFRESH_REFILL VAR_CACHE_REFRESH_ALWAYS
-%token VAR_CACHE_REFRESH_FILE
+%token VAR_CACHE_REFRESH_FILE VAR_CAPTIVE_SCOPE
 
 %%
 toplevelvars: /* empty */ | toplevelvars toplevelvar ;
@@ -371,7 +371,7 @@ content_server: server_num_threads | server_verbosity | server_port |
 	server_quic_port | server_quic_size |
 	server_interface_automatic_ports | server_ede |
 	server_adblock_log | server_adblock_ttl |
-	server_cache_refresh | server_cache_refresh_rate |
+	server_captive_scope | server_cache_refresh | server_cache_refresh_rate |
 	server_cache_refresh_max_inflight | server_cache_refresh_max_names |
 	server_cache_refresh_min_hits | server_cache_refresh_lead |
 	server_cache_refresh_idle | server_cache_refresh_half_life |
@@ -3184,6 +3184,15 @@ server_adblock_ttl: VAR_ADBLOCK_TTL STRING_ARG
 		if(atoi($2) == 0 && strcmp($2, "0") != 0)
 			yyerror("number expected");
 		else cfg_parser->cfg->adblock_ttl = atoi($2);
+		free($2);
+	}
+	;
+server_captive_scope: VAR_CAPTIVE_SCOPE STRING_ARG
+	{
+		OUTYY(("P(server_captive_scope:%s)\n", $2));
+		if(strcmp($2, "yes") != 0 && strcmp($2, "no") != 0)
+			yyerror("expected yes or no.");
+		else cfg_parser->cfg->captive_scope = (strcmp($2, "yes")==0);
 		free($2);
 	}
 	;

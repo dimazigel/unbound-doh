@@ -428,6 +428,7 @@ config_create(void)
 	cfg->ede = 0;
 	cfg->adblock_log = 0;
 	cfg->adblock_ttl = 10;
+	cfg->captive_scope = 1;
 	cfg->cache_refresh = 0;
 	cfg->cache_refresh_rate = 120;
 	cfg->cache_refresh_max_inflight = 4;
@@ -814,6 +815,7 @@ int config_set_option(struct config_file* cfg, const char* opt,
 	else S_YNO("ede:", ede)
 	else S_YNO("adblock-log:", adblock_log)
 	else S_NUMBER_OR_ZERO("adblock-ttl:", adblock_ttl)
+	else S_YNO("captive-scope:", captive_scope)
 	else S_YNO("cache-refresh:", cache_refresh)
 	else S_NUMBER_NONZERO("cache-refresh-rate:", cache_refresh_rate)
 	else S_NUMBER_NONZERO("cache-refresh-max-inflight:",
@@ -1324,6 +1326,7 @@ config_get_option(struct config_file* cfg, const char* opt,
 	else O_YNO(opt, "ede", ede)
 	else O_YNO(opt, "adblock-log", adblock_log)
 	else O_DEC(opt, "adblock-ttl", adblock_ttl)
+	else O_YNO(opt, "captive-scope", captive_scope)
 	else O_YNO(opt, "cache-refresh", cache_refresh)
 	else O_DEC(opt, "cache-refresh-rate", cache_refresh_rate)
 	else O_DEC(opt, "cache-refresh-max-inflight", cache_refresh_max_inflight)

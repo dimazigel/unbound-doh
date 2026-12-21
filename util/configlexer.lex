@@ -360,6 +360,7 @@ rpz{COLON}			{ YDVAR(0, VAR_RPZ) }
 adblock{COLON}			{ YDVAR(0, VAR_ADBLOCK) }
 adblock-log{COLON}		{ YDVAR(1, VAR_ADBLOCK_LOG) }
 adblock-ttl{COLON}		{ YDVAR(1, VAR_ADBLOCK_TTL) }
+captive-scope{COLON}		{ YDVAR(1, VAR_CAPTIVE_SCOPE) }
 cache-refresh{COLON}		{ YDVAR(1, VAR_CACHE_REFRESH) }
 cache-refresh-rate{COLON}	{ YDVAR(1, VAR_CACHE_REFRESH_RATE) }
 cache-refresh-max-inflight{COLON} { YDVAR(1, VAR_CACHE_REFRESH_MAX_INFLIGHT) }

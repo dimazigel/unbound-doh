@@ -831,6 +831,14 @@ server:
 	# relative to directory:; empty for none; needs a reload to change
 	# cache-refresh-file: ""
 
+	# Cafe mode ("unbound-control captive SECS if=en0 ADDR ..."): bind
+	# every socket to a destination that is not loopback to the named
+	# interface while the mode is on, so queries leave through that
+	# network even when it has no default route. No effect when the
+	# command names no interface. A socket that cannot be bound is a
+	# failed send, never sent unscoped.
+	# captive-scope: yes
+
 	# Return the original TTL as received from the upstream name server rather
 	# than the decrementing TTL as stored in the cache.  Enabling this feature
 	# does not impact cache expiry, it only changes the TTL Unbound embeds in

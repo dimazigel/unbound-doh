@@ -1101,6 +1101,18 @@ print_uptime(RES* ssl, struct worker* worker, int reset)
 	return 1;
 }
 
+/** print the counters of the sockets that cafe mode bound to an interface:
+ * one count for the daemon, always shown */
+static int
+print_captive(RES* ssl, struct ub_stats_info* s)
+{
+	if(!ssl_printf(ssl, "num.captive.scoped_sends"SQ"%lu\n",
+		(unsigned long)s->svr.captive_scoped_sends)) return 0;
+	if(!ssl_printf(ssl, "num.captive.scoped_errors"SQ"%lu\n",
+		(unsigned long)s->svr.captive_scoped_errors)) return 0;
+	return 1;
+}
+
 /** print extended histogram */
 static int
 print_hist(RES* ssl, struct ub_stats_info* s)
@@ -1352,6 +1364,8 @@ do_stats(RES* ssl, struct worker* worker, int reset)
 	/* print the thread statistics */
 	total.mesh_time_median /= (double)daemon->num;
 	if(!print_stats(ssl, "total", &total, daemon->cache_refresh != NULL))
+		return;
+	if(!print_captive(ssl, &total))
 		return;
 	if(!print_uptime(ssl, worker, reset))
 		return;
@@ -5288,6 +5302,9 @@ fr_check_compat_cfg(struct fast_reload_thread* fr, struct config_file* newcfg)
 	FR_CHECK_CHANGED_CFG_STRLIST("tls-additional-port", tls_additional_port, changed_str);
 	FR_CHECK_CHANGED_CFG_STR("interface-automatic-ports", if_automatic_ports, changed_str);
 	FR_CHECK_CHANGED_CFG("udp-upstream-without-downstream", udp_upstream_without_downstream, changed_str);
+	/* captive-scope is applied at daemon_apply_cfg only (a reload
+	 * applies it with captive_set_scope). */
+	FR_CHECK_CHANGED_CFG("captive-scope", captive_scope, changed_str);
 	/* The cache refresher table is allocated by reload only; the
 	 * workers copied its pointer when they were created. */
 	FR_CHECK_CHANGED_CFG("cache-refresh", cache_refresh, changed_str);

@@ -45,6 +45,7 @@
 #  include <sys/types.h>
 #endif
 #include <sys/time.h>
+#include "services/captive.h"
 #include "services/outside_network.h"
 #include "services/listen_dnsport.h"
 #include "services/cache/infra.h"
@@ -321,6 +322,83 @@ waiting_tcp_delete(struct waiting_tcp* w)
 	if(w->timer)
 		comm_timer_delete(w->timer);
 	free(w);
+}
+
+/**
+ * Cafe mode: the interface to bind a socket to this destination to, 0 if
+ * none (no interface, captive-scope: no, loopback, or no cafe mode).
+ * @param outnet: outside network.
+ * @param addr: destination address.
+ * @param addrlen: length of addr.
+ * @return the interface number or 0.
+ */
+static unsigned int
+outnet_scope_ifindex(struct outside_network* outnet,
+	struct sockaddr_storage* addr, socklen_t addrlen)
+{
+	if(!outnet->captive)
+		return 0;
+	return captive_scope_for(outnet->captive, *outnet->now_secs, addr,
+		addrlen);
+}
+
+/**
+ * Bind a socket to the interface of cafe mode, before it connects or
+ * sends. Fails closed: when the socket cannot be bound the send is not
+ * made (counted, logged at verbosity); the caller closes the socket.
+ * @param outnet: outside network.
+ * @param s: socket fd.
+ * @param addr: destination address.
+ * @param addrlen: length of addr.
+ * @param ifindex: the interface, not 0.
+ * @return false on error.
+ */
+static int
+outnet_scope_bind(struct outside_network* outnet, int s,
+	struct sockaddr_storage* addr, socklen_t addrlen, unsigned int ifindex)
+{
+	if(captive_bind_socket(s, addr, addrlen, ifindex) != 0) {
+		/* the counter takes a lock, which can change errno */
+		int e = errno;
+		captive_count_scoped(outnet->captive, 1);
+		if(verbosity >= VERB_OPS) {
+			char buf[128];
+			addr_to_str(addr, addrlen, buf, sizeof(buf));
+			verbose(VERB_OPS, "cafe mode: cannot bind the socket "
+				"to interface %u for %s: %s, not sent",
+				ifindex, buf, sock_strerror(e));
+		}
+		errno = e;
+		return 0;
+	}
+	captive_count_scoped(outnet->captive, 0);
+	return 1;
+}
+
+/**
+ * Scope a new TCP socket if cafe mode says so. On failure the socket is
+ * closed.
+ * @param outnet: outside network.
+ * @param s: socket fd.
+ * @param addr: destination address.
+ * @param addrlen: length of addr.
+ * @param scoped: set to 1 if the socket was bound to an interface, else 0.
+ * @return false on error, socket closed.
+ */
+static int
+outnet_scope_tcp(struct outside_network* outnet, int s,
+	struct sockaddr_storage* addr, socklen_t addrlen, int* scoped)
+{
+	unsigned int ifindex = outnet_scope_ifindex(outnet, addr, addrlen);
+	if(scoped)
+		*scoped = (ifindex != 0);
+	if(ifindex == 0)
+		return 1;
+	if(!outnet_scope_bind(outnet, s, addr, addrlen, ifindex)) {
+		sock_close(s);
+		return 0;
+	}
+	return 1;
 }
 
 /**
@@ -679,6 +757,10 @@ reuse_tcp_find(struct outside_network* outnet, struct sockaddr_storage* addr,
 	struct comm_point c;
 	rbnode_type* result = NULL, *prev;
 	verbose(VERB_CLIENT, "reuse_tcp_find");
+	/* cafe mode: a send that is scoped takes no connection from the
+	 * tree, it opens its own (design 5.2) */
+	if(outnet_scope_ifindex(outnet, addr, addrlen) != 0)
+		return NULL;
 	memset(&key_w, 0, sizeof(key_w));
 	memset(&key_p, 0, sizeof(key_p));
 	memset(&c, 0, sizeof(c));
@@ -746,7 +828,8 @@ reuse_tcp_find(struct outside_network* outnet, struct sockaddr_storage* addr,
 	while(result && result != RBTREE_NULL &&
 		reuse_cmp_addrportssl(result->key, &key_p.reuse) == 0) {
 		if(((struct reuse_tcp*)result)->tree_by_id.count <
-			outnet->max_reuse_tcp_queries) {
+			outnet->max_reuse_tcp_queries &&
+			!((struct reuse_tcp*)result)->pending->scoped) {
 			/* same address, port, ssl-yes-or-no, and has
 			 * space for another query */
 			return (struct reuse_tcp*)result;
@@ -799,6 +882,7 @@ outnet_tcp_take_into_use(struct waiting_tcp* w)
 	log_assert(w->addrlen > 0);
 	pend->c->tcp_do_toggle_rw = 0;
 	pend->c->tcp_do_close = 0;
+	pend->scoped = 0;
 
 	/* Consistency check, if we have ssl_upstream but no sslctx, then
 	 * log an error and return failure.
@@ -813,6 +897,12 @@ outnet_tcp_take_into_use(struct waiting_tcp* w)
 		w->outnet->ip_dscp, w->ssl_upstream);
 
 	if(s == -1)
+		return 0;
+
+	/* cafe mode: bound to the interface before it connects; this
+	 * connection is not reused by a send that is not scoped */
+	if(!outnet_scope_tcp(w->outnet, s, &w->addr, w->addrlen,
+		&pend->scoped))
 		return 0;
 
 	if(!pick_outgoing_tcp(pend, w, s))
@@ -1582,7 +1672,8 @@ outnet_tcp_cb(struct comm_point* c, void* arg, int error,
 		waiting_tcp_delete(w);
 	}
 	verbose(VERB_CLIENT, "outnet_tcp_cb reuse after cb");
-	if(error == NETEVENT_NOERROR && pend->reuse.node.key) {
+	if(error == NETEVENT_NOERROR && pend->reuse.node.key &&
+		!pend->scoped) {
 		verbose(VERB_CLIENT, "outnet_tcp_cb reuse after cb: keep it");
 		/* it is in the reuse_tcp tree, with other queries, or
 		 * on the empty list. do not decommission it */
@@ -2392,6 +2483,11 @@ select_ifport(struct outside_network* outnet, struct pending* pend,
 	int reused;
 #endif
 	struct port_if* pif;
+	/* cafe mode: the interface to bind this query's socket to, 0 for
+	 * none. A scoped socket is opened for the query, as with
+	 * udp-connect, and is not taken from the sockets in use */
+	unsigned int scope = outnet_scope_ifindex(outnet, &pend->addr,
+		pend->addrlen);
 	/* randomly select interface and port */
 	if(num_if == 0) {
 		verbose(VERB_QUERY, "Need to send query but have no "
@@ -2405,7 +2501,8 @@ select_ifport(struct outside_network* outnet, struct pending* pend,
 		pif = &ifs[my_if];
 #ifndef DISABLE_EXPLICIT_PORT_RANDOMISATION
 		if(!shared_ports_fetch_random(outnet->shared_ports,
-			pif->shpif, outnet->rnd, outnet->udp_connect,
+			pif->shpif, outnet->rnd,
+			outnet->udp_connect || scope != 0,
 			pif->inuse, &portno, &reused)) {
 			tries++;
 			if(tries < MAX_PORT_RETRY)
@@ -2416,6 +2513,16 @@ select_ifport(struct outside_network* outnet, struct pending* pend,
 		if(reused) {
 			/* port already open */
 			log_assert(portno < pif->inuse);
+			if(pif->out[portno]->scoped) {
+				/* bound to the interface of cafe mode for
+				 * its query: not for this one */
+				tries++;
+				if(tries < MAX_PORT_RETRY)
+					continue;
+				log_err("failed to find an open port, "
+					"drop msg");
+				return 0;
+			}
 			pend->pc = pif->out[portno];
 			verbose(VERB_ALGO, "using UDP if=%d port=%d",
 				my_if, pend->pc->number);
@@ -2438,6 +2545,16 @@ select_ifport(struct outside_network* outnet, struct pending* pend,
 		if(fd != -1) {
 			verbose(VERB_ALGO, "opened UDP if=%d port=%d", 
 				my_if, portno);
+			if(scope != 0 && !outnet_scope_bind(outnet, fd,
+				&pend->addr, pend->addrlen, scope)) {
+				/* fail closed: no send, not unscoped */
+				sock_close(fd);
+#ifndef DISABLE_EXPLICIT_PORT_RANDOMISATION
+				shared_ports_return_port(outnet->shared_ports,
+					pif->shpif, portno);
+#endif
+				return 0;
+			}
 			if(outnet->udp_connect) {
 				/* connect() to the destination */
 				if(connect(fd, (struct sockaddr*)&pend->addr,
@@ -2467,6 +2584,7 @@ select_ifport(struct outside_network* outnet, struct pending* pend,
 			pend->pc->pif = pif;
 			pend->pc->index = pif->inuse;
 			pend->pc->num_outstanding = 0;
+			pend->pc->scoped = (scope != 0);
 			comm_point_start_listening(pend->pc->cp, fd, -1);
 
 			/* grab port in interface */
@@ -3046,6 +3164,10 @@ reuse_tcp_remove_serviced_keep(struct waiting_tcp* w,
 		 * eg. iterator no longer interested in this query */
 		return 1;
 	}
+	/* a scoped connection is never reused (see outnet_tcp_cb), so it is
+	 * not kept idle in the reuse tree either */
+	if(pend_tcp->scoped)
+		return 0;
 	/* if still open and want to keep it open */
 	if(pend_tcp->c->fd != -1 && sq->outnet->tcp_reuse.count <
 		sq->outnet->tcp_reuse_max) {
@@ -6248,6 +6370,10 @@ doh_h2_conn_create(struct outside_network* outnet, struct serviced_query* sq)
 		outnet->ip_dscp, 1);
 	if(fd == -1)
 		goto fail;
+	/* a scoped query does not come here (doh_dispatch), unless the
+	 * state changed since: bound all the same, never unscoped */
+	if(!outnet_scope_tcp(outnet, fd, &sq->addr, sq->addrlen, NULL))
+		goto fail; /* it closed fd */
 	/* the outgoing-interface, as for DNS-over-TLS */
 	if(!outnet_bind_outgoing_tcp(outnet, &sq->addr, sq->addrlen, fd,
 		&hc->pi))
@@ -6577,7 +6703,9 @@ doh_can_start(struct outside_network* outnet, struct doh_query* doh)
 {
 	int slot = outnet->doh_num_active < outnet->num_tcp;
 #ifdef USE_DOH_UPSTREAM_H2
-	if(!doh_h1_only_check(outnet, doh->sq) &&
+	/* cafe mode: a scoped query uses no pooled connection */
+	if(outnet_scope_ifindex(outnet, &doh->sq->addr, doh->sq->addrlen) == 0
+		&& !doh_h1_only_check(outnet, doh->sq) &&
 		doh_h2_pool_find(outnet, doh->sq))
 		return 1;
 #else
@@ -6604,7 +6732,10 @@ doh_dispatch(struct doh_query* doh, int from_wait)
 	log_assert(doh->sq && !doh->h2 && !doh->cp && !doh->on_wait_list &&
 		!doh->on_done_list);
 #ifdef USE_DOH_UPSTREAM_H2
-	if(!doh_h1_only_check(outnet, doh->sq)) {
+	/* cafe mode: a scoped query is sent on a connection of its own
+	 * (HTTP/1.1, bound to the interface), never on a pooled one */
+	if(outnet_scope_ifindex(outnet, &doh->sq->addr, doh->sq->addrlen) == 0
+		&& !doh_h1_only_check(outnet, doh->sq)) {
 		struct doh_h2_conn* hc = doh_h2_pool_find(outnet, doh->sq);
 		if(hc && (!doh_h2_has_room(hc) ||
 			(!from_wait && hc->w_first))) {
@@ -7227,6 +7358,14 @@ fd_for_dest(struct outside_network* outnet, struct sockaddr_storage* to_addr,
 		}
 #endif
 		if(fd != -1) {
+			/* cafe mode: bound to the interface before it sends */
+			unsigned int scope = outnet_scope_ifindex(outnet,
+				to_addr, to_addrlen);
+			if(scope != 0 && !outnet_scope_bind(outnet, fd,
+				to_addr, to_addrlen, scope)) {
+				sock_close(fd);
+				return -1;
+			}
 			return fd;
 		}
 		if(!inuse) {
@@ -7352,6 +7491,10 @@ outnet_comm_point_for_tcp(struct outside_network* outnet,
 	if(fd == -1) {
 		return 0;
 	}
+	if(!outnet_scope_tcp(outnet, fd, to_addr, to_addrlen, NULL)) {
+		/* it closed fd */
+		return 0;
+	}
 	fd_set_nonblock(fd);
 	if(!outnet_tcp_connect(fd, to_addr, to_addrlen)) {
 		/* outnet_tcp_connect has closed fd on error for us */
@@ -7432,6 +7575,10 @@ outnet_comm_point_for_http(struct outside_network* outnet,
 	if(fd == -1) {
 		return 0;
 	}
+	if(!outnet_scope_tcp(outnet, fd, to_addr, to_addrlen, NULL)) {
+		/* it closed fd */
+		return 0;
+	}
 	fd_set_nonblock(fd);
 	if(!outnet_tcp_connect(fd, to_addr, to_addrlen)) {
 		/* outnet_tcp_connect has closed fd on error for us */
@@ -7488,6 +7635,10 @@ outnet_comm_point_for_http_req(struct outside_network* outnet,
 	int fd = outnet_get_tcp_fd(to_addr, to_addrlen, outnet->tcp_mss,
 		outnet->ip_dscp, 1);
 	if(fd == -1) {
+		return NULL;
+	}
+	if(!outnet_scope_tcp(outnet, fd, to_addr, to_addrlen, NULL)) {
+		/* it closed fd */
 		return NULL;
 	}
 	/* the outgoing-interface, as for DNS-over-TLS */

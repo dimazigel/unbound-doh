@@ -1,3 +1,30 @@
+21 December 2026: unbound-doh fork
+	- unbound-control captive SECS if=NAME ADDR ...: cafe mode with an
+	  interface (design step 1, interface-scoped sockets). With the new
+	  option captive-scope: yes (the default), every socket that Unbound
+	  opens to a destination that is not loopback while cafe mode is on
+	  (UDP, TCP, DNS-over-HTTPS, the HTTP and zone-transfer clients) is
+	  bound to that interface before it connects or sends (IP_BOUND_IF
+	  and IPV6_BOUND_IF on macOS, SO_BINDTODEVICE on Linux; other
+	  systems refuse if=), so that a query leaves through the network's
+	  own interface even when it has no default route (macOS holds a
+	  login network at rank Never until the user signs in). A scoped UDP
+	  socket is opened for its query and neither taken from nor returned
+	  to the shared sockets, a TCP connection is not reused between
+	  scoped and unscoped sends, and a scoped DoH query takes no pooled
+	  HTTP/2 connection. A socket that cannot be bound is a failed send,
+	  never sent unscoped (the no-route logic of the entry fix applies).
+	  The interface is looked up, and a socket bound to it as a trial,
+	  when the command is given: an unknown one, if= twice, a system
+	  with no binding option, or an interface the process cannot bind to
+	  (SO_BINDTODEVICE needs CAP_NET_RAW before Linux 5.7) is an error
+	  and cafe mode is not entered. The
+	  status line gets ", interface NAME" at its end; the command without
+	  if= is as before. New statistics num.captive.scoped_sends and
+	  num.captive.scoped_errors. captive-scope needs a restart or reload
+	  (fast_reload refuses the change). New replay captive_scope and unit
+	  tests for the option, the parser and the decision.
+
 18 December 2026: unbound-doh fork
 	- unbound-control captive: a client's question asked just after
 	  cafe mode was entered, left, its lease ran out or its addresses

@@ -179,9 +179,10 @@ usage(void)
 	printf("  forward [off | addr ...]	without arg show forward setup\n");
 	printf("				or off to turn off root forwarding\n");
 	printf("				or give list of ip addresses\n");
-	printf("  captive [SECS addr ... | off]	cafe mode: without arg show it,\n");
-	printf("				SECS (1-600) and the addresses of the\n");
-	printf("				network's resolver: enter or renew it,\n");
+	printf("  captive [SECS [if=NAME] addr ... | off]	cafe mode: without arg\n");
+	printf("				show it, SECS (1-600) and the addresses\n");
+	printf("				of the network's resolver: enter or renew\n");
+	printf("				it; if=NAME sends through that interface;\n");
 	printf("				off: leave it\n");
 	printf("  ratelimit_list [+a]		list ratelimited domains\n");
 	printf("  ip_ratelimit_list [+a]	list ratelimited ip addresses\n");
@@ -527,6 +528,8 @@ static void do_stats_shm(struct config_file* cfg, struct ub_stats_info* stats,
 		pr_stats(nm, &stats[i+1], refresh);
 	}
 	pr_stats("total", &stats[0], refresh);
+	PR_UL("num.captive.scoped_sends", stats[0].svr.captive_scoped_sends);
+	PR_UL("num.captive.scoped_errors", stats[0].svr.captive_scoped_errors);
 	print_uptime(shm_stat);
 	if(cfg->stat_extended) {
 		print_mem(shm_stat, &stats[0], refresh);

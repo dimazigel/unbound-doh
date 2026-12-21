@@ -70,6 +70,9 @@
 #include "daemon/worker.h"
 #include "services/cache_refresh.h"
 #include "services/captive.h"
+#ifdef HAVE_NET_IF_H
+#include <net/if.h>
+#endif
 #include "iterator/iter_fwd.h"
 #include "iterator/iter_delegpt.h"
 #include "iterator/iter_utils.h"
@@ -181,6 +184,7 @@ repevt_string(enum replay_event_type t)
 	case repevt_captive: return "CAPTIVE";
 	case repevt_captive_state: return "CAPTIVE_STATE";
 	case repevt_check_captive: return "CHECK_CAPTIVE";
+	case repevt_check_captive_exact: return "CHECK_CAPTIVE_EXACT";
 	default:		 return "UNKNOWN";
 	}
 }
@@ -877,6 +881,24 @@ do_flush_infra_all(struct replay_runtime* runtime)
 	}
 }
 
+/** cafe mode: the name of the loopback interface differs between systems
+ * (lo0, lo); a replay writes if=@LOOPBACK@ and gets the host's own */
+static void
+captive_loopback_name(char* args, size_t len)
+{
+	char* p = strstr(args, "@LOOPBACK@"), rest[1024], name[64];
+	if(!p)
+		return;
+#ifdef HAVE_IF_NAMETOINDEX
+	if(!if_indextoname(1, name))
+#endif
+		(void)strlcpy(name, "lo0", sizeof(name));
+	(void)strlcpy(rest, p+strlen("@LOOPBACK@"), sizeof(rest));
+	*p = 0;
+	(void)strlcat(args, name, len);
+	(void)strlcat(args, rest, len);
+}
+
 /** cafe mode: the captive command on worker 0, with the parser and the
  * routines of unbound-control captive; with state_only, only the shared
  * state changes, as another thread sees it */
@@ -893,6 +915,7 @@ do_captive(struct replay_runtime* runtime, struct replay_moment* mom,
 			mom->time_step);
 	w = d->workers[0];
 	(void)strlcpy(args, mom->string?mom->string:"", sizeof(args));
+	captive_loopback_name(args, sizeof(args));
 	log_info("testbound: captive%s %s", state_only?" (state only)":"",
 		args);
 	switch(captive_parse(args, &a, err, sizeof(err))) {
@@ -920,18 +943,23 @@ do_captive(struct replay_runtime* runtime, struct replay_moment* mom,
 
 /** cafe mode: check the state line */
 static void
-do_check_captive(struct replay_runtime* runtime, struct replay_moment* mom)
+do_check_captive(struct replay_runtime* runtime, struct replay_moment* mom,
+	int exact)
 {
 	struct daemon* d = runtime->daemon;
-	char buf[512];
+	char buf[512], want[512];
 	if(!d || !d->captive || !mom->string)
 		fatal_exit("testbound: STEP %d CHECK_CAPTIVE: no daemon or "
 			"no text", mom->time_step);
+	(void)strlcpy(want, mom->string, sizeof(want));
+	captive_loopback_name(want, sizeof(want));
 	captive_status(d->captive, runtime->now_secs, buf, sizeof(buf));
 	log_info("testbound: CHECK_CAPTIVE %s", buf);
-	if(strncmp(buf, mom->string, strlen(mom->string)) != 0)
-		fatal_exit("testbound: STEP %d CHECK_CAPTIVE: got '%s', "
-			"wanted '%s'", mom->time_step, buf, mom->string);
+	if(exact ? strcmp(buf, want) != 0 :
+		strncmp(buf, want, strlen(want)) != 0)
+		fatal_exit("testbound: STEP %d CHECK_CAPTIVE%s: got '%s', "
+			"wanted '%s'", mom->time_step, exact?"_EXACT":"", buf,
+			want);
 }
 
 /** check the counts of answers served expired, by how long past their
@@ -1361,7 +1389,11 @@ do_moment_and_advance(struct replay_runtime* runtime)
 		advance_moment(runtime);
 		break;
 	case repevt_check_captive:
-		do_check_captive(runtime, runtime->now);
+		do_check_captive(runtime, runtime->now, 0);
+		advance_moment(runtime);
+		break;
+	case repevt_check_captive_exact:
+		do_check_captive(runtime, runtime->now, 1);
 		advance_moment(runtime);
 		break;
 	case repevt_flush_message:
