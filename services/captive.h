@@ -92,8 +92,8 @@
  *     ADDR ...) and captive-scope is yes, every socket that Unbound opens
  *     to a destination that is not loopback while the state is in effect
  *     (UDP, TCP, DNS-over-HTTPS and the HTTP and zone-transfer clients) is
- *     bound to that interface (IP_BOUND_IF and IPV6_BOUND_IF where they
- *     exist, SO_BINDTODEVICE on Linux) before it connects or sends, so
+ *     bound to that interface (IP_BOUND_IF and IPV6_BOUND_IF on macOS,
+ *     SO_BINDTODEVICE on Linux; other systems refuse if=) before it connects or sends, so
  *     that a query leaves through the network's own interface even when
  *     that interface has no default route (macOS keeps a login network at
  *     rank Never until the user signs in, and sends nothing unscoped
@@ -210,6 +210,11 @@ struct captive {
 	/** captive-scope: yes. Set at start and at every reload, read under
 	 * the lock; no effect without an interface */
 	int scope;
+	/** lock-free hint for captive_scope_for: set, under the lock, when
+	 * on, an interface is set and scope is yes; cleared when any of them
+	 * is cleared. May be stale-set after a lease ran out (the locked
+	 * check then decides), never stale-clear. Read without the lock */
+	volatile int scope_hint;
 	/** sockets bound to the interface since the daemon started */
 	size_t scoped_sends;
 	/** sockets that could not be bound, since the daemon started */

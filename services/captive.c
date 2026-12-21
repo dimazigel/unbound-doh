@@ -61,6 +61,13 @@
 #include <netinet/in.h>
 #endif
 
+/** Refresh the lock-free hint; the lock is held. */
+static void
+captive_hint_locked(struct captive* c)
+{
+	c->scope_hint = (c->on && c->ifindex != 0 && c->scope) ? 1 : 0;
+}
+
 struct captive*
 captive_create(void)
 {
@@ -411,6 +418,7 @@ captive_set(struct captive* c, struct captive_args* a, time_t now)
 	c->ifindex = a->ifindex;
 	memmove(c->ifname, a->ifname, sizeof(c->ifname));
 	c->until = now + a->secs;
+	captive_hint_locked(c);
 	lock_basic_unlock(&c->lock);
 	return r;
 }
@@ -422,6 +430,7 @@ captive_leave(struct captive* c, time_t now)
 	lock_basic_lock(&c->lock);
 	r = captive_on_locked(c, now);
 	c->on = 0;
+	captive_hint_locked(c);
 	lock_basic_unlock(&c->lock);
 	return r;
 }
@@ -559,6 +568,7 @@ captive_set_scope(struct captive* c, int scope)
 {
 	lock_basic_lock(&c->lock);
 	c->scope = scope;
+	captive_hint_locked(c);
 	lock_basic_unlock(&c->lock);
 }
 
@@ -601,6 +611,10 @@ captive_scope_for(struct captive* c, time_t now,
 {
 	unsigned int ifindex = 0;
 	int scope = 0;
+	/* the usual state (no cafe mode, or no scoping) takes no lock: this
+	 * runs for every socket and every upstream dispatch */
+	if(!c->scope_hint)
+		return 0;
 	lock_basic_lock(&c->lock);
 	if(captive_on_locked(c, now)) {
 		ifindex = c->ifindex;
