@@ -70,6 +70,9 @@
 #include "daemon/worker.h"
 #include "services/cache_refresh.h"
 #include "services/captive.h"
+#ifdef HAVE_NET_IF_H
+#include <net/if.h>
+#endif
 #include "iterator/iter_fwd.h"
 #include "iterator/iter_delegpt.h"
 #include "iterator/iter_utils.h"
@@ -877,6 +880,24 @@ do_flush_infra_all(struct replay_runtime* runtime)
 	}
 }
 
+/** cafe mode: the name of the loopback interface differs between systems
+ * (lo0, lo); a replay writes if=@LOOPBACK@ and gets the host's own */
+static void
+captive_loopback_name(char* args, size_t len)
+{
+	char* p = strstr(args, "@LOOPBACK@"), rest[1024], name[64];
+	if(!p)
+		return;
+#ifdef HAVE_IF_NAMETOINDEX
+	if(!if_indextoname(1, name))
+#endif
+		(void)strlcpy(name, "lo0", sizeof(name));
+	(void)strlcpy(rest, p+strlen("@LOOPBACK@"), sizeof(rest));
+	*p = 0;
+	(void)strlcat(args, name, len);
+	(void)strlcat(args, rest, len);
+}
+
 /** cafe mode: the captive command on worker 0, with the parser and the
  * routines of unbound-control captive; with state_only, only the shared
  * state changes, as another thread sees it */
@@ -893,6 +914,7 @@ do_captive(struct replay_runtime* runtime, struct replay_moment* mom,
 			mom->time_step);
 	w = d->workers[0];
 	(void)strlcpy(args, mom->string?mom->string:"", sizeof(args));
+	captive_loopback_name(args, sizeof(args));
 	log_info("testbound: captive%s %s", state_only?" (state only)":"",
 		args);
 	switch(captive_parse(args, &a, err, sizeof(err))) {

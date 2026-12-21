@@ -46,6 +46,7 @@
 #include "iterator/iter_delegpt.h"
 #include "util/log.h"
 #include "util/net_help.h"
+#include "util/config_file.h"
 #include "util/regional.h"
 #ifdef HAVE_NET_IF_H
 #include <net/if.h>
@@ -481,6 +482,185 @@ modules_test(void)
 		sizeof(n)) && strcmp(n, "ipset") == 0);
 }
 
+/** the address as a socket address */
+static void
+sa(const char* str, struct sockaddr_storage* addr, socklen_t* len)
+{
+	unit_assert(ipstrtoaddr(str, UNBOUND_DNS_PORT, addr, len));
+}
+
+/** the interface option of the command, and the decision to bind a socket */
+static void
+scope_test(void)
+{
+	struct captive_args a;
+	struct captive* c = captive_create();
+	struct sockaddr_storage addr;
+	socklen_t len;
+	time_t now = 100000;
+	unsigned int i1 = ll_index(1);
+	char buf[512], cmd[128], name[CAPTIVE_IFNAME_MAX];
+	unit_show_feature("captive interface scope");
+	unit_assert(c);
+	/* the option: default yes, yes or no, nothing else; the state is
+	 * yes until the config says otherwise */
+	{
+		struct config_file* cfg = config_create();
+		char* val;
+		unit_assert(cfg);
+		unit_assert(cfg->captive_scope == 1);
+		unit_assert(config_set_option(cfg, "captive-scope:", "no"));
+		unit_assert(cfg->captive_scope == 0);
+		unit_assert(config_get_option_collate(cfg, "captive-scope",
+			&val) == 0);
+		unit_assert(val && strncmp(val, "no", 2) == 0);
+		free(val);
+		unit_assert(config_set_option(cfg, "captive-scope:", "yes"));
+		unit_assert(cfg->captive_scope == 1);
+		unit_assert(!config_set_option(cfg, "captive-scope:", "maybe"));
+		config_delete(cfg);
+	}
+	/* the decision, pure: loopback never, no interface never, captive
+	 * scope no never, any other address through the interface */
+	sa("192.0.2.53", &addr, &len);
+	unit_assert(captive_scope_decide(7, 1, &addr, len) == 7);
+	unit_assert(captive_scope_decide(0, 1, &addr, len) == 0);
+	unit_assert(captive_scope_decide(7, 0, &addr, len) == 0);
+	sa("2001:db8::53", &addr, &len);
+	unit_assert(captive_scope_decide(7, 1, &addr, len) == 7);
+	sa("fe80::1", &addr, &len);
+	unit_assert(captive_scope_decide(7, 1, &addr, len) == 7);
+	sa("127.0.0.1", &addr, &len);
+	unit_assert(captive_scope_decide(7, 1, &addr, len) == 0);
+	sa("127.53.53.53", &addr, &len);
+	unit_assert(captive_scope_decide(7, 1, &addr, len) == 0);
+	sa("128.0.0.1", &addr, &len);
+	unit_assert(captive_scope_decide(7, 1, &addr, len) == 7);
+	sa("::1", &addr, &len);
+	unit_assert(captive_scope_decide(7, 1, &addr, len) == 0);
+	sa("::ffff:127.0.0.1", &addr, &len);
+	unit_assert(captive_scope_decide(7, 1, &addr, len) == 0);
+	sa("::ffff:192.0.2.1", &addr, &len);
+	unit_assert(captive_scope_decide(7, 1, &addr, len) == 7);
+	sa("::2", &addr, &len);
+	unit_assert(captive_scope_decide(7, 1, &addr, len) == 7);
+	sa("::", &addr, &len);
+	unit_assert(captive_scope_decide(7, 1, &addr, len) == 7);
+	/* the command: no interface by default, as before */
+	unit_assert(parse("60 192.0.2.53", &a) == captive_cmd_set);
+	unit_assert(a.ifindex == 0 && a.ifname[0] == 0);
+#ifdef HAVE_IF_NAMETOINDEX
+	if(captive_scope_supported() && i1 != 0 &&
+		if_indextoname(i1, name) != NULL) {
+		/* if=NAME anywhere after SECS, once; the number is looked up */
+		snprintf(cmd, sizeof(cmd), "60 if=%s 192.0.2.53 198.51.100.53",
+			name);
+		unit_assert(parse(cmd, &a) == captive_cmd_set);
+		unit_assert(a.ifindex == i1 && strcmp(a.ifname, name) == 0);
+		unit_assert(a.num == 2);
+		snprintf(cmd, sizeof(cmd), "60 192.0.2.53 if=%s 198.51.100.53",
+			name);
+		unit_assert(parse(cmd, &a) == captive_cmd_set);
+		unit_assert(a.ifindex == i1 && a.num == 2);
+		snprintf(cmd, sizeof(cmd), "60 192.0.2.53 if=%s", name);
+		unit_assert(parse(cmd, &a) == captive_cmd_set);
+		unit_assert(a.ifindex == i1);
+		/* twice is an error, also the same one */
+		snprintf(cmd, sizeof(cmd), "60 if=%s if=%s 192.0.2.53", name,
+			name);
+		unit_assert(parse(cmd, &a) == captive_cmd_error);
+		/* the interface alone is not an address */
+		snprintf(cmd, sizeof(cmd), "60 if=%s", name);
+		unit_assert(parse(cmd, &a) == captive_cmd_error);
+		/* the state keeps it, shows it, and a change of it replaces */
+		snprintf(cmd, sizeof(cmd), "60 if=%s 192.0.2.53", name);
+		unit_assert(set(c, cmd, now) == captive_entered);
+		sa("192.0.2.53", &addr, &len);
+		unit_assert(captive_scope_for(c, now, &addr, len) == i1);
+		sa("127.0.0.1", &addr, &len);
+		unit_assert(captive_scope_for(c, now, &addr, len) == 0);
+		captive_status(c, now, buf, sizeof(buf));
+		snprintf(cmd, sizeof(cmd), "captive: on 192.0.2.53, 60 s left, "
+			"0 asked, 0 held, interface %s", name);
+		unit_assert(strcmp(buf, cmd) == 0);
+		snprintf(cmd, sizeof(cmd), "30 if=%s 192.0.2.53", name);
+		unit_assert(set(c, cmd, now) == captive_renewed);
+		/* the same addresses without the interface: replaced, and
+		 * nothing is scoped any more */
+		unit_assert(set(c, "30 192.0.2.53", now) == captive_replaced);
+		sa("192.0.2.53", &addr, &len);
+		unit_assert(captive_scope_for(c, now, &addr, len) == 0);
+		captive_status(c, now, buf, sizeof(buf));
+		unit_assert(strcmp(buf, "captive: on 192.0.2.53, 30 s left, "
+			"0 asked, 0 held") == 0);
+		/* captive-scope: no: shown, not used */
+		snprintf(cmd, sizeof(cmd), "30 if=%s 192.0.2.53", name);
+		unit_assert(set(c, cmd, now) == captive_replaced);
+		captive_set_scope(c, 0);
+		unit_assert(captive_scope_for(c, now, &addr, len) == 0);
+		captive_status(c, now, buf, sizeof(buf));
+		snprintf(cmd, sizeof(cmd), "captive: on 192.0.2.53, 30 s left, "
+			"0 asked, 0 held, interface %s (captive-scope: no, "
+			"not used)", name);
+		unit_assert(strcmp(buf, cmd) == 0);
+		captive_set_scope(c, 1);
+		unit_assert(captive_scope_for(c, now, &addr, len) == i1);
+		/* after the lease: nothing is scoped */
+		unit_assert(captive_scope_for(c, now+31, &addr, len) == 0);
+		unit_assert(captive_leave(c, now) == 1);
+		unit_assert(captive_scope_for(c, now, &addr, len) == 0);
+	}
+#else
+	(void)i1; (void)buf; (void)name; (void)cmd;
+#endif
+	/* an unknown interface is an error, the state is not entered */
+	unit_assert(parse("60 if=nosuchif0 192.0.2.53", &a) ==
+		captive_cmd_error);
+	unit_assert(parse("60 if= 192.0.2.53", &a) == captive_cmd_error);
+	unit_assert(parse("60 if=0123456789012345678901234567890123456789 "
+		"192.0.2.53", &a) == captive_cmd_error);
+	unit_assert(!captive_active(c, now, NULL));
+	/* the counters */
+	{
+		size_t sends = 1, errors = 1;
+		captive_get_scoped(c, &sends, &errors);
+		unit_assert(sends == 0 && errors == 0);
+		captive_count_scoped(c, 0);
+		captive_count_scoped(c, 0);
+		captive_count_scoped(c, 1);
+		captive_get_scoped(c, &sends, &errors);
+		unit_assert(sends == 2 && errors == 1);
+	}
+	captive_delete(c);
+}
+
+/** binding a socket to an interface: the unprivileged call itself */
+static void
+bind_test(void)
+{
+	struct sockaddr_storage addr;
+	socklen_t len;
+	unsigned int i1 = ll_index(1);
+	int fd;
+	unit_show_feature("captive bind a socket to an interface");
+	if(!captive_scope_supported() || i1 == 0)
+		return;
+	sa("192.0.2.1", &addr, &len);
+	fd = socket(AF_INET, SOCK_DGRAM, 0);
+	unit_assert(fd != -1);
+	/* the first interface (a loopback one) is there to bind to; an
+	 * interface number that does not exist is refused */
+	if(captive_bind_socket(fd, &addr, len, i1) != 0) {
+		/* SO_BINDTODEVICE is for a privileged process on an old
+		 * Linux; everything else must work unprivileged */
+		unit_assert(errno == EPERM || errno == EACCES);
+		sock_close(fd);
+		return;
+	}
+	unit_assert(captive_bind_socket(fd, &addr, len, 65000) == -1);
+	sock_close(fd);
+}
+
 void
 captive_test(void)
 {
@@ -489,4 +669,6 @@ captive_test(void)
 	state_test();
 	delegpt_test();
 	modules_test();
+	scope_test();
+	bind_test();
 }

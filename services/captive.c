@@ -57,6 +57,9 @@
 #ifdef HAVE_NETIOAPI_H
 #include <netioapi.h>
 #endif
+#ifdef HAVE_NETINET_IN_H
+#include <netinet/in.h>
+#endif
 
 struct captive*
 captive_create(void)
@@ -65,6 +68,7 @@ captive_create(void)
 	if(!c)
 		return NULL;
 	lock_basic_init(&c->lock);
+	c->scope = 1;
 	return c;
 }
 
@@ -188,6 +192,27 @@ captive_has_addr(struct sockaddr_storage* list, socklen_t* lens, int num,
 	return 0;
 }
 
+/** the name of an interface of the host: its number and name go in a */
+static int
+captive_ifname_ok(const char* name, struct captive_args* a)
+{
+#ifdef HAVE_IF_NAMETOINDEX
+	unsigned int idx;
+	if(*name == 0 || strlen(name) >= CAPTIVE_IFNAME_MAX ||
+		strlen(name) >= IF_NAMESIZE)
+		return 0;
+	idx = if_nametoindex(name);
+	if(idx == 0)
+		return 0;
+	a->ifindex = idx;
+	snprintf(a->ifname, sizeof(a->ifname), "%s", name);
+	return 1;
+#else
+	(void)name; (void)a;
+	return 0;
+#endif
+}
+
 enum captive_cmd
 captive_parse(char* str, struct captive_args* a, char* err, size_t errlen)
 {
@@ -218,8 +243,8 @@ captive_parse(char* str, struct captive_args* a, char* err, size_t errlen)
 		return captive_cmd_off;
 	}
 	if(*tok < '0' || *tok > '9') {
-		snprintf(err, errlen, "error: expected captive SECS ADDR "
-			"[ADDR ...], captive off, or captive");
+		snprintf(err, errlen, "error: expected captive SECS [if=NAME] "
+			"ADDR [ADDR ...], captive off, or captive");
 		return captive_cmd_error;
 	}
 	secs = strtol(tok, &end, 10);
@@ -237,6 +262,27 @@ captive_parse(char* str, struct captive_args* a, char* err, size_t errlen)
 			*p++ = 0;
 		while(*p == ' ' || *p == '\t')
 			p++;
+		if(strncmp(tok, "if=", 3) == 0) {
+			/* the interface to send through: once, anywhere
+			 * after SECS */
+			if(a->ifindex != 0) {
+				snprintf(err, errlen, "error: if= given "
+					"twice: %s", tok);
+				return captive_cmd_error;
+			}
+			if(!captive_scope_supported()) {
+				snprintf(err, errlen, "error: this system "
+					"cannot bind a socket to an interface; "
+					"leave out %s", tok);
+				return captive_cmd_error;
+			}
+			if(!captive_ifname_ok(tok+3, a)) {
+				snprintf(err, errlen, "error: unknown "
+					"interface in %s", tok);
+				return captive_cmd_error;
+			}
+			continue;
+		}
 		if((at = strchr(tok, '@')) != NULL && !captive_port_ok(at+1)) {
 			snprintf(err, errlen, "error: bad port, not from 1 to "
 				"65535: %s", tok);
@@ -348,11 +394,12 @@ captive_set(struct captive* c, struct captive_args* a, time_t now)
 		c->on = 1;
 		c->asked = 0;
 		c->held = 0;
-	} else if(captive_same_addrs(c, a)) {
+	} else if(captive_same_addrs(c, a) && c->ifindex == a->ifindex) {
 		r = captive_renewed;
 	} else {
-		/* a lookup sent to the old addresses starts over at its next
-		 * send, and asks the new ones */
+		/* a lookup sent to the old addresses (or through the old
+		 * interface) starts over at its next send, and asks the new
+		 * ones */
 		r = captive_replaced;
 		c->gen++;
 	}
@@ -361,6 +408,8 @@ captive_set(struct captive* c, struct captive_args* a, time_t now)
 		memmove(&c->addr[i], &a->addr[i], a->addrlen[i]);
 		c->addrlen[i] = a->addrlen[i];
 	}
+	c->ifindex = a->ifindex;
+	memmove(c->ifname, a->ifname, sizeof(c->ifname));
 	c->until = now + a->secs;
 	lock_basic_unlock(&c->lock);
 	return r;
@@ -470,9 +519,15 @@ captive_status(struct captive* c, time_t now, char* buf, size_t len)
 		else	n += (size_t)snprintf(buf+n, len-n, " %s", a);
 	}
 	if(n < len)
-		snprintf(buf+n, len-n, ", %d s left, %u asked, %u held",
+		n += (size_t)snprintf(buf+n, len-n,
+			", %d s left, %u asked, %u held",
 			(int)(c->until - now), (unsigned)c->asked,
 			(unsigned)c->held);
+	/* the interface after the v1 words, so that a reader of the first
+	 * part of the line is not disturbed */
+	if(c->ifindex != 0 && n < len)
+		snprintf(buf+n, len-n, ", interface %s%s", c->ifname,
+			c->scope?"":" (captive-scope: no, not used)");
 	lock_basic_unlock(&c->lock);
 }
 
@@ -486,4 +541,117 @@ captive_default_upstream(struct module_env* env, struct query_info* qinfo)
 		return 0;
 	iter_stub_fwd_upstream_env(env, qinfo, 0, NULL, &up);
 	return up.key == 0;
+}
+
+int
+captive_scope_supported(void)
+{
+#if (defined(IP_BOUND_IF) && defined(IPV6_BOUND_IF)) || \
+	defined(SO_BINDTODEVICE)
+	return 1;
+#else
+	return 0;
+#endif
+}
+
+void
+captive_set_scope(struct captive* c, int scope)
+{
+	lock_basic_lock(&c->lock);
+	c->scope = scope;
+	lock_basic_unlock(&c->lock);
+}
+
+/** loopback: 127.0.0.0/8, ::1, ::ffff:127.0.0.0/104 */
+static int
+captive_addr_loopback(struct sockaddr_storage* addr, socklen_t len)
+{
+	if(addr->ss_family == AF_INET &&
+		len >= (socklen_t)sizeof(struct sockaddr_in))
+		return ((uint8_t*)&((struct sockaddr_in*)addr)->sin_addr)[0]
+			== 127;
+	if(addr->ss_family == AF_INET6 &&
+		len >= (socklen_t)sizeof(struct sockaddr_in6)) {
+		uint8_t* a = (uint8_t*)&((struct sockaddr_in6*)addr)->sin6_addr;
+		static const uint8_t zeros[16] = {0,0,0,0, 0,0,0,0, 0,0,0,0,
+			0,0,0,0};
+		if(memcmp(a, zeros, 10) != 0)
+			return 0;
+		if(a[10] == 0xff && a[11] == 0xff)
+			return a[12] == 127;
+		return memcmp(a+10, zeros, 5) == 0 && a[15] == 1;
+	}
+	return 0;
+}
+
+unsigned int
+captive_scope_decide(unsigned int ifindex, int scope,
+	struct sockaddr_storage* addr, socklen_t addrlen)
+{
+	if(ifindex == 0 || !scope)
+		return 0;
+	if(captive_addr_loopback(addr, addrlen))
+		return 0;
+	return ifindex;
+}
+
+unsigned int
+captive_scope_for(struct captive* c, time_t now,
+	struct sockaddr_storage* addr, socklen_t addrlen)
+{
+	unsigned int ifindex = 0;
+	int scope = 0;
+	lock_basic_lock(&c->lock);
+	if(captive_on_locked(c, now)) {
+		ifindex = c->ifindex;
+		scope = c->scope;
+	}
+	lock_basic_unlock(&c->lock);
+	return captive_scope_decide(ifindex, scope, addr, addrlen);
+}
+
+int
+captive_bind_socket(int fd, struct sockaddr_storage* addr, socklen_t addrlen,
+	unsigned int ifindex)
+{
+#if defined(IP_BOUND_IF) && defined(IPV6_BOUND_IF)
+	int idx = (int)ifindex;
+	if(addr_is_ip6(addr, addrlen))
+		return setsockopt(fd, IPPROTO_IPV6, IPV6_BOUND_IF, &idx,
+			(socklen_t)sizeof(idx));
+	return setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &idx,
+		(socklen_t)sizeof(idx));
+#elif defined(SO_BINDTODEVICE)
+	char name[IF_NAMESIZE+1];
+	(void)addr; (void)addrlen;
+	if(!if_indextoname(ifindex, name)) {
+		errno = ENODEV;
+		return -1;
+	}
+	return setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, name,
+		(socklen_t)strlen(name)+1);
+#else
+	(void)fd; (void)addr; (void)addrlen; (void)ifindex;
+	errno = ENOSYS;
+	return -1;
+#endif
+}
+
+void
+captive_count_scoped(struct captive* c, int error)
+{
+	lock_basic_lock(&c->lock);
+	if(error)
+		c->scoped_errors++;
+	else	c->scoped_sends++;
+	lock_basic_unlock(&c->lock);
+}
+
+void
+captive_get_scoped(struct captive* c, size_t* sends, size_t* errors)
+{
+	lock_basic_lock(&c->lock);
+	*sends = c->scoped_sends;
+	*errors = c->scoped_errors;
+	lock_basic_unlock(&c->lock);
 }

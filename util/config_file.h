@@ -800,6 +800,9 @@ struct config_file {
 	int adblock_log;
 	/** TTL of the answers to blocked queries */
 	int adblock_ttl;
+	/** cafe mode: bind sockets to the interface of the command (yes);
+	 * no effect without an interface */
+	int captive_scope;
 	/** refresh popular cache entries before they expire */
 	int cache_refresh;
 	/** maximum refresh lookups per minute */

@@ -88,6 +88,21 @@
  *     SERVFAIL, and so is one that sent nothing (every address in backoff
  *     in the infra cache). No reply also skips the mesh's serve-expired
  *     fallback for that question.
+ *  9. scoping: when the command names an interface (captive SECS if=NAME
+ *     ADDR ...) and captive-scope is yes, every socket that Unbound opens
+ *     to a destination that is not loopback while the state is in effect
+ *     (UDP, TCP, DNS-over-HTTPS and the HTTP and zone-transfer clients) is
+ *     bound to that interface (IP_BOUND_IF and IPV6_BOUND_IF where they
+ *     exist, SO_BINDTODEVICE on Linux) before it connects or sends, so
+ *     that a query leaves through the network's own interface even when
+ *     that interface has no default route (macOS keeps a login network at
+ *     rank Never until the user signs in, and sends nothing unscoped
+ *     there). A scoped UDP socket is opened for its query, never taken
+ *     from or returned to the pool of shared sockets, and a connection
+ *     opened before the state, or scoped, is not reused for the other kind
+ *     of send. FAIL CLOSED: a socket that cannot be scoped is a failed
+ *     send (rule 8 applies), never sent unscoped. Without an interface,
+ *     or with captive-scope: no, nothing changes: sends are as before.
  * An auth zone for upstream (also a root mirror) counts only where it has
  * an authoritative answer, found as in the normal state (with a forward
  * zone, the auth zone of its name); otherwise it is passed over. The
@@ -99,7 +114,16 @@
  * and so does the hold of the refresher. A reload or a restart ends it.
  * There is one state for all threads, under one leaf lock.
  *
- * Named, not engineered around: a lease that runs out is not a leave
+ * Named, not engineered around: the interface is looked up once, when the
+ * command is given (an interface that goes away and comes back with
+ * another number is not followed: sends fail, the next renewal resolves
+ * it again); the state is read when the socket is opened, so a send
+ * that was decided just before the state changed goes the way the state
+ * then says; a scoped send walks around a split routing setup on purpose
+ * (the user chose the interface); on Linux the option is set after the
+ * socket is bound to its local address, and whether an unprivileged
+ * process may do that depends on the kernel (not verified); a lease that
+ * runs out is not a leave
  * (nothing is dropped, the infra cache and the bogus entries are not
  * cleared); a step of the clock
  * backwards lengthens the lease and the hold; a lookup of Unbound's own
@@ -151,6 +175,8 @@ struct query_info;
 #define CAPTIVE_MAX_SECS 600
 /** the TTL cap of an answer from the captive resolver, in seconds */
 #define CAPTIVE_TTL_CAP 10
+/** the most characters of an interface name, with the end */
+#define CAPTIVE_IFNAME_MAX 32
 
 /**
  * The cafe mode state, one for the daemon.
@@ -176,6 +202,18 @@ struct captive {
 	size_t asked;
 	/** lookups held (SERVFAIL, nothing sent) since it was entered */
 	size_t held;
+	/** the interface that sockets are bound to, its number (0: none,
+	 * sends are not scoped), and its name for the status line */
+	unsigned int ifindex;
+	/** the name of the interface */
+	char ifname[CAPTIVE_IFNAME_MAX];
+	/** captive-scope: yes. Set at start and at every reload, read under
+	 * the lock; no effect without an interface */
+	int scope;
+	/** sockets bound to the interface since the daemon started */
+	size_t scoped_sends;
+	/** sockets that could not be bound, since the daemon started */
+	size_t scoped_errors;
 };
 
 /** the arguments of the captive command */
@@ -188,6 +226,10 @@ struct captive_args {
 	struct sockaddr_storage addr[CAPTIVE_MAX_ADDRS];
 	/** their lengths */
 	socklen_t addrlen[CAPTIVE_MAX_ADDRS];
+	/** the interface number from if=NAME, 0 if none was given */
+	unsigned int ifindex;
+	/** its name */
+	char ifname[CAPTIVE_IFNAME_MAX];
 };
 
 /** what a captive command asks for */
@@ -227,7 +269,11 @@ struct captive* captive_create(void);
 void captive_delete(struct captive* c);
 
 /**
- * Parse the arguments of the captive command.
+ * Parse the arguments of the captive command: SECS [if=NAME] ADDR [ADDR
+ * ...]. The token if=NAME may stand anywhere after SECS, once; NAME is
+ * looked up (if_nametoindex) now, and an unknown one is an error, so cafe
+ * mode is not entered. An interface is refused on a system that cannot
+ * bind a socket to one (captive_scope_supported).
  * Refuses the unspecified address, multicast, and a link-local IPv6
  * address without the name or number of an interface the host has. An
  * address on the do-not-query list, or of a family that is off (do-ip6,
@@ -345,5 +391,73 @@ void captive_status(struct captive* c, time_t now, char* buf, size_t len);
  * @return 1 if it does.
  */
 int captive_default_upstream(struct module_env* env, struct query_info* qinfo);
+
+/**
+ * Whether this system can bind a socket to an interface (IP_BOUND_IF,
+ * IPV6_BOUND_IF or SO_BINDTODEVICE).
+ * @return 1 if it can.
+ */
+int captive_scope_supported(void);
+
+/**
+ * Set captive-scope. Called at start and at every reload.
+ * @param c: the state.
+ * @param scope: 1 for yes.
+ */
+void captive_set_scope(struct captive* c, int scope);
+
+/**
+ * The pure decision: the interface to bind a socket to this destination
+ * to. 0 when there is none: no interface, captive-scope: no, or a
+ * loopback destination (127.0.0.0/8, ::1, ::ffff:127.0.0.0/104), which
+ * never leaves the host.
+ * @param ifindex: the interface of the state, 0 if none.
+ * @param scope: captive-scope.
+ * @param addr: the destination.
+ * @param addrlen: its length.
+ * @return the interface number or 0.
+ */
+unsigned int captive_scope_decide(unsigned int ifindex, int scope,
+	struct sockaddr_storage* addr, socklen_t addrlen);
+
+/**
+ * The interface to bind a socket to this destination to, from the state:
+ * captive_scope_decide for the state in effect. Takes the lock (a leaf
+ * lock, as captive_active); callers must hold no lock that the rules
+ * above forbid, as for captive_active.
+ * @param c: the state.
+ * @param now: the time.
+ * @param addr: the destination.
+ * @param addrlen: its length.
+ * @return the interface number or 0.
+ */
+unsigned int captive_scope_for(struct captive* c, time_t now,
+	struct sockaddr_storage* addr, socklen_t addrlen);
+
+/**
+ * Bind a socket to an interface, before it connects or sends.
+ * @param fd: the socket, not yet connected.
+ * @param addr: the destination (its family picks the option).
+ * @param addrlen: its length.
+ * @param ifindex: the interface.
+ * @return 0 on success, -1 on failure with errno set.
+ */
+int captive_bind_socket(int fd, struct sockaddr_storage* addr,
+	socklen_t addrlen, unsigned int ifindex);
+
+/**
+ * Count a socket that was bound to the interface, or that could not be.
+ * @param c: the state.
+ * @param error: 1 if the bind failed.
+ */
+void captive_count_scoped(struct captive* c, int error);
+
+/**
+ * The counters of scoped sockets.
+ * @param c: the state.
+ * @param sends: filled in.
+ * @param errors: filled in.
+ */
+void captive_get_scoped(struct captive* c, size_t* sends, size_t* errors);
 
 #endif /* SERVICES_CAPTIVE_H */

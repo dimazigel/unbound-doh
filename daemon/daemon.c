@@ -1496,4 +1496,6 @@ void daemon_apply_cfg(struct daemon* daemon, struct config_file* cfg)
 		cfg))==0)
 		fatal_exit("malloc failure updating config settings");
 	daemon_setup_cache_refresh(daemon, cfg, cleared);
+	/* no worker runs: cafe mode was left at the cleanup */
+	captive_set_scope(daemon->captive, cfg->captive_scope);
 }

@@ -4321,6 +4321,29 @@ These options are part of the ``server:`` section.
     Default: ""
 
 
+@@UAHL@unbound.conf@captive-scope@@: *<yes or no>*
+    With cafe mode (:doc:`unbound-control(8)</manpages/unbound-control>`
+    ``captive SECS if=NAME ADDR ...``) on and an interface named, bind every
+    socket Unbound opens to a destination that is not loopback to that
+    interface before it connects or sends: UDP, TCP, DNS-over-HTTPS and the
+    HTTP and zone-transfer clients.
+    The queries then leave through the network of the interface even when
+    it has no default route, as a network with a login page does not have
+    one on macOS until the user signs in.
+    Uses ``IP_BOUND_IF`` and ``IPV6_BOUND_IF`` (macOS, BSD) or
+    ``SO_BINDTODEVICE`` (Linux).
+    A socket that cannot be bound is a failed send, never sent without the
+    interface; ``num.captive.scoped_errors`` counts them and
+    ``num.captive.scoped_sends`` the sockets that were bound.
+    A UDP socket for a scoped send is opened for its query and not shared,
+    and a TCP connection is not reused between scoped and unscoped sends.
+    No effect when the command names no interface, and ``no`` sends as
+    before, unscoped.
+    A change needs a restart or ``reload``.
+
+    Default: ``yes``
+
+
 @@UAHL@unbound.conf@ede-serve-expired@@: *<yes or no>*
     If enabled, Unbound will attach an Extended DNS Error (:rfc:`8914`) *Code 3
     - Stale Answer* as EDNS0 option to the expired response.

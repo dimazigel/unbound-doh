@@ -689,7 +689,7 @@ Other forward zones from the config file are not affected by this command.
 .UNINDENT
 .INDENT 0.0
 .TP
-.B captive [\fIsecs addr ...\fP | \fIoff\fP]
+.B captive [\fIsecs\fP [\fIif=name\fP] \fIaddr ...\fP | \fIoff\fP]
 Cafe mode, for a network that shows a login page (a captive portal) and
 lets no traffic out before the sign\-in, so that the upstream servers
 cannot be reached.
@@ -719,6 +719,26 @@ interface the host has.
 An address given more than once counts once.
 Other addresses than those in effect replace them; the same addresses
 in another order renew the lease.
+.sp
+The optional \fBif=name\fP (once, anywhere after \fIsecs\fP; for example
+\fBcaptive 120 if=en0 192.0.2.53\fP) names the interface of the network.
+With
+\fBcaptive\-scope\fP \fIyes\fP (the default)
+every socket that Unbound opens to a destination that is not loopback
+while cafe mode is on is bound to that interface before it connects or
+sends, so that the query leaves through that network even when the
+interface has no default route (macOS holds a network with a login
+page back until the user signs in).
+The name is looked up when the command is given; an unknown one, or one
+on a system that cannot bind a socket to an interface, is refused
+(\fBerror: unknown interface in if=...\fP) and cafe mode is not entered.
+A socket that cannot be bound is a failed send, never sent without the
+interface (counted in \fBnum.captive.scoped_errors\fP).
+Another interface, or none, replaces the one in effect, like other
+addresses.
+Without \fBif=\fP nothing is bound, as before, and only a resolver on the
+network\(aqs own subnet can be reached while the interface has no default
+route.
 When nobody renews the lease, cafe mode ends by itself; the same command
 after that enters it again.
 Entering drops the queries that the thread of the command works on, as
@@ -744,7 +764,9 @@ When cafe mode is not in effect, \fIoff\fP does nothing.
 Without arguments the state is printed: \fBcaptive: off\fP, or
 \fBcaptive: on 192.0.2.1, 47 s left, 12 asked, 3 held\fP: the addresses,
 the time left of the lease, the lookups sent to the network\(aqs resolver
-and the lookups held since it was entered.
+and the lookups held since it was entered, then \fB, interface en0\fP
+when one was given (with \fB(captive\-scope: no, not used)\fP when
+\fBcaptive\-scope\fP is \fIno\fP).
 A link\-local IPv6 address shows its interface as a number
 (\fBfe80::1%4\fP), and another interface replaces the address.
 .sp
@@ -1882,6 +1904,21 @@ other servers.
 .B num.query.udpout 
 Number of queries that the Unbound server made using UDP outgoing towards
 other servers.
+.UNINDENT
+.INDENT 0.0
+.TP
+.B num.captive.scoped_sends 
+Number of sockets that cafe mode bound to the interface of its command
+(\fBcaptive SECS if=NAME ADDR ...\fP, with
+\fBcaptive\-scope\fP), since the start.
+Counted for the whole server.
+.UNINDENT
+.INDENT 0.0
+.TP
+.B num.captive.scoped_errors 
+Number of sockets that could not be bound to that interface, since
+the start. The send was not made.
+Counted for the whole server.
 .UNINDENT
 .INDENT 0.0
 .TP

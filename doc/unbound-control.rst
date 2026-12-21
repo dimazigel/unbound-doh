@@ -649,7 +649,7 @@ There are several commands that the server understands.
     Other forward zones from the config file are not affected by this command.
 
 
-@@UAHL@unbound-control.commands@captive@@ [*secs addr ...* | *off*]
+@@UAHL@unbound-control.commands@captive@@ [*secs* [*if=name*] *addr ...* | *off*]
     Cafe mode, for a network that shows a login page (a captive portal) and
     lets no traffic out before the sign-in, so that the upstream servers
     cannot be reached.
@@ -679,6 +679,26 @@ There are several commands that the server understands.
     An address given more than once counts once.
     Other addresses than those in effect replace them; the same addresses
     in another order renew the lease.
+
+    The optional ``if=name`` (once, anywhere after *secs*; for example
+    ``captive 120 if=en0 192.0.2.53``) names the interface of the network.
+    With
+    :ref:`captive-scope<unbound.conf.captive-scope>` *yes* (the default)
+    every socket that Unbound opens to a destination that is not loopback
+    while cafe mode is on is bound to that interface before it connects or
+    sends, so that the query leaves through that network even when the
+    interface has no default route (macOS holds a network with a login
+    page back until the user signs in).
+    The name is looked up when the command is given; an unknown one, or one
+    on a system that cannot bind a socket to an interface, is refused
+    (``error: unknown interface in if=...``) and cafe mode is not entered.
+    A socket that cannot be bound is a failed send, never sent without the
+    interface (counted in ``num.captive.scoped_errors``).
+    Another interface, or none, replaces the one in effect, like other
+    addresses.
+    Without ``if=`` nothing is bound, as before, and only a resolver on the
+    network's own subnet can be reached while the interface has no default
+    route.
     When nobody renews the lease, cafe mode ends by itself; the same command
     after that enters it again.
     Entering drops the queries that the thread of the command works on, as
@@ -704,7 +724,9 @@ There are several commands that the server understands.
     Without arguments the state is printed: ``captive: off``, or
     ``captive: on 192.0.2.1, 47 s left, 12 asked, 3 held``: the addresses,
     the time left of the lease, the lookups sent to the network's resolver
-    and the lookups held since it was entered.
+    and the lookups held since it was entered, then ``, interface en0``
+    when one was given (with ``(captive-scope: no, not used)`` when
+    :ref:`captive-scope<unbound.conf.captive-scope>` is *no*).
     A link-local IPv6 address shows its interface as a number
     (``fe80::1%4``), and another interface replaces the address.
 
@@ -1674,6 +1696,19 @@ Extended Statistics
 @@UAHL@unbound-control.stats@num.query.udpout@@
     Number of queries that the Unbound server made using UDP outgoing towards
     other servers.
+
+
+@@UAHL@unbound-control.stats@num.captive.scoped_sends@@
+    Number of sockets that cafe mode bound to the interface of its command
+    (``captive SECS if=NAME ADDR ...``, with
+    :ref:`captive-scope<unbound.conf.captive-scope>`), since the start.
+    Counted for the whole server.
+
+
+@@UAHL@unbound-control.stats@num.captive.scoped_errors@@
+    Number of sockets that could not be bound to that interface, since
+    the start. The send was not made.
+    Counted for the whole server.
 
 
 @@UAHL@unbound-control.stats@num.query.tls@@
