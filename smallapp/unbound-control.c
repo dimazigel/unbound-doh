@@ -530,6 +530,14 @@ static void do_stats_shm(struct config_file* cfg, struct ub_stats_info* stats,
 	pr_stats("total", &stats[0], refresh);
 	PR_UL("num.captive.scoped_sends", stats[0].svr.captive_scoped_sends);
 	PR_UL("num.captive.scoped_errors", stats[0].svr.captive_scoped_errors);
+	PR_UL("num.captive.join.edges", stats[0].svr.captive_join_edges);
+	PR_UL("num.captive.join.tunnel_skipped",
+		stats[0].svr.captive_join_tunnel_skipped);
+	PR_UL("num.captive.join.read_errors",
+		stats[0].svr.captive_join_read_errors);
+	PR_UL("num.captive.join.retries", stats[0].svr.captive_join_retries);
+	PR_UL("num.captive.join.slow_reads",
+		stats[0].svr.captive_join_slow_reads);
 	print_uptime(shm_stat);
 	if(cfg->stat_extended) {
 		print_mem(shm_stat, &stats[0], refresh);

@@ -946,6 +946,21 @@ struct ub_server_stats {
 	long long captive_scoped_sends;
 	/** cafe mode: sockets that could not be bound, so not sent */
 	long long captive_scoped_errors;
+	/** cafe mode, the join trigger (captive-join): join edges seen, since
+	 * the start (thread 0 reports, the state is one for all) */
+	long long captive_join_edges;
+	/** the edges whose join window would not open: a tunnel holds the
+	 * default route, or the lease is on another interface than it */
+	long long captive_join_tunnel_skipped;
+	/** the store reads that failed, and the routing messages the kernel
+	 * dropped */
+	long long captive_join_read_errors;
+	/** the store reads that were repeated because the lease, or the
+	 * default route that goes with it, was not there yet */
+	long long captive_join_retries;
+	/** the store reads that took 50 ms or longer (the event loop of
+	 * thread 0 waited for them) */
+	long long captive_join_slow_reads;
 };
 
 /**

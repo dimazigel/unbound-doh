@@ -387,6 +387,24 @@ server_stats_compile(struct worker* worker, struct ub_stats_info* s, int reset)
 		s->svr.captive_scoped_sends = (long long)sends;
 		s->svr.captive_scoped_errors = (long long)errors;
 	}
+	/* the join trigger's counters, the same way */
+	s->svr.captive_join_edges = 0;
+	s->svr.captive_join_tunnel_skipped = 0;
+	s->svr.captive_join_read_errors = 0;
+	s->svr.captive_join_retries = 0;
+	s->svr.captive_join_slow_reads = 0;
+	if(worker->env.captive && worker->thread_num == 0) {
+		size_t jc[CAPTIVE_JC_NUM];
+		captive_get_join(worker->env.captive, jc);
+		s->svr.captive_join_edges = (long long)jc[CAPTIVE_JC_EDGES];
+		s->svr.captive_join_tunnel_skipped =
+			(long long)jc[CAPTIVE_JC_TUNNEL_SKIPPED];
+		s->svr.captive_join_read_errors =
+			(long long)jc[CAPTIVE_JC_READ_ERRORS];
+		s->svr.captive_join_retries = (long long)jc[CAPTIVE_JC_RETRIES];
+		s->svr.captive_join_slow_reads =
+			(long long)jc[CAPTIVE_JC_SLOW_READS];
+	}
 	/* values from outside network */
 	s->svr.unwanted_replies = (long long)worker->back->unwanted_replies;
 	s->svr.qtcp_outgoing = (long long)worker->back->num_tcp_outgoing;
@@ -610,6 +628,12 @@ void server_stats_add(struct ub_stats_info* total, struct ub_stats_info* a)
 	total->svr.refresh_groups_open += a->svr.refresh_groups_open;
 	total->svr.captive_scoped_sends += a->svr.captive_scoped_sends;
 	total->svr.captive_scoped_errors += a->svr.captive_scoped_errors;
+	total->svr.captive_join_edges += a->svr.captive_join_edges;
+	total->svr.captive_join_tunnel_skipped +=
+		a->svr.captive_join_tunnel_skipped;
+	total->svr.captive_join_read_errors += a->svr.captive_join_read_errors;
+	total->svr.captive_join_retries += a->svr.captive_join_retries;
+	total->svr.captive_join_slow_reads += a->svr.captive_join_slow_reads;
 	total->svr.num_queries_missed_cache += a->svr.num_queries_missed_cache;
 	total->svr.num_queries_prefetch += a->svr.num_queries_prefetch;
 	total->svr.num_queries_timed_out += a->svr.num_queries_timed_out;

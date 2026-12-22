@@ -181,6 +181,30 @@ struct query_info;
 /** the most characters of an interface name, with the end */
 #define CAPTIVE_IFNAME_MAX 32
 
+/** the counters of the join trigger (services/captive_trigger.h), kept in
+ * the shared state so that every thread's statistics can read them */
+enum captive_join_count {
+	/** join edges seen (one per new lease, whatever the verdict) */
+	CAPTIVE_JC_EDGES = 0,
+	/** edges whose join window would not open: a tunnel holds the default
+	 * route, or the lease is on another interface than the default route */
+	CAPTIVE_JC_TUNNEL_SKIPPED,
+	/** store reads that failed, and routing messages the kernel dropped */
+	CAPTIVE_JC_READ_ERRORS,
+	/** store reads repeated because the lease, or the default route that
+	 * goes with it, was not there yet */
+	CAPTIVE_JC_RETRIES,
+	/** routing sockets the trigger opened since the daemon started */
+	CAPTIVE_JC_ROUTE_SOCKETS,
+	/** timers the trigger created since the daemon started */
+	CAPTIVE_JC_TIMERS,
+	/** store reads that took CAPTIVE_JOIN_SLOW_MS or longer (the event
+	 * loop waited for them) */
+	CAPTIVE_JC_SLOW_READS,
+	/** the number of counters */
+	CAPTIVE_JC_NUM
+};
+
 /**
  * The cafe mode state, one for the daemon.
  */
@@ -222,6 +246,9 @@ struct captive {
 	size_t scoped_sends;
 	/** sockets that could not be bound, since the daemon started */
 	size_t scoped_errors;
+	/** the join trigger's counters (enum captive_join_count), since the
+	 * daemon started */
+	size_t join_count[CAPTIVE_JC_NUM];
 };
 
 /** the arguments of the captive command */
@@ -249,7 +276,11 @@ enum captive_cmd {
 	/** leave (off) */
 	captive_cmd_off,
 	/** enter or renew (SECS ADDR [ADDR ...]) */
-	captive_cmd_set
+	captive_cmd_set,
+	/** the join trigger by hand (join IFACE ADDR [ADDR ...]): the
+	 * interface and the addresses are in ifindex, ifname and addr, secs
+	 * is 0 */
+	captive_cmd_join
 };
 
 /** what captive_set did */
@@ -278,11 +309,14 @@ void captive_delete(struct captive* c);
 
 /**
  * Parse the arguments of the captive command: SECS [if=NAME] ADDR [ADDR
- * ...]. The token if=NAME may stand anywhere after SECS, once; NAME is
- * looked up (if_nametoindex) now, and an unknown one is an error, so cafe
- * mode is not entered. An interface is refused on a system that cannot
- * bind a socket to one (captive_scope_supported), and when a trial bind
- * fails (captive_scope_probe).
+ * ...], off, join IFACE ADDR [ADDR ...] or nothing. The join form is the
+ * join trigger by hand (services/captive_trigger.h): it runs in worker 0,
+ * logs and counts, and changes nothing else. The token if=NAME may stand
+ * anywhere after SECS, once; NAME is looked up (if_nametoindex) now, and
+ * an unknown one is an error, so cafe mode is not entered. An interface
+ * is refused on a system that cannot bind a socket to one
+ * (captive_scope_supported), and when a trial bind fails
+ * (captive_scope_probe).
  * Refuses the unspecified address, multicast, and a link-local IPv6
  * address without the name or number of an interface the host has. An
  * address on the do-not-query list, or of a family that is off (do-ip6,
@@ -463,6 +497,22 @@ unsigned int captive_scope_for(struct captive* c, time_t now,
  */
 int captive_bind_socket(int fd, struct sockaddr_storage* addr,
 	socklen_t addrlen, unsigned int ifindex);
+
+/**
+ * Count something of the join trigger.
+ * @param c: the state.
+ * @param what: which counter.
+ * @param n: how many to add.
+ */
+void captive_count_join(struct captive* c, enum captive_join_count what,
+	size_t n);
+
+/**
+ * The counters of the join trigger.
+ * @param c: the state.
+ * @param out: filled in, CAPTIVE_JC_NUM numbers.
+ */
+void captive_get_join(struct captive* c, size_t* out);
 
 /**
  * Count a socket that was bound to the interface, or that could not be.
