@@ -1,3 +1,56 @@
+22 December 2026: unbound-doh fork
+	- Cafe mode, the join trigger (design step 2, log-only). New options
+	  captive-join: no|log-only (default no), captive-join-trigger:
+	  auto|route|poll|command and captive-join-poll: 100..5000 ms. With
+	  log-only, thread 0 notices a new lease on a physical interface and
+	  logs one line (verbosity 2) with what the network gave: the
+	  interface, the address, the router, the DHCP server id, all DNS
+	  servers, option 114 and whether a tunnel holds the default route,
+	  and what the join window would do. Nothing is held, dropped or
+	  scoped, and cafe mode is never entered. With captive-join: no
+	  nothing of it exists (no routing socket, timer, thread or
+	  allocation). The edge comes from a PF_ROUTE routing socket (macOS
+	  and the BSDs, no privilege), from a poll of the network store
+	  (macOS, SCDynamicStore), or from unbound-control captive join IFACE
+	  ADDR ... (a DHCP client hook); auto picks the first the system has.
+	  The store is read after the routing message, repeated at +20, +50,
+	  +100 and +200 ms until the lease (IPv4, DNS, DHCP) and the default
+	  route that goes with it are there; the poll waits for a lease to be
+	  all there, or for it to stay the same for two reads. A renewal that
+	  keeps the interface, address, router and server id is not an edge;
+	  a deleted address (not the delete of an alias), a link that went
+	  down or an interface that left makes the next lease new, found by
+	  number when the name is gone. On macOS Wi-Fi none of these is
+	  sent when the Mac leaves a network (measured on 4 switches between
+	  two networks and on 2 leaves with 1 same-network rejoin: no delete
+	  of the IPv4 address and no link message for the Wi-Fi interface);
+	  the only message is the delete of the IPv6 link-local address of
+	  the interface, and that is the leave, so that joining the same
+	  network again is a join (the delete of another IPv6 address, which
+	  rotates, is not, and a delete that comes after the link-local
+	  address of the new network was added does not undo that network;
+	  that relies on the two networks having different link-local
+	  addresses). Wi-Fi switched off and on again on the same network
+	  with the same lease was captured: the link-local delete is the only
+	  leave message, and the same address came back 4.8 s later. A radio
+	  off for longer or a disassociation by the access point are the
+	  same signal, but only the off and on case was captured. The poll
+	  trigger sees no routing messages, so it
+	  cannot see the delete: a leave and rejoin shorter than the poll
+	  interval, or in which the store keeps the lease, raises no edge
+	  (the same-network rejoin gap), and auto picks route on macOS, so
+	  poll there is an explicit choice. The new address of an alias is
+	  no edge. Dropped routing messages (ENOBUFS) are counted and make
+	  one store read that is compared with the leases known; that finds
+	  a join of another lease, but not a dropped delete of the
+	  link-local address when the same network is joined again. A store
+	  read is a call with no time limit in the event loop of thread 0;
+	  one of 50 ms or more is logged and counted. New statistics
+	  num.captive.join.edges, .tunnel_skipped, .read_errors, .retries and
+	  .slow_reads, a second line of unbound-control captive while it is
+	  on, the replays captive_join_off and captive_join_command, and unit
+	  tests of the decoder, the engine, the options and the command.
+
 21 December 2026: unbound-doh fork
 	- unbound-control captive SECS if=NAME ADDR ...: cafe mode with an
 	  interface (design step 1, interface-scoped sockets). With the new

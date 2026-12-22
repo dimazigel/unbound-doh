@@ -649,7 +649,7 @@ There are several commands that the server understands.
     Other forward zones from the config file are not affected by this command.
 
 
-@@UAHL@unbound-control.commands@captive@@ [*secs* [*if=name*] *addr ...* | *off*]
+@@UAHL@unbound-control.commands@captive@@ [*secs* [*if=name*] *addr ...* | *off* | *join iface addr ...*]
     Cafe mode, for a network that shows a login page (a captive portal) and
     lets no traffic out before the sign-in, so that the upstream servers
     cannot be reached.
@@ -876,6 +876,24 @@ There are several commands that the server understands.
     while cafe mode is on.
     The modules respip, python and dynlib were not checked for cache
     stores of their own.
+
+    With ``join`` and an interface (the name of the interface, then the
+    DNS server addresses of its lease, checked as those above) the join
+    trigger of cafe mode is run by hand.
+    It raises one join edge, the same as an automatic one from
+    :ref:`captive-join-trigger<unbound.conf.captive-join-trigger>`: it reads
+    the network store once (macOS) for the address, the router, the DHCP
+    server identifier, option 114 and the default route, logs the line
+    ``captive-join: join edge (log-only): ...`` at verbosity 2 and counts it.
+    A DHCP client hook can call it where the system has no trigger of its
+    own.
+    It changes nothing else: cafe mode is not entered, no query is held.
+    It is refused unless
+    :ref:`captive-join<unbound.conf.captive-join>` is *log-only*, and it
+    runs in thread 0.
+    While the trigger is on, ``captive`` without arguments prints a second
+    line: ``captive-join: log-only, trigger route, route socket 1, timer 1,
+    2 edges, last en0 192.0.2.10 would-open``.
 
 
 @@UAHL@unbound-control.commands@ratelimit_list@@ [``+a``]
@@ -1713,6 +1731,41 @@ Extended Statistics
 @@UAHL@unbound-control.stats@num.captive.scoped_errors@@
     Number of sockets that could not be bound to that interface, since
     the start. The send was not made.
+    Counted for the whole server.
+
+
+@@UAHL@unbound-control.stats@num.captive.join.edges@@
+    Number of join edges the join trigger saw (a new lease on a physical
+    interface, or ``captive join``), since the start, whatever the verdict.
+    Counted for the whole server.
+
+
+@@UAHL@unbound-control.stats@num.captive.join.tunnel_skipped@@
+    Number of join edges whose join window would not open: a tunnel holds
+    the default route, or it leaves through another physical interface
+    than the one of the lease.
+    Counted for the whole server.
+
+
+@@UAHL@unbound-control.stats@num.captive.join.read_errors@@
+    Number of store reads of the join trigger that failed, and of times the
+    kernel dropped routing messages, since the start.
+    A lease that is not all there after the last read (no DHCP entity for a
+    manual address) is no read error.
+    Counted for the whole server.
+
+
+@@UAHL@unbound-control.stats@num.captive.join.retries@@
+    Number of store reads of the join trigger that were repeated because the
+    lease, or the default route that goes with it, was not in the store
+    yet.
+    Counted for the whole server.
+
+
+@@UAHL@unbound-control.stats@num.captive.join.slow_reads@@
+    Number of store reads of the join trigger that took 50 ms or longer.
+    The event loop of thread 0 waits for the network configuration daemon
+    of the system while it reads.
     Counted for the whole server.
 
 

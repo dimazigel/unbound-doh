@@ -220,6 +220,62 @@ captive_ifname_ok(const char* name, struct captive_args* a)
 #endif
 }
 
+/** captive join IFACE ADDR [ADDR ...]: p is after "join". The addresses
+ * are those of the lease's DNS servers, checked as the ones of the captive
+ * command are: they go through captive_parse, as "1 ADDR ...". An if= is not
+ * taken here (the interface is the first word), and nothing is bound to it:
+ * the trigger only reads and logs in this version */
+static enum captive_cmd
+captive_parse_join(char* p, struct captive_args* a, char* err, size_t errlen)
+{
+	struct captive_args tmp;
+	char buf[1024], *tok, *q;
+	size_t n;
+	while(*p == ' ' || *p == '\t')
+		p++;
+	tok = p;
+	while(*p && *p != ' ' && *p != '\t')
+		p++;
+	if(*p)
+		*p++ = 0;
+	while(*p == ' ' || *p == '\t')
+		p++;
+	if(*tok == 0) {
+		snprintf(err, errlen, "error: expected captive join IFACE "
+			"ADDR [ADDR ...]");
+		return captive_cmd_error;
+	}
+	if(!captive_ifname_ok(tok, a)) {
+		snprintf(err, errlen, "error: unknown interface: %s", tok);
+		return captive_cmd_error;
+	}
+	if(*p == 0) {
+		snprintf(err, errlen, "error: captive join needs an address");
+		return captive_cmd_error;
+	}
+	for(q = p; *q; q++) {
+		if((q == p || q[-1] == ' ' || q[-1] == '\t') &&
+			strncmp(q, "if=", 3) == 0) {
+			snprintf(err, errlen, "error: captive join takes the "
+				"interface as its first word, not if=");
+			return captive_cmd_error;
+		}
+	}
+	n = strlen(p);
+	if(n + 3 > sizeof(buf)) {
+		snprintf(err, errlen, "error: too many arguments");
+		return captive_cmd_error;
+	}
+	snprintf(buf, sizeof(buf), "1 %s", p);
+	if(captive_parse(buf, &tmp, err, errlen) != captive_cmd_set)
+		return captive_cmd_error;
+	tmp.secs = 0;
+	tmp.ifindex = a->ifindex;
+	memmove(tmp.ifname, a->ifname, sizeof(tmp.ifname));
+	memmove(a, &tmp, sizeof(*a));
+	return captive_cmd_join;
+}
+
 enum captive_cmd
 captive_parse(char* str, struct captive_args* a, char* err, size_t errlen)
 {
@@ -249,9 +305,12 @@ captive_parse(char* str, struct captive_args* a, char* err, size_t errlen)
 		}
 		return captive_cmd_off;
 	}
+	if(strcmp(tok, "join") == 0)
+		return captive_parse_join(p, a, err, errlen);
 	if(*tok < '0' || *tok > '9') {
 		snprintf(err, errlen, "error: expected captive SECS [if=NAME] "
-			"ADDR [ADDR ...], captive off, or captive");
+			"ADDR [ADDR ...], captive off, captive join IFACE ADDR "
+			"[ADDR ...], or captive");
 		return captive_cmd_error;
 	}
 	secs = strtol(tok, &end, 10);
@@ -704,5 +763,23 @@ captive_get_scoped(struct captive* c, size_t* sends, size_t* errors)
 	lock_basic_lock(&c->lock);
 	*sends = c->scoped_sends;
 	*errors = c->scoped_errors;
+	lock_basic_unlock(&c->lock);
+}
+
+void
+captive_count_join(struct captive* c, enum captive_join_count what, size_t n)
+{
+	if(what < 0 || what >= CAPTIVE_JC_NUM)
+		return;
+	lock_basic_lock(&c->lock);
+	c->join_count[what] += n;
+	lock_basic_unlock(&c->lock);
+}
+
+void
+captive_get_join(struct captive* c, size_t* out)
+{
+	lock_basic_lock(&c->lock);
+	memmove(out, c->join_count, sizeof(c->join_count));
 	lock_basic_unlock(&c->lock);
 }

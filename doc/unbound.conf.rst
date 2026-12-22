@@ -4344,6 +4344,90 @@ These options are part of the ``server:`` section.
     Default: ``yes``
 
 
+@@UAHL@unbound.conf@captive-join@@: *<no or log-only>*
+    The join trigger of cafe mode: it notices the moment the machine joins
+    a network (a new lease on a physical interface, not a renewal) and
+    reads what the network gave: the interface, the address, the router,
+    the DHCP server identifier, all DNS servers, DHCP option 114 (the
+    portal URI) and whether a tunnel holds the default route.
+    With *log-only* it logs one line for each new network at verbosity 2
+    (``captive-join: join edge (log-only): ...``), that says what the join
+    window would do, and counts it (``num.captive.join.edges``).
+    This version only reads and logs: no query is held or dropped, no
+    state changes, no socket is scoped, and cafe mode is never entered;
+    ``yes``, the join window itself, is not built yet and is refused.
+    With *no* nothing of this exists: no routing socket, no timer, no
+    thread and no allocation.
+    The trigger runs in thread 0, in the event loop.
+    A read of the network store is a call to the network configuration
+    daemon of the system with no time limit, normally 0.2 to 2.4 ms: a
+    daemon that is busy or stalled, as it can be when the network changes,
+    holds up thread 0 for as long as the call lasts.
+    A read of 50 ms or more is logged (verbosity 2) and counted in
+    ``num.captive.join.slow_reads``.
+    A change needs a restart or ``reload``.
+
+    Default: ``no``
+
+
+@@UAHL@unbound.conf@captive-join-trigger@@: *<auto, route, poll or command>*
+    Where the join edge of
+    :ref:`captive-join<unbound.conf.captive-join>` comes from.
+    *route*: a routing socket (macOS and the BSDs, no privilege needed)
+    that tells when an IPv4 address is added to a physical interface,
+    removed from it, or its link goes down; a burst of messages of one
+    interface is one edge, and the network store is read after the message
+    (repeated at +20, +50, +100 and +200 ms until the lease and the
+    default route are there).
+    On macOS Wi-Fi the leave of a network sends none of these: the only
+    message is the delete of the IPv6 link-local address of the interface,
+    and that is taken as the leave, so that joining the same network again
+    is a join (the delete of any other IPv6 address is not).
+    This was measured on 4 switches between two networks and on 2 leaves
+    with 1 same-network rejoin (Wi-Fi switched off and on again, the
+    same lease); a radio off for longer or a disassociation by the access
+    point are the same signal, but only the off and on case was captured.
+    If the kernel drops routing messages the store is compared once with
+    the leases known, so that a join lost with them is still found when
+    its lease is not the one known; that is counted in
+    ``num.captive.join.read_errors``.
+    A lost delete of the link-local address is not recovered by it when the
+    same network is joined again (the lease is the one known).
+    *poll*: a timer reads the network store (macOS) every
+    :ref:`captive-join-poll<unbound.conf.captive-join-poll>` ms while the
+    network changes and every second otherwise.
+    It has no routing socket and so cannot see the delete of the link-local
+    address: a leave and rejoin that is shorter than the poll interval, or
+    in which the store keeps the lease, is not a join (the same network
+    again is missed).
+    On macOS *auto* picks *route*, so *poll* there is an explicit choice.
+    *command*: only ``unbound-control captive join``, which a DHCP client
+    hook can call.
+    *auto*: *route* where the system has a routing socket, else *poll*
+    where it has a network store, else *command* (on Linux there is no
+    netlink trigger in this version).
+    A mode the system does not have is logged at the start and replaced by
+    *poll*, or *command*.
+    A change needs a restart or ``reload``.
+
+    Default: ``auto``
+
+
+@@UAHL@unbound.conf@captive-join-poll@@: *<number>*
+    The interval of the poll of
+    :ref:`captive-join-trigger<unbound.conf.captive-join-trigger>` *poll*,
+    in milliseconds (100 to 5000), while the network changes (for 5 seconds
+    after a change); otherwise the network store is read every second.
+    A new lease is taken when it is all there (IPv4, DNS and DHCP), or when
+    it has not changed for two reads.
+    The poll cannot see a rejoin of the same network that is shorter than
+    this interval, or in which the store keeps the lease (it sees no
+    routing messages).
+    A change needs a restart or ``reload``.
+
+    Default: 250
+
+
 @@UAHL@unbound.conf@ede-serve-expired@@: *<yes or no>*
     If enabled, Unbound will attach an Extended DNS Error (:rfc:`8914`) *Code 3
     - Stale Answer* as EDNS0 option to the expired response.

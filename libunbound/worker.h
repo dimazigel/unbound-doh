@@ -179,6 +179,14 @@ void worker_probe_timer_cb(void* arg);
 /** cache refresh timer handler (cache-refresh:), worker 0 */
 void worker_cache_refresh_timer_cb(void* arg);
 
+/** the join trigger's timer (captive-join), worker 0 */
+void worker_captive_timer_cb(void* arg);
+
+/** the join trigger's routing socket became readable (captive-join), worker
+ * 0. A raw comm point callback. */
+int worker_captive_route_cb(struct comm_point* c, void* arg, int error,
+	struct comm_reply* reply);
+
 /**
  * Bring the cache refresh timer forward (worker 0): an entry waits to be
  * looked at. Nothing on other threads.

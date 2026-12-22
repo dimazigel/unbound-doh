@@ -70,6 +70,8 @@
 #include "daemon/worker.h"
 #include "services/cache_refresh.h"
 #include "services/captive.h"
+#include "services/captive_trigger.h"
+#include "daemon/captive_trigger_sys.h"
 #ifdef HAVE_NET_IF_H
 #include <net/if.h>
 #endif
@@ -185,6 +187,7 @@ repevt_string(enum replay_event_type t)
 	case repevt_captive_state: return "CAPTIVE_STATE";
 	case repevt_check_captive: return "CHECK_CAPTIVE";
 	case repevt_check_captive_exact: return "CHECK_CAPTIVE_EXACT";
+	case repevt_check_captive_join: return "CHECK_CAPTIVE_JOIN";
 	default:		 return "UNKNOWN";
 	}
 }
@@ -933,6 +936,11 @@ do_captive(struct replay_runtime* runtime, struct replay_moment* mom,
 			(void)captive_leave(d->captive, runtime->now_secs);
 		else	(void)worker_captive_off(w);
 		break;
+	case captive_cmd_join:
+		/* the join trigger by hand; a refusal is logged */
+		if(!state_only && !worker_captive_join(w, &a, err, sizeof(err)))
+			log_info("testbound: captive join refused: %s", err);
+		break;
 	case captive_cmd_show:
 	case captive_cmd_error:
 	default:
@@ -960,6 +968,69 @@ do_check_captive(struct replay_runtime* runtime, struct replay_moment* mom,
 		fatal_exit("testbound: STEP %d CHECK_CAPTIVE%s: got '%s', "
 			"wanted '%s'", mom->time_step, exact?"_EXACT":"", buf,
 			want);
+}
+
+/** the join trigger's system calls: a replay never opens the routing socket
+ * or reads the network store of the host; the store is empty. The stand-in
+ * of the routing socket fails, so it is the count of the attempts to open
+ * one that a replay can check (the daemon's own counter of the sockets
+ * created stays 0). */
+static unsigned int captive_route_open_tries = 0;
+
+int captive_sys_route_open(void)
+{
+	captive_route_open_tries++;
+	return -1;
+}
+
+int captive_sys_route_read(int ATTR_UNUSED(fd), struct captive_rtm_event* ev)
+{
+	memset(ev, 0, sizeof(*ev));
+	return -1;
+}
+
+/** an empty store: no lease, no default route */
+static int
+fake_captive_snapshot(void* ATTR_UNUSED(arg), struct captive_snapshot* snap)
+{
+	memset(snap, 0, sizeof(*snap));
+	return 1;
+}
+
+void* captive_sys_ops_create(struct captive_trigger_ops* ops)
+{
+	memset(ops, 0, sizeof(*ops));
+	ops->snapshot = fake_captive_snapshot;
+	return NULL;
+}
+
+void captive_sys_ops_free(void* ATTR_UNUSED(arg))
+{
+}
+
+/** cafe mode: check the join trigger's line, with what was created */
+static void
+do_check_captive_join(struct replay_runtime* runtime,
+	struct replay_moment* mom)
+{
+	struct daemon* d = runtime->daemon;
+	char buf[512], line[640], want[512];
+	size_t jc[CAPTIVE_JC_NUM];
+	if(!d || !d->captive || !d->workers || !mom->string)
+		fatal_exit("testbound: STEP %d CHECK_CAPTIVE_JOIN: no daemon "
+			"or no text", mom->time_step);
+	(void)strlcpy(want, mom->string, sizeof(want));
+	captive_loopback_name(want, sizeof(want));
+	worker_captive_trigger_status(d->workers[0], buf, sizeof(buf));
+	captive_get_join(d->captive, jc);
+	snprintf(line, sizeof(line), "%s, route socket opens tried %u, "
+		"created %u, timers created %u", buf, captive_route_open_tries,
+		(unsigned)jc[CAPTIVE_JC_ROUTE_SOCKETS],
+		(unsigned)jc[CAPTIVE_JC_TIMERS]);
+	log_info("testbound: CHECK_CAPTIVE_JOIN %s", line);
+	if(strncmp(line, want, strlen(want)) != 0)
+		fatal_exit("testbound: STEP %d CHECK_CAPTIVE_JOIN: got '%s', "
+			"wanted '%s'", mom->time_step, line, want);
 }
 
 /** check the counts of answers served expired, by how long past their
@@ -1394,6 +1465,10 @@ do_moment_and_advance(struct replay_runtime* runtime)
 		break;
 	case repevt_check_captive_exact:
 		do_check_captive(runtime, runtime->now, 1);
+		advance_moment(runtime);
+		break;
+	case repevt_check_captive_join:
+		do_check_captive_join(runtime, runtime->now);
 		advance_moment(runtime);
 		break;
 	case repevt_flush_message:

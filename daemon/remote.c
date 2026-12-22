@@ -1110,6 +1110,16 @@ print_captive(RES* ssl, struct ub_stats_info* s)
 		(unsigned long)s->svr.captive_scoped_sends)) return 0;
 	if(!ssl_printf(ssl, "num.captive.scoped_errors"SQ"%lu\n",
 		(unsigned long)s->svr.captive_scoped_errors)) return 0;
+	if(!ssl_printf(ssl, "num.captive.join.edges"SQ"%lu\n",
+		(unsigned long)s->svr.captive_join_edges)) return 0;
+	if(!ssl_printf(ssl, "num.captive.join.tunnel_skipped"SQ"%lu\n",
+		(unsigned long)s->svr.captive_join_tunnel_skipped)) return 0;
+	if(!ssl_printf(ssl, "num.captive.join.read_errors"SQ"%lu\n",
+		(unsigned long)s->svr.captive_join_read_errors)) return 0;
+	if(!ssl_printf(ssl, "num.captive.join.retries"SQ"%lu\n",
+		(unsigned long)s->svr.captive_join_retries)) return 0;
+	if(!ssl_printf(ssl, "num.captive.join.slow_reads"SQ"%lu\n",
+		(unsigned long)s->svr.captive_join_slow_reads)) return 0;
 	return 1;
 }
 
@@ -2519,6 +2529,20 @@ do_captive(RES* ssl, struct worker* worker, char* arg)
 		captive_status(worker->env.captive, *worker->env.now, buf,
 			sizeof(buf));
 		(void)ssl_printf(ssl, "%s\n", buf);
+		/* the join trigger on a line of its own, only while it is on:
+		 * the first line is as it was */
+		if(worker->captive_trigger) {
+			worker_captive_trigger_status(worker, buf,
+				sizeof(buf));
+			(void)ssl_printf(ssl, "%s\n", buf);
+		}
+		return;
+	case captive_cmd_join:
+		if(!worker_captive_join(worker, &a, buf, sizeof(buf))) {
+			(void)ssl_printf(ssl, "%s\n", buf);
+			return;
+		}
+		send_ok(ssl);
 		return;
 	case captive_cmd_off:
 		(void)worker_captive_off(worker);
@@ -5305,6 +5329,13 @@ fr_check_compat_cfg(struct fast_reload_thread* fr, struct config_file* newcfg)
 	/* captive-scope is applied at daemon_apply_cfg only (a reload
 	 * applies it with captive_set_scope). */
 	FR_CHECK_CHANGED_CFG("captive-scope", captive_scope, changed_str);
+	/* the join trigger is made when a worker starts; a change needs a
+	 * reload (reload_keep_cache) */
+	FR_CHECK_CHANGED_CFG("captive-join", captive_join, changed_str);
+	FR_CHECK_CHANGED_CFG("captive-join-trigger", captive_join_trigger,
+		changed_str);
+	FR_CHECK_CHANGED_CFG("captive-join-poll", captive_join_poll,
+		changed_str);
 	/* The cache refresher table is allocated by reload only; the
 	 * workers copied its pointer when they were created. */
 	FR_CHECK_CHANGED_CFG("cache-refresh", cache_refresh, changed_str);

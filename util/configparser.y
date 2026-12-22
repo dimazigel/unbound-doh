@@ -232,7 +232,8 @@ extern struct config_parser_state* cfg_parser;
 %token VAR_CACHE_REFRESH_HALF_LIFE VAR_CACHE_REFRESH_ACTIVE_FACTOR
 %token VAR_CACHE_REFRESH_QUIET VAR_CACHE_REFRESH_WARM_INTERVAL
 %token VAR_CACHE_REFRESH_REFILL VAR_CACHE_REFRESH_ALWAYS
-%token VAR_CACHE_REFRESH_FILE VAR_CAPTIVE_SCOPE
+%token VAR_CACHE_REFRESH_FILE VAR_CAPTIVE_SCOPE VAR_CAPTIVE_JOIN
+%token VAR_CAPTIVE_JOIN_TRIGGER VAR_CAPTIVE_JOIN_POLL
 
 %%
 toplevelvars: /* empty */ | toplevelvars toplevelvar ;
@@ -371,7 +372,9 @@ content_server: server_num_threads | server_verbosity | server_port |
 	server_quic_port | server_quic_size |
 	server_interface_automatic_ports | server_ede |
 	server_adblock_log | server_adblock_ttl |
-	server_captive_scope | server_cache_refresh | server_cache_refresh_rate |
+	server_captive_scope | server_captive_join |
+	server_captive_join_trigger | server_captive_join_poll |
+	server_cache_refresh | server_cache_refresh_rate |
 	server_cache_refresh_max_inflight | server_cache_refresh_max_names |
 	server_cache_refresh_min_hits | server_cache_refresh_lead |
 	server_cache_refresh_idle | server_cache_refresh_half_life |
@@ -3193,6 +3196,38 @@ server_captive_scope: VAR_CAPTIVE_SCOPE STRING_ARG
 		if(strcmp($2, "yes") != 0 && strcmp($2, "no") != 0)
 			yyerror("expected yes or no.");
 		else cfg_parser->cfg->captive_scope = (strcmp($2, "yes")==0);
+		free($2);
+	}
+	;
+server_captive_join: VAR_CAPTIVE_JOIN STRING_ARG
+	{
+		int r;
+		OUTYY(("P(server_captive_join:%s)\n", $2));
+		r = cfg_parse_captive_join($2, &cfg_parser->cfg->captive_join);
+		if(r == -1)
+			yyerror("captive-join: yes is not built yet (the join "
+				"window comes in a later step): use log-only");
+		else if(r == 0)
+			yyerror("expected no or log-only.");
+		free($2);
+	}
+	;
+server_captive_join_trigger: VAR_CAPTIVE_JOIN_TRIGGER STRING_ARG
+	{
+		OUTYY(("P(server_captive_join_trigger:%s)\n", $2));
+		if(!cfg_parse_captive_join_trigger($2,
+			&cfg_parser->cfg->captive_join_trigger))
+			yyerror("expected auto, route, poll or command.");
+		free($2);
+	}
+	;
+server_captive_join_poll: VAR_CAPTIVE_JOIN_POLL STRING_ARG
+	{
+		OUTYY(("P(server_captive_join_poll:%s)\n", $2));
+		if(atoi($2) < CFG_CAPTIVE_POLL_MIN ||
+			atoi($2) > CFG_CAPTIVE_POLL_MAX)
+			yyerror("number from 100 to 5000 (ms) expected");
+		else cfg_parser->cfg->captive_join_poll = atoi($2);
 		free($2);
 	}
 	;
