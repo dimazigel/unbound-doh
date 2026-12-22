@@ -21,17 +21,27 @@
 	  a deleted address (not the delete of an alias), a link that went
 	  down or an interface that left makes the next lease new, found by
 	  number when the name is gone. On macOS Wi-Fi none of these is
-	  sent when the Mac leaves a network (measured: no delete of the
-	  IPv4 address and no link message); the only message is the delete
-	  of the IPv6 link-local address of the interface, and that is the
-	  leave, so that joining the same network again is a join (the
-	  delete of another IPv6 address, which rotates, is not, and a
-	  delete that comes after the link-local address of the new network
-	  was added does not undo that network). The new address of an
-	  alias is no edge. Dropped routing messages (ENOBUFS) are counted and make one
-	  store read that is compared with the leases known. A store read is
-	  a call with no time limit in the event loop of thread 0; one of 50
-	  ms or more is logged and counted. New statistics
+	  sent when the Mac leaves a network (measured on 4 switches between
+	  two networks: no delete of the IPv4 address and no link message);
+	  the only message is the delete of the IPv6 link-local address of
+	  the interface, and that is the leave, so that joining the same
+	  network again is a join (the delete of another IPv6 address, which
+	  rotates, is not, and a delete that comes after the link-local
+	  address of the new network was added does not undo that network;
+	  that relies on the two networks having different link-local
+	  addresses). The log has no pure leave (Wi-Fi off) and no leave and
+	  rejoin of the same network: those follow from the switches and are
+	  not captured yet. The poll trigger sees no routing messages, so it
+	  cannot see the delete: a leave and rejoin shorter than the poll
+	  interval, or in which the store keeps the lease, raises no edge
+	  (the same-network rejoin gap), and auto picks route on macOS, so
+	  poll there is an explicit choice. The new address of an alias is
+	  no edge. Dropped routing messages (ENOBUFS) are counted and make
+	  one store read that is compared with the leases known; that finds
+	  a join of another lease, but not a dropped delete of the
+	  link-local address when the same network is joined again. A store
+	  read is a call with no time limit in the event loop of thread 0;
+	  one of 50 ms or more is logged and counted. New statistics
 	  num.captive.join.edges, .tunnel_skipped, .read_errors, .retries and
 	  .slow_reads, a second line of unbound-control captive while it is
 	  on, the replays captive_join_off and captive_join_command, and unit

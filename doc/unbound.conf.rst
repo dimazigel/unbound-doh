@@ -4383,12 +4383,23 @@ These options are part of the ``server:`` section.
     message is the delete of the IPv6 link-local address of the interface,
     and that is taken as the leave, so that joining the same network again
     is a join (the delete of any other IPv6 address is not).
+    This was measured on 4 switches between two networks; the cases of
+    Wi-Fi turned off and of leaving and joining the same network follow
+    from that and are not captured yet.
     If the kernel drops routing messages the store is compared once with
-    the leases known, so that a lost message is not a lost join; that is
-    counted in ``num.captive.join.read_errors``.
+    the leases known, so that a join lost with them is still found when
+    its lease is not the one known; that is counted in
+    ``num.captive.join.read_errors``.
+    A lost delete of the link-local address is not recovered by it when the
+    same network is joined again (the lease is the one known).
     *poll*: a timer reads the network store (macOS) every
     :ref:`captive-join-poll<unbound.conf.captive-join-poll>` ms while the
     network changes and every second otherwise.
+    It has no routing socket and so cannot see the delete of the link-local
+    address: a leave and rejoin that is shorter than the poll interval, or
+    in which the store keeps the lease, is not a join (the same network
+    again is missed).
+    On macOS *auto* picks *route*, so *poll* there is an explicit choice.
     *command*: only ``unbound-control captive join``, which a DHCP client
     hook can call.
     *auto*: *route* where the system has a routing socket, else *poll*
@@ -4408,6 +4419,9 @@ These options are part of the ``server:`` section.
     after a change); otherwise the network store is read every second.
     A new lease is taken when it is all there (IPv4, DNS and DHCP), or when
     it has not changed for two reads.
+    The poll cannot see a rejoin of the same network that is shorter than
+    this interval, or in which the store keeps the lease (it sees no
+    routing messages).
     A change needs a restart or ``reload``.
 
     Default: 250

@@ -69,21 +69,30 @@
  *            IPv4 address, RTM_IFINFO that says the link is down, and
  *            RTM_IFANNOUNCE of a departing interface make the next lease
  *            new again. On macOS Wi-Fi none of these is sent when the Mac
- *            leaves a network (measured 22 Dec 2026, several leaves and
- *            joins on en0: no RTM_DELADDR of the IPv4 address and no
- *            RTM_IFINFO at all); the only signal is the RTM_DELADDR of the
- *            IPv6 link-local address (fe80::/10) of the interface, and on
- *            the way in the RTM_NEWADDR of it, 20 to 127 ms before the one
- *            of the IPv4 lease (4 joins). So the delete of the interface's
- *            current link-local address is taken as "it lost its network",
- *            and so is the add of a link-local address that is not the one
- *            known (another network); the next lease is new even if it is
- *            the same one. The delete of any other IPv6 address (privacy
- *            addresses rotate) is not. A burst of events of one interface
- *            is one edge (the debounce).
+ *            leaves a network (measured on 4 switches between two
+ *            networks, 22 Dec 2026, on en0: no RTM_DELADDR of the IPv4
+ *            address and no RTM_IFINFO at all); the only signal is the
+ *            RTM_DELADDR of the IPv6 link-local address (fe80::/10) of the
+ *            interface, followed 290 to 390 ms later by the join of the
+ *            next network, whose RTM_NEWADDR of the link-local address
+ *            comes 20 to 127 ms before the one of the IPv4 lease. So the
+ *            delete of the interface's current link-local address is taken
+ *            as "it lost its network", and so is the add of a link-local
+ *            address that is not the one known (another network); the next
+ *            lease is new even if it is the same one. The delete of any
+ *            other IPv6 address (privacy addresses rotate) is not. A burst
+ *            of events of one interface is one edge (the debounce). The log
+ *            holds only those 4 switches: the case of a pure leave (Wi-Fi
+ *            off) and that of a leave and rejoin of the same network
+ *            follow from them and are not captured yet.
  *   poll     a timer reads the network store (macOS) every
  *            captive-join-poll ms while the network changes, and every
- *            second otherwise, and compares the lease.
+ *            second otherwise, and compares the lease. It has no routing
+ *            socket, so it cannot see the link-local delete, and has the
+ *            same-network rejoin gap: a leave and rejoin that is shorter
+ *            than the poll interval, or in which the store keeps the
+ *            lease, raises no edge. On macOS auto picks route, so poll
+ *            there is an explicit choice.
  *   command  only "unbound-control captive join IFACE ADDR [ADDR ...]".
  *   auto     route where the system has a routing socket, else poll where it
  *            has a network store, else command.
@@ -122,8 +131,11 @@
  * IPv6 leases are not read in this version (named, not built); the IPv6
  * link-local address is only followed to see the interface leave. If the
  * kernel drops routing messages (ENOBUFS), one store read after it is
- * compared with the leases known, so that a lost address event is not a
- * lost edge; that is logged and counted as a read error.
+ * compared with the leases known, so that a lost join of a lease that is
+ * different is not a lost edge; that is logged and counted as a read
+ * error. The limit: a dropped link-local DELADDR, the leave of a network
+ * that is then joined again with the same lease, is NOT recovered by it
+ * (the store looks like the lease known, so the resync sees no change).
  *
  * Everything that has no system call is a pure function, tested with
  * injected data: the decoder of a routing message (captive_rtm_decode), the

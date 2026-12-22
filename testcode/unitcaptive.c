@@ -2112,8 +2112,8 @@ static const unsigned char rtm_fix_ll2_new[] = {
 	0x00,0x00,0x00,0x00
 };
 
-/** the RTM_NEWADDR of the IPv4 lease 192.0.2.88 of en0 (80 bytes), 26 to
- * 45 ms after the one of the link-local address */
+/** the RTM_NEWADDR of the IPv4 lease 192.0.2.88 of en0 (80 bytes), 20 to
+ * 127 ms after the one of the link-local address (4 joins) */
 static const unsigned char rtm_fix_v4_new[] = {
 	0x50,0x00,0x05,0x0c, 0xb4,0x00,0x00,0x00, 0x00,0x01,0x00,0x00,
 	0x0e,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,
@@ -2367,8 +2367,9 @@ trigger_leave_test(void)
 	 * not lost to the delete of A ---- */
 	{
 		int order, same;
-		/* B gives a lease of its own, or the very same lease as A (two
-		 * networks that hand out the same address, router and server) */
+		/* B gives a lease of its own, or the very same lease as A
+		 * (two networks that hand out the same address, router and
+		 * server) */
 		for(same=0; same<2; same++)
 		for(order=0; order<3; order++) {
 			struct captive_lease lbb = same ? la : lb;
