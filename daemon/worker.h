@@ -112,6 +112,18 @@ struct worker {
 	struct comm_timer* stat_timer;
 	/** timer of the cache refresher, worker 0 only, or NULL */
 	struct comm_timer* refresh_timer;
+	/** the join trigger (captive-join), worker 0 only, or NULL: with
+	 * captive-join: no it is NULL, and so are the three below */
+	struct captive_trigger* captive_trigger;
+	/** the routing socket of the trigger (route mode), or NULL */
+	struct comm_point* captive_route;
+	/** its descriptor, closed by the worker (a raw comm point does not) */
+	int captive_route_fd;
+	/** the timer of the trigger (the retries of a store read, the poll),
+	 * or NULL */
+	struct comm_timer* captive_timer;
+	/** what the system reader of the trigger needs, or NULL */
+	void* captive_sys;
 	/** ratelimit for errors, time value */
 	time_t err_limit_time;
 	/** ratelimit for errors, packet count */
@@ -203,6 +215,7 @@ void worker_flush_bogus(struct worker* worker, int remcachedb,
 	size_t* num_rrsets, size_t* num_msgs, size_t* num_keys);
 
 struct captive_args;
+struct captive_trigger;
 /**
  * Cafe mode (unbound-control captive SECS ADDR): enter it, renew its lease
  * or replace its addresses. The cache refresher is held to the end of the
@@ -234,5 +247,28 @@ int worker_captive_set(struct worker* worker, struct captive_args* a,
  *	cleared, and a lease that ran out is only marked off.
  */
 int worker_captive_off(struct worker* worker);
+
+/**
+ * The join trigger by hand (unbound-control captive join IFACE ADDR ...):
+ * an edge, as an automatic one. Logging only: nothing else changes.
+ * Refused when captive-join is no.
+ * @param worker: the worker of the control connection (worker 0).
+ * @param a: the parsed arguments (captive_cmd_join).
+ * @param err: the error text when refused.
+ * @param errlen: size of err.
+ * @return 0 if refused.
+ */
+int worker_captive_join(struct worker* worker, struct captive_args* a,
+	char* err, size_t errlen);
+
+/**
+ * The join trigger as one line, without a newline (captive_trigger_status).
+ * "captive-join: no" when this worker has none.
+ * @param worker: the worker.
+ * @param buf: the buffer.
+ * @param len: its size.
+ */
+void worker_captive_trigger_status(struct worker* worker, char* buf,
+	size_t len);
 
 #endif /* DAEMON_WORKER_H */

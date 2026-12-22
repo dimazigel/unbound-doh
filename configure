@@ -645,6 +645,7 @@ INSTALLTARGET
 ALLTARGET
 SOURCEFILE
 SOURCEDETERMINE
+CAPTIVE_STORE_LIBS
 IPSET_OBJ
 IPSET_SRC
 IPSECMOD_HEADER
@@ -26713,6 +26714,105 @@ printf '%s\n' "#define DISABLE_EXPLICIT_PORT_RANDOMISATION 1" >>confdefs.h
 	yes|*)
 		;;
 esac
+
+# Cafe mode, the join trigger (services/captive_trigger.c, captive-join):
+# a PF_ROUTE routing socket (macOS and the BSDs; none on Linux, where an
+# rtnetlink trigger is not built) and the macOS network store, which needs
+# the SystemConfiguration and CoreFoundation frameworks. Both are optional:
+# without them the trigger is only the unbound-control captive join command.
+{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for a PF_ROUTE routing socket with RTM_NEWADDR" >&5
+printf %s "checking for a PF_ROUTE routing socket with RTM_NEWADDR... " >&6; }
+cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+/* end confdefs.h.  */
+
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <net/if.h>
+#include <net/if_dl.h>
+#include <net/route.h>
+#include <netinet/in.h>
+
+int
+main (void)
+{
+
+	struct ifa_msghdr a; struct if_msghdr b; struct sockaddr_dl d;
+	int x = PF_ROUTE + RTM_NEWADDR + RTM_DELADDR + RTM_IFINFO +
+		RTM_VERSION + RTAX_MAX + RTAX_IFA + RTAX_IFP + AF_LINK;
+	(void)a; (void)b; (void)d;
+	return x;
+
+  ;
+  return 0;
+}
+_ACEOF
+if ac_fn_c_try_compile "$LINENO"
+then :
+
+	{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: yes" >&5
+printf '%s\n' "yes" >&6; }
+
+printf '%s\n' "#define USE_CAPTIVE_ROUTE 1" >>confdefs.h
+
+
+else case e in #(
+  e)
+	{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: no" >&5
+printf '%s\n' "no" >&6; }
+ ;;
+esac
+fi
+rm -f core conftest.err conftest.$ac_objext conftest.beam conftest.$ac_ext
+CAPTIVE_STORE_LIBS=""
+case "$host_os" in
+	darwin*)
+		{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: checking for the macOS network store (SCDynamicStore)" >&5
+printf %s "checking for the macOS network store (SCDynamicStore)... " >&6; }
+		BAKLIBS="$LIBS"
+		LIBS="$LIBS -framework CoreFoundation -framework SystemConfiguration"
+		cat confdefs.h - <<_ACEOF >conftest.$ac_ext
+/* end confdefs.h.  */
+
+#include <CoreFoundation/CoreFoundation.h>
+#include <SystemConfiguration/SystemConfiguration.h>
+
+int
+main (void)
+{
+
+	SCDynamicStoreRef s = SCDynamicStoreCreate(NULL, CFSTR("x"), NULL, NULL);
+	if(s) CFRelease(s);
+	return 0;
+
+  ;
+  return 0;
+}
+_ACEOF
+if ac_fn_c_try_link "$LINENO"
+then :
+
+			{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: yes" >&5
+printf '%s\n' "yes" >&6; }
+
+printf '%s\n' "#define USE_CAPTIVE_STORE 1" >>confdefs.h
+
+			CAPTIVE_STORE_LIBS="-framework CoreFoundation -framework SystemConfiguration"
+
+else case e in #(
+  e)
+			{ printf '%s\n' "$as_me:${as_lineno-$LINENO}: result: no" >&5
+printf '%s\n' "no" >&6; }
+		 ;;
+esac
+fi
+rm -f core conftest.err conftest.$ac_objext conftest.beam \
+    conftest$ac_exeext conftest.$ac_ext
+		LIBS="$BAKLIBS"
+		;;
+	*)
+		;;
+esac
+
 
 if echo "$host" | $GREP -i -e linux >/dev/null; then
 	# Check whether --enable-linux-ip-local-port-range was given.

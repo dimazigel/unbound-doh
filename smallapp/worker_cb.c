@@ -208,6 +208,19 @@ void worker_cache_refresh_timer_cb(void* ATTR_UNUSED(arg))
 	log_assert(0);
 }
 
+void worker_captive_timer_cb(void* ATTR_UNUSED(arg))
+{
+	log_assert(0);
+}
+
+int worker_captive_route_cb(struct comm_point* ATTR_UNUSED(c),
+	void* ATTR_UNUSED(arg), int ATTR_UNUSED(error),
+	struct comm_reply* ATTR_UNUSED(reply))
+{
+	log_assert(0);
+	return 0;
+}
+
 void worker_cache_refresh_kick(struct worker* ATTR_UNUSED(worker))
 {
 	/* no cache refresh here */

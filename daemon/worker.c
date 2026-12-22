@@ -62,6 +62,8 @@
 #include "adblock/adblock.h"
 #include "services/cache_refresh.h"
 #include "services/captive.h"
+#include "services/captive_trigger.h"
+#include "daemon/captive_trigger_sys.h"
 #include "adblock/adb_regex.h"
 #include "services/mesh.h"
 #include "services/localzone.h"
@@ -2614,6 +2616,178 @@ int worker_captive_off(struct worker* worker)
 	return 1;
 }
 
+/** set the timer of the join trigger to the next thing it has to do, or
+ * stop it if there is none */
+static void
+worker_captive_rearm(struct worker* worker)
+{
+	struct timeval tv;
+	long long ms;
+	if(!worker->captive_trigger || !worker->captive_timer)
+		return;
+	ms = captive_trigger_next(worker->captive_trigger, captive_now_ms());
+	if(ms < 0) {
+		if(comm_timer_is_set(worker->captive_timer))
+			comm_timer_disable(worker->captive_timer);
+		return;
+	}
+#ifndef S_SPLINT_S
+	tv.tv_sec = (time_t)(ms / 1000);
+	tv.tv_usec = (int)((ms % 1000) * 1000);
+#endif
+	comm_timer_set(worker->captive_timer, &tv);
+}
+
+void worker_captive_timer_cb(void* arg)
+{
+	struct worker* worker = (struct worker*)arg;
+	if(!worker->captive_trigger)
+		return;
+	captive_trigger_run(worker->captive_trigger, captive_now_ms());
+	worker_captive_rearm(worker);
+}
+
+int worker_captive_route_cb(struct comm_point* ATTR_UNUSED(c), void* arg,
+	int error, struct comm_reply* ATTR_UNUSED(reply))
+{
+	struct worker* worker = (struct worker*)arg;
+	struct captive_rtm_event ev;
+	int i;
+	if(!worker->captive_trigger || error != NETEVENT_NOERROR)
+		return 0;
+	/* a bounded number of messages per wake-up: the event loop is not
+	 * held up by a burst of routing messages */
+	for(i=0; i<64; i++) {
+		int r = captive_sys_route_read(worker->captive_route_fd, &ev);
+		if(r == 0)
+			break;
+		if(r < 0) {
+			/* a broken socket would be readable for ever */
+			log_err("captive-join: the routing socket is closed; "
+				"only unbound-control captive join works now");
+			if(worker->captive_route)
+				comm_point_stop_listening(worker->captive_route);
+			break;
+		}
+		captive_trigger_event(worker->captive_trigger, &ev,
+			captive_now_ms());
+	}
+	worker_captive_rearm(worker);
+	return 0;
+}
+
+/** make the join trigger of this worker (worker 0, captive-join is on):
+ * the routing socket and the timer where the mode needs them. A part that
+ * cannot be made is logged and left out; the daemon starts either way. */
+static void
+worker_captive_trigger_start(struct worker* worker)
+{
+	struct config_file* cfg = worker->env.cfg;
+	struct captive_trigger_ops ops;
+	int mode, degraded;
+	if(!worker->env.captive)
+		return;
+	mode = captive_trigger_resolve(cfg->captive_join_trigger,
+		captive_trigger_has_route(), captive_trigger_has_store(),
+		&degraded);
+	if(degraded)
+		log_warn("captive-join-trigger: %s is not available on this "
+			"system, using %s", cfg_captive_join_trigger_str(
+			cfg->captive_join_trigger),
+			cfg_captive_join_trigger_str(mode));
+	worker->captive_sys = captive_sys_ops_create(&ops);
+	worker->captive_trigger = captive_trigger_create(worker->env.captive,
+		mode, cfg->captive_join_poll, &ops);
+	if(!worker->captive_trigger) {
+		log_err("captive-join: could not create the trigger");
+		captive_sys_ops_free(worker->captive_sys);
+		worker->captive_sys = NULL;
+		return;
+	}
+	worker->captive_route_fd = -1;
+	if(mode == CFG_CAPTIVE_TRIG_ROUTE) {
+		worker->captive_route_fd = captive_sys_route_open();
+		if(worker->captive_route_fd != -1) {
+			worker->captive_route = comm_point_create_raw(
+				worker->base, worker->captive_route_fd, 0,
+				worker_captive_route_cb, worker);
+			if(!worker->captive_route) {
+				log_err("captive-join: could not listen to "
+					"the routing socket");
+				sock_close(worker->captive_route_fd);
+				worker->captive_route_fd = -1;
+			} else	captive_count_join(worker->env.captive,
+					CAPTIVE_JC_ROUTE_SOCKETS, 1);
+		}
+	}
+	if(mode == CFG_CAPTIVE_TRIG_ROUTE || mode == CFG_CAPTIVE_TRIG_POLL) {
+		worker->captive_timer = comm_timer_create(worker->base,
+			worker_captive_timer_cb, worker);
+		if(!worker->captive_timer)
+			log_err("captive-join: could not create the timer");
+		else	captive_count_join(worker->env.captive,
+				CAPTIVE_JC_TIMERS, 1);
+		captive_trigger_seed(worker->captive_trigger,
+			captive_now_ms());
+		worker_captive_rearm(worker);
+	}
+	verbose(VERB_OPS, "captive-join: log-only, trigger %s%s",
+		cfg_captive_join_trigger_str(mode),
+		worker->captive_route ? ", routing socket open" : "");
+}
+
+/** stop the join trigger of this worker */
+static void
+worker_captive_trigger_stop(struct worker* worker)
+{
+	if(worker->captive_route) {
+		comm_point_delete(worker->captive_route);
+		worker->captive_route = NULL;
+	}
+	if(worker->captive_route_fd != -1 && worker->captive_trigger) {
+		/* a raw comm point leaves the descriptor open */
+		sock_close(worker->captive_route_fd);
+		worker->captive_route_fd = -1;
+	}
+	if(worker->captive_timer) {
+		comm_timer_delete(worker->captive_timer);
+		worker->captive_timer = NULL;
+	}
+	captive_trigger_delete(worker->captive_trigger);
+	worker->captive_trigger = NULL;
+	captive_sys_ops_free(worker->captive_sys);
+	worker->captive_sys = NULL;
+}
+
+int worker_captive_join(struct worker* worker, struct captive_args* a,
+	char* err, size_t errlen)
+{
+	if(worker->env.cfg->captive_join == CFG_CAPTIVE_JOIN_NO) {
+		snprintf(err, errlen, "error: captive join needs captive-join: "
+			"log-only in the configuration");
+		return 0;
+	}
+	if(!worker->captive_trigger) {
+		snprintf(err, errlen, "error: the join trigger is not running "
+			"in this thread");
+		return 0;
+	}
+	captive_trigger_join(worker->captive_trigger, a, captive_now_ms());
+	return 1;
+}
+
+void worker_captive_trigger_status(struct worker* worker, char* buf,
+	size_t len)
+{
+	if(!worker->captive_trigger) {
+		snprintf(buf, len, "captive-join: no");
+		return;
+	}
+	captive_trigger_status(worker->captive_trigger,
+		worker->captive_route != NULL, worker->captive_timer != NULL,
+		buf, len);
+}
+
 void worker_probe_timer_cb(void* arg)
 {
 	struct worker* worker = (struct worker*)arg;
@@ -2878,6 +3052,12 @@ worker_init(struct worker* worker, struct config_file *cfg,
 			comm_timer_set(worker->refresh_timer, &tv);
 		}
 	}
+	/* the join trigger of cafe mode (captive-join): worker 0 only, and
+	 * nothing at all while it is off */
+	worker->captive_route_fd = -1;
+	if(worker->thread_num == 0 &&
+		cfg->captive_join != CFG_CAPTIVE_JOIN_NO)
+		worker_captive_trigger_start(worker);
 	/* zone transfer tasks, setup once per process, if any */
 	if(worker->env.auth_zones
 #ifndef THREADS_DISABLED
@@ -2938,6 +3118,7 @@ worker_delete(struct worker* worker)
 	tube_delete(worker->cmd);
 	comm_timer_delete(worker->stat_timer);
 	comm_timer_delete(worker->env.probe_timer);
+	worker_captive_trigger_stop(worker);
 	if(worker->refresh_timer) {
 		comm_timer_delete(worker->refresh_timer);
 		worker->refresh_timer = NULL;

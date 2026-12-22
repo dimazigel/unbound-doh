@@ -2318,6 +2318,58 @@ case "$enable_explicit_port_randomisation" in
 		;;
 esac
 
+# Cafe mode, the join trigger (services/captive_trigger.c, captive-join):
+# a PF_ROUTE routing socket (macOS and the BSDs; none on Linux, where an
+# rtnetlink trigger is not built) and the macOS network store, which needs
+# the SystemConfiguration and CoreFoundation frameworks. Both are optional:
+# without them the trigger is only the unbound-control captive join command.
+AC_MSG_CHECKING([for a PF_ROUTE routing socket with RTM_NEWADDR])
+AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <net/if.h>
+#include <net/if_dl.h>
+#include <net/route.h>
+#include <netinet/in.h>
+]], [[
+	struct ifa_msghdr a; struct if_msghdr b; struct sockaddr_dl d;
+	int x = PF_ROUTE + RTM_NEWADDR + RTM_DELADDR + RTM_IFINFO +
+		RTM_VERSION + RTAX_MAX + RTAX_IFA + RTAX_IFP + AF_LINK;
+	(void)a; (void)b; (void)d;
+	return x;
+]])], [
+	AC_MSG_RESULT(yes)
+	AC_DEFINE([USE_CAPTIVE_ROUTE], [1], [Define this if the system has a PF_ROUTE routing socket with RTM_NEWADDR, for the cafe mode join trigger (captive-join).])
+], [
+	AC_MSG_RESULT(no)
+])
+CAPTIVE_STORE_LIBS=""
+case "$host_os" in
+	darwin*)
+		AC_MSG_CHECKING([for the macOS network store (SCDynamicStore)])
+		BAKLIBS="$LIBS"
+		LIBS="$LIBS -framework CoreFoundation -framework SystemConfiguration"
+		AC_LINK_IFELSE([AC_LANG_PROGRAM([[
+#include <CoreFoundation/CoreFoundation.h>
+#include <SystemConfiguration/SystemConfiguration.h>
+]], [[
+	SCDynamicStoreRef s = SCDynamicStoreCreate(NULL, CFSTR("x"), NULL, NULL);
+	if(s) CFRelease(s);
+	return 0;
+]])], [
+			AC_MSG_RESULT(yes)
+			AC_DEFINE([USE_CAPTIVE_STORE], [1], [Define this if the system has the macOS network store (SCDynamicStore), for the cafe mode join trigger (captive-join).])
+			CAPTIVE_STORE_LIBS="-framework CoreFoundation -framework SystemConfiguration"
+		], [
+			AC_MSG_RESULT(no)
+		])
+		LIBS="$BAKLIBS"
+		;;
+	*)
+		;;
+esac
+AC_SUBST(CAPTIVE_STORE_LIBS)
+
 if echo "$host" | $GREP -i -e linux >/dev/null; then
 	AC_ARG_ENABLE(linux-ip-local-port-range, AS_HELP_STRING([--enable-linux-ip-local-port-range], [Define this to enable use of /proc/sys/net/ipv4/ip_local_port_range as a default outgoing port range. This is only for the libunbound on Linux and does not affect unbound resolving daemon itself. This may severely limit the number of available outgoing ports and thus decrease randomness. Define this only when the target system restricts (e.g. some of SELinux enabled distributions) the use of non-ephemeral ports.]))
 	case "$enable_linux_ip_local_port_range" in

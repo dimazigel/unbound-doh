@@ -1058,6 +1058,14 @@
 /* Define to 1 to use cachedb support */
 #undef USE_CACHEDB
 
+/* Define this if the system has a PF_ROUTE routing socket with RTM_NEWADDR,
+   for the cafe mode join trigger (captive-join). */
+#undef USE_CAPTIVE_ROUTE
+
+/* Define this if the system has the macOS network store (SCDynamicStore), for
+   the cafe mode join trigger (captive-join). */
+#undef USE_CAPTIVE_STORE
+
 /* Define to 1 to enable dnscrypt support */
 #undef USE_DNSCRYPT
 
