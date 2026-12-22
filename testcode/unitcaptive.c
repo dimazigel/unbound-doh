@@ -1805,6 +1805,106 @@ trigger_engine_test(void)
 	unit_assert(t->num_known == 0);
 	captive_trigger_delete(t);
 
+	/* ---- the delete of another address does not cancel the join: the
+	 * new network's address is announced, then the old one goes ---- */
+	/* no lease known (the first join after a start) */
+	memset(&f, 0, sizeof(f));
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, &ops);
+	f.num = 1; f.rc[0] = 1;
+	snap_put(&f.snap[0], &l, "en0");
+	now = 950000;
+	ev_addr(&ev, rtm_addr_new, "en0", 6, "192.0.2.10");
+	captive_trigger_event(t, &ev, now);
+	ev_addr(&ev, rtm_addr_del, "en0", 6, "192.0.2.99");
+	captive_trigger_event(t, &ev, now+50);
+	for(i=0; i<8; i++) {
+		long long n = captive_trigger_next(t, now+50);
+		if(n < 0) break;
+		now += n;
+		captive_trigger_run(t, now+50);
+	}
+	unit_assert(t->edges == 1 && t->num_known == 1);
+	captive_trigger_delete(t);
+	/* the delete of a self-assigned or loopback address is not looked at */
+	memset(&f, 0, sizeof(f));
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, &ops);
+	f.num = 1; f.rc[0] = 1;
+	snap_put(&f.snap[0], &l, "en0");
+	now = 960000;
+	ev_addr(&ev, rtm_addr_new, "en0", 6, "192.0.2.10");
+	captive_trigger_event(t, &ev, now);
+	ev_addr(&ev, rtm_addr_del, "en0", 6, "169.254.7.7");
+	captive_trigger_event(t, &ev, now+30);
+	ev_addr(&ev, rtm_addr_del, "en0", 6, "127.0.0.1");
+	captive_trigger_event(t, &ev, now+40);
+	captive_trigger_run(t, now+50);
+	for(i=0; i<8; i++) {
+		long long n = captive_trigger_next(t, now+50);
+		if(n < 0) break;
+		now += n;
+		captive_trigger_run(t, now+50);
+	}
+	unit_assert(t->edges == 1);
+	captive_trigger_delete(t);
+	/* the old lease is known: its address goes after the new one came */
+	memset(&f, 0, sizeof(f));
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, &ops);
+	f.num = 2; f.rc[0] = f.rc[1] = 1;
+	snap_put(&f.snap[0], &l2, "en0");	/* the lease at the start */
+	snap_put(&f.snap[1], &l, "en0");	/* the new one */
+	now = 970000;
+	captive_trigger_seed(t, now);
+	unit_assert(t->edges == 0 && t->num_known == 1);
+	ev_addr(&ev, rtm_addr_new, "en0", 6, "192.0.2.10");
+	captive_trigger_event(t, &ev, now);
+	ev_addr(&ev, rtm_addr_del, "en0", 6, "192.0.2.20");
+	captive_trigger_event(t, &ev, now+50);
+	unit_assert(t->num_known == 0);
+	for(i=0; i<8; i++) {
+		long long n = captive_trigger_next(t, now+50);
+		if(n < 0) break;
+		now += n;
+		captive_trigger_run(t, now+50);
+	}
+	unit_assert(t->edges == 1 && t->num_known == 1);
+	unit_assert(strcmp(t->known[0].addr, "192.0.2.10") == 0);
+	/* the delete of the address that has the job does drop the job */
+	now += 2000;
+	ev_addr(&ev, rtm_addr_new, "en0", 6, "192.0.2.77");
+	captive_trigger_event(t, &ev, now);
+	ev_addr(&ev, rtm_addr_del, "en0", 6, "192.0.2.77");
+	captive_trigger_event(t, &ev, now+10);
+	unit_assert(captive_trigger_next(t, now+10) == -1);
+	captive_trigger_delete(t);
+
+	/* ---- poll and the resync do not take a self-assigned address for a
+	 * lease (the route mode does not either) ---- */
+	{
+		struct captive_lease ll;
+		memcpy(&ll, &l, sizeof(ll));
+		snprintf(ll.addr, sizeof(ll.addr), "169.254.5.5");
+		memset(&f, 0, sizeof(f));
+		t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_POLL, 250, &ops);
+		f.num = 1; f.rc[0] = 1;
+		snap_put(&f.snap[0], NULL, "en0");
+		now = 980000;
+		captive_trigger_seed(t, now);
+		snap_put(&f.snap[0], &ll, "en0");
+		for(i=0; i<6; i++) {
+			now += CAPTIVE_POLL_STEADY_MS;
+			captive_trigger_run(t, now);
+		}
+		unit_assert(t->edges == 0 && t->num_known == 0);
+		/* the real lease then is the only edge */
+		snap_put(&f.snap[0], &l, "en0");
+		for(i=0; i<6; i++) {
+			now += CAPTIVE_POLL_STEADY_MS;
+			captive_trigger_run(t, now);
+		}
+		unit_assert(t->edges == 1 && t->num_known == 1);
+		captive_trigger_delete(t);
+	}
+
 	/* ---- the kernel dropped routing messages: the store is compared
 	 * with what is known ---- */
 	memset(&f, 0, sizeof(f));

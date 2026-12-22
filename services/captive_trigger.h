@@ -101,7 +101,10 @@
  * the address was deleted or the link went down in between (an interface
  * that is gone is forgotten by its number when its name can no longer be
  * found; the delete of an address that is not the lease's, an alias, does
- * not make the lease forgotten; the new address of an alias is not an edge).
+ * not make the lease forgotten; the new address of an alias is not an edge;
+ * the delete of an address drops only the read job of that address, a job of
+ * the new network's address stays; self-assigned, loopback and unspecified
+ * addresses are not leases, in the messages and in the store alike).
  * IPv6 leases are not read in this version (named, not built). If the
  * kernel drops routing messages (ENOBUFS), one store read after it is
  * compared with the leases known, so that a lost address event is not a

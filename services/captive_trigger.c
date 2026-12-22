@@ -566,22 +566,38 @@ captive_trigger_delete(struct captive_trigger* t)
 	free(t);
 }
 
-/** a read failed: counted, and logged once until a read works again */
+/** an address the kernel announced that can be a lease: not loopback, not
+ * unspecified, not the self-assigned 169.254.0.0/16 */
+static int
+captive_addr_candidate(const char* a)
+{
+	return strncmp(a, "127.", 4) != 0 && strncmp(a, "0.", 2) != 0 &&
+		strncmp(a, "169.254.", 8) != 0 && *a != 0;
+}
+
+/** a read failed: counted; the error is logged the first time, until a read
+ * works again, and at the verbose level for each edge (per_edge) after it,
+ * so that a store that fails for good is seen at each join */
 static void
-captive_read_failed(struct captive_trigger* t, const char* what)
+captive_read_failed(struct captive_trigger* t, const char* what, int per_edge)
 {
 	captive_tcount(t, CAPTIVE_JC_READ_ERRORS, 1);
 	if(!t->read_failing)
 		log_err("captive-join: reading the network store failed (%s); "
 			"edges are logged with what the kernel gave", what);
+	else if(per_edge)
+		verbose(VERB_OPS, "captive-join: reading the network store "
+			"failed again (%s); the edge is logged with what the "
+			"kernel gave", what);
 	t->read_failing = 1;
 }
 
-/** the leases of a snapshot that can be joined: physical, with an address */
+/** the leases of a snapshot that can be joined: physical, with an address
+ * that can be a lease (the same filter as the routing messages have) */
 static int
 captive_joinable(const struct captive_lease* l)
 {
-	return l->ifname[0] && l->addr[0] &&
+	return l->ifname[0] && l->addr[0] && captive_addr_candidate(l->addr) &&
 		captive_if_kind(l->ifname, 0, 0) == cif_physical;
 }
 
@@ -603,7 +619,7 @@ captive_trigger_seed(struct captive_trigger* t, long long now_ms)
 		memmove(&t->prev, s, sizeof(t->prev));
 		t->have_prev = 1;
 	} else if(r == 0)
-		captive_read_failed(t, "at start");
+		captive_read_failed(t, "at start", 0);
 	if(t->mode == CFG_CAPTIVE_TRIG_POLL)
 		t->next_poll_ms = now_ms + CAPTIVE_POLL_STEADY_MS;
 	free(s);
@@ -683,15 +699,6 @@ captive_job_drop(struct captive_trigger* t, unsigned int ifindex)
 	}
 }
 
-/** an address the kernel announced that can be a lease: not loopback, not
- * unspecified, not the self-assigned 169.254.0.0/16 */
-static int
-captive_addr_candidate(const char* a)
-{
-	return strncmp(a, "127.", 4) != 0 && strncmp(a, "0.", 2) != 0 &&
-		strncmp(a, "169.254.", 8) != 0 && *a != 0;
-}
-
 #ifndef IFF_UP
 #define IFF_UP 0x1
 #endif
@@ -744,6 +751,27 @@ captive_if_lost(struct captive_trigger* t, const struct captive_rtm_event* ev)
 	captive_job_drop(t, ev->ifindex);
 }
 
+/** an address of an interface went away: the lease known on the interface
+ * is forgotten (the address is its, or none is known), the read job of this
+ * address is dropped. A job of another address stays, with the debounce. */
+static void
+captive_addr_lost(struct captive_trigger* t, const struct captive_rtm_event* ev)
+{
+	struct captive_lease* k;
+	char name[CAPTIVE_IFNAME_MAX];
+	int i, other = 0;
+	while((k = captive_known_find_ev(t, ev)) != NULL) {
+		snprintf(name, sizeof(name), "%s", k->ifname);
+		captive_known_forget(t, name);
+	}
+	captive_job_drop_addr(t, ev->ifindex, ev->addr);
+	for(i=0; i<CAPTIVE_JOIN_MAX_JOBS; i++)
+		if(t->job[i].used && t->job[i].ifindex == ev->ifindex)
+			other = 1;
+	if(!other)
+		captive_debounce_reset(&t->deb, ev->ifindex);
+}
+
 void
 captive_trigger_event(struct captive_trigger* t,
 	const struct captive_rtm_event* ev, long long now_ms)
@@ -770,6 +798,10 @@ captive_trigger_event(struct captive_trigger* t,
 		struct captive_lease* k;
 		if((named && !phys) || ev->family != AF_INET)
 			return;
+		/* the delete of a self-assigned, loopback or unspecified address
+		 * is no lease going: as for the adds, it is not looked at */
+		if(ev->addr[0] && !captive_addr_candidate(ev->addr))
+			return;
 		/* the delete of an address that is not the lease's (an alias,
 		 * or an address that never became a lease) leaves the lease as
 		 * it is */
@@ -781,7 +813,17 @@ captive_trigger_event(struct captive_trigger* t,
 			captive_job_drop_addr(t, ev->ifindex, ev->addr);
 			return;
 		}
-		captive_if_lost(t, ev);
+		if(!ev->addr[0]) {
+			/* no address told: the whole interface */
+			captive_if_lost(t, ev);
+			break;
+		}
+		/* the lease's address, or an address with no lease known (the
+		 * first join after a start): the lease is forgotten, and the
+		 * read job of this address is dropped; a job of another address
+		 * (the new network, announced before the old address went) stays,
+		 * and the debounce is kept while it is there */
+		captive_addr_lost(t, ev);
 		break; }
 	case rtm_link:
 		/* the link went down (or the interface is not running): the
@@ -917,7 +959,7 @@ captive_job_step(struct captive_trigger* t, struct captive_job* j,
 		 * error of the read (a manual address has no DHCP entity):
 		 * only a read that failed is */
 		if(r == 0)
-			captive_read_failed(t, "the read failed");
+			captive_read_failed(t, "the read failed", 1);
 		else	t->read_failing = 0;
 	}
 	j->used = 0;
@@ -1036,7 +1078,7 @@ captive_poll_tick(struct captive_trigger* t, struct captive_snapshot* s,
 		return;
 	}
 	if(r == 0) {
-		captive_read_failed(t, "poll");
+		captive_read_failed(t, "poll", 0);
 		t->next_poll_ms = now_ms + captive_poll_interval(t->poll_ms,
 			now_ms, t->fast_until_ms);
 		return;
@@ -1072,7 +1114,7 @@ captive_resync(struct captive_trigger* t, struct captive_snapshot* s,
 	if(r == -1)
 		return;
 	if(r == 0) {
-		captive_read_failed(t, "after lost routing messages");
+		captive_read_failed(t, "after lost routing messages", 1);
 		return;
 	}
 	t->read_failing = 0;
@@ -1160,7 +1202,7 @@ captive_trigger_join(struct captive_trigger* t, struct captive_args* a,
 		} else if(r == 0) {
 			info.tries = 1;
 			info.incomplete = 1;
-			captive_read_failed(t, "captive join");
+			captive_read_failed(t, "captive join", 1);
 		}
 		free(s);
 	}
