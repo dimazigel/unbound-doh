@@ -73,12 +73,14 @@
  *            joins on en0: no RTM_DELADDR of the IPv4 address and no
  *            RTM_IFINFO at all); the only signal is the RTM_DELADDR of the
  *            IPv6 link-local address (fe80::/10) of the interface, and on
- *            the way in the RTM_NEWADDR of it, 26 to 45 ms before the one of
- *            the IPv4 lease. So the delete of the interface's current
- *            link-local address is taken as "it lost its network", and the
- *            next lease is new even if it is the same one. The delete of any
- *            other IPv6 address (privacy addresses rotate) is not. A burst
- *            of events of one interface is one edge (the debounce).
+ *            the way in the RTM_NEWADDR of it, 20 to 127 ms before the one
+ *            of the IPv4 lease (4 joins). So the delete of the interface's
+ *            current link-local address is taken as "it lost its network",
+ *            and so is the add of a link-local address that is not the one
+ *            known (another network); the next lease is new even if it is
+ *            the same one. The delete of any other IPv6 address (privacy
+ *            addresses rotate) is not. A burst of events of one interface
+ *            is one edge (the debounce).
  *   poll     a timer reads the network store (macOS) every
  *            captive-join-poll ms while the network changes, and every
  *            second otherwise, and compares the lease.
@@ -92,8 +94,10 @@
  *
  * The store read exists on macOS only (SCDynamicStore, plain reads, no run
  * loop, no root): State:/Network/Service/ID/{IPv4,DNS,DHCP} and
- * State:/Network/Global/IPv4. The order of the routing event and the store
- * publish is not known, so the read is repeated at +20, +50, +100 and
+ * State:/Network/Global/IPv4. The routing event of the IPv4 address comes
+ * first and the three keys of the service appear together 9 to 35 ms later
+ * (measured on macOS Wi-Fi, 22 Dec 2026, 4 joins), so the read at the event
+ * itself is expected to miss and the read is repeated at +20, +50, +100 and
  * +200 ms after the event until the lease is all there (IPv4 with the
  * address of the event, DNS and DHCP) and the default route names an
  * interface (the global key is written by another part of the system and

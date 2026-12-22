@@ -64,7 +64,8 @@
  * appear together 9 to 35 ms after it. So the read at +0 is expected to miss,
  * a hit at +20 or +50 ms is the normal case, and +100 and +200 are for a
  * slow network configuration daemon. (The RTM_NEWADDR of the IPv6 link-local
- * address comes 26 to 45 ms before the IPv4 one.) */
+ * address comes before the IPv4 one, 20 to 127 ms before it in the same 4
+ * joins.) */
 static const int captive_retry_ms[CAPTIVE_JOIN_RETRIES] = { 20, 50, 100, 200 };
 
 /** the interface names that are not a way out (the name is the prefix and
@@ -834,13 +835,25 @@ captive_if_lost(struct captive_trigger* t, const struct captive_rtm_event* ev)
 
 /** an IPv6 address of an interface came: the link-local one is remembered,
  * as the address of the network the interface is on now. It is the first
- * thing that comes on a join (26 to 45 ms before the IPv4 address on macOS
- * Wi-Fi). The address is not logged: it is derived from the hardware. */
+ * thing that comes on a join (20 to 127 ms before the IPv4 address on macOS
+ * Wi-Fi, 4 joins). A link-local address that is not the one remembered is
+ * another network: if the delete of the old one is still to come (or has been
+ * lost) the old lease is forgotten now, so that a network that gives the same
+ * lease is still an edge. The first one seen (a join before the start) is no
+ * change. The address is not logged: it is derived from the hardware. */
 static void
 captive_ll_added(struct captive_trigger* t, const struct captive_rtm_event* ev)
 {
+	struct captive_ll* cur;
 	if(!captive_addr_linklocal6(ev->addr))
 		return;
+	cur = captive_ll_find(t, ev->ifindex);
+	if(cur && strcmp(cur->addr, ev->addr) != 0) {
+		verbose(VERB_ALGO, "captive-join: %s has another IPv6 "
+			"link-local address: it is on another network",
+			ev->ifname[0]?ev->ifname:"an interface");
+		captive_if_lost(t, ev);
+	}
 	captive_ll_set(t, ev->ifindex, ev->addr);
 }
 
@@ -850,8 +863,8 @@ captive_ll_added(struct captive_trigger* t, const struct captive_rtm_event* ev)
  * forgotten, the read jobs and the debounce of the interface are dropped, and
  * the next lease is new even if it is the same. Any other IPv6 address is not
  * looked at (a privacy address rotates while the network stays). In a switch
- * from network A to B the delete of A's link-local address came 390 ms before
- * the add of B's (measured), but a delete that comes after the add of B's
+ * from network A to B the delete of A's link-local address came 290 to 390 ms
+ * before the add of B's (measured, 4 switches), but a delete that comes after the add of B's
  * address, or after the job of B started, must not undo B: the delete is a
  * loss only if it is of the address the interface has now (the last
  * link-local add), or if none is known (a join before the start). */
