@@ -20,8 +20,15 @@
 	  keeps the interface, address, router and server id is not an edge;
 	  a deleted address (not the delete of an alias), a link that went
 	  down or an interface that left makes the next lease new, found by
-	  number when the name is gone. The new address of an alias is no
-	  edge. Dropped routing messages (ENOBUFS) are counted and make one
+	  number when the name is gone. On macOS Wi-Fi none of these is
+	  sent when the Mac leaves a network (measured: no delete of the
+	  IPv4 address and no link message); the only message is the delete
+	  of the IPv6 link-local address of the interface, and that is the
+	  leave, so that joining the same network again is a join (the
+	  delete of another IPv6 address, which rotates, is not, and a
+	  delete that comes after the link-local address of the new network
+	  was added does not undo that network). The new address of an
+	  alias is no edge. Dropped routing messages (ENOBUFS) are counted and make one
 	  store read that is compared with the leases known. A store read is
 	  a call with no time limit in the event loop of thread 0; one of 50
 	  ms or more is logged and counted. New statistics

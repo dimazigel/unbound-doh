@@ -4379,6 +4379,10 @@ These options are part of the ``server:`` section.
     interface is one edge, and the network store is read after the message
     (repeated at +20, +50, +100 and +200 ms until the lease and the
     default route are there).
+    On macOS Wi-Fi the leave of a network sends none of these: the only
+    message is the delete of the IPv6 link-local address of the interface,
+    and that is taken as the leave, so that joining the same network again
+    is a join (the delete of any other IPv6 address is not).
     If the kernel drops routing messages the store is compared once with
     the leases known, so that a lost message is not a lost join; that is
     counted in ``num.captive.join.read_errors``.
