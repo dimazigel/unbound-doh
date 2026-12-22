@@ -57,7 +57,14 @@
 #endif
 #include <time.h>
 
-/** the retry delays of a store read, ms after the event */
+/** the retry delays of a store read, ms after the event. Measured on macOS
+ * Wi-Fi (22 Dec 2026, 4 joins on en0, as a user and as nobody): the routing
+ * message of the IPv4 address (RTM_NEWADDR) comes first, and the three keys
+ * of the store, State:DHCP, State:DNS and State:IPv4 of the service, all
+ * appear together 9 to 35 ms after it. So the read at +0 is expected to miss,
+ * a hit at +20 or +50 ms is the normal case, and +100 and +200 are for a
+ * slow network configuration daemon. (The RTM_NEWADDR of the IPv6 link-local
+ * address comes 26 to 45 ms before the IPv4 one.) */
 static const int captive_retry_ms[CAPTIVE_JOIN_RETRIES] = { 20, 50, 100, 200 };
 
 /** the interface names that are not a way out (the name is the prefix and
@@ -352,9 +359,17 @@ captive_rtm_addrs(const unsigned char* buf, size_t msglen, size_t off,
 				ev->family = AF_INET;
 		} else if(i == RTAX_IFA && family == AF_INET6 &&
 			salen >= offsetof(struct sockaddr_in6, sin6_addr)+16) {
-			if(inet_ntop(AF_INET6, buf + off +
-				offsetof(struct sockaddr_in6, sin6_addr),
-				ev->addr, (socklen_t)sizeof(ev->addr)))
+			unsigned char a6[16];
+			memcpy(a6, buf + off + offsetof(struct sockaddr_in6,
+				sin6_addr), sizeof(a6));
+			/* macOS keeps the interface number in bytes 2 and 3 of
+			 * a link-local address (fe80:e::1 for fe80::1 on
+			 * interface 14): the address as text is the one
+			 * without it, the same on every system */
+			if(a6[0] == 0xfe && (a6[1] & 0xc0) == 0x80)
+				a6[2] = a6[3] = 0;
+			if(inet_ntop(AF_INET6, a6, ev->addr,
+				(socklen_t)sizeof(ev->addr)))
 				ev->family = AF_INET6;
 		} else if(i == RTAX_IFP && family == AF_LINK &&
 			salen >= offsetof(struct sockaddr_dl, sdl_data)) {
@@ -745,6 +760,62 @@ captive_known_find_ev(struct captive_trigger* t,
 	return NULL;
 }
 
+/** the address is an IPv6 link-local one (fe80::/10), as text */
+static int
+captive_addr_linklocal6(const char* a)
+{
+	unsigned char b[16];
+	return strchr(a, ':') != NULL && inet_pton(AF_INET6, a, b) == 1 &&
+		b[0] == 0xfe && (b[1] & 0xc0) == 0x80;
+}
+
+/** the link-local address an interface has now, NULL if none is known */
+static struct captive_ll*
+captive_ll_find(struct captive_trigger* t, unsigned int ifindex)
+{
+	int i;
+	for(i=0; i<t->num_ll; i++) {
+		if(t->ll[i].ifindex == ifindex)
+			return &t->ll[i];
+	}
+	return NULL;
+}
+
+/** remember the link-local address an interface has now, replacing the one
+ * it had */
+static void
+captive_ll_set(struct captive_trigger* t, unsigned int ifindex,
+	const char* addr)
+{
+	struct captive_ll* l = captive_ll_find(t, ifindex);
+	if(!l) {
+		if(t->num_ll == CAPTIVE_JOIN_MAX_LEASES) {
+			/* the oldest goes */
+			memmove(&t->ll[0], &t->ll[1],
+				sizeof(t->ll[0])*(size_t)(t->num_ll-1));
+			t->num_ll--;
+		}
+		l = &t->ll[t->num_ll++];
+	}
+	l->ifindex = ifindex;
+	snprintf(l->addr, sizeof(l->addr), "%s", addr);
+}
+
+/** forget the link-local address of an interface */
+static void
+captive_ll_forget(struct captive_trigger* t, unsigned int ifindex)
+{
+	int i;
+	for(i=0; i<t->num_ll; i++) {
+		if(t->ll[i].ifindex == ifindex) {
+			memmove(&t->ll[i], &t->ll[i+1],
+				sizeof(t->ll[0])*(size_t)(t->num_ll-i-1));
+			t->num_ll--;
+			return;
+		}
+	}
+}
+
 /** an interface lost its address, its link or itself: the next lease on it
  * is a new network. Found by name, or by number if the name is gone. */
 static void
@@ -758,6 +829,50 @@ captive_if_lost(struct captive_trigger* t, const struct captive_rtm_event* ev)
 	}
 	captive_debounce_reset(&t->deb, ev->ifindex);
 	captive_job_drop(t, ev->ifindex);
+	captive_ll_forget(t, ev->ifindex);
+}
+
+/** an IPv6 address of an interface came: the link-local one is remembered,
+ * as the address of the network the interface is on now. It is the first
+ * thing that comes on a join (26 to 45 ms before the IPv4 address on macOS
+ * Wi-Fi). The address is not logged: it is derived from the hardware. */
+static void
+captive_ll_added(struct captive_trigger* t, const struct captive_rtm_event* ev)
+{
+	if(!captive_addr_linklocal6(ev->addr))
+		return;
+	captive_ll_set(t, ev->ifindex, ev->addr);
+}
+
+/** an IPv6 address of an interface went away. On macOS Wi-Fi the delete of
+ * the link-local address is the only message that says the interface left its
+ * network (no delete of the IPv4 address, no RTM_IFINFO): the lease is
+ * forgotten, the read jobs and the debounce of the interface are dropped, and
+ * the next lease is new even if it is the same. Any other IPv6 address is not
+ * looked at (a privacy address rotates while the network stays). In a switch
+ * from network A to B the delete of A's link-local address came 390 ms before
+ * the add of B's (measured), but a delete that comes after the add of B's
+ * address, or after the job of B started, must not undo B: the delete is a
+ * loss only if it is of the address the interface has now (the last
+ * link-local add), or if none is known (a join before the start). */
+static void
+captive_ll_deleted(struct captive_trigger* t,
+	const struct captive_rtm_event* ev)
+{
+	struct captive_ll* cur;
+	if(!captive_addr_linklocal6(ev->addr))
+		return;
+	cur = captive_ll_find(t, ev->ifindex);
+	if(cur && strcmp(cur->addr, ev->addr) != 0) {
+		verbose(VERB_ALGO, "captive-join: %s lost a link-local address "
+			"that is not its current one: not a leave",
+			ev->ifname[0]?ev->ifname:"an interface");
+		return;
+	}
+	verbose(VERB_ALGO, "captive-join: %s lost its IPv6 link-local "
+		"address: it left its network",
+		ev->ifname[0]?ev->ifname:"an interface");
+	captive_if_lost(t, ev);
 }
 
 /** an address of an interface went away: the lease known on the interface
@@ -795,7 +910,12 @@ captive_trigger_event(struct captive_trigger* t,
 		return;
 	switch(ev->kind) {
 	case rtm_addr_new:
-		/* IPv4 leases only in this version (named, not built) */
+		/* IPv4 leases only in this version (named, not built); the
+		 * IPv6 link-local address is followed for the leave */
+		if(phys && ev->family == AF_INET6) {
+			captive_ll_added(t, ev);
+			return;
+		}
 		if(!phys || ev->family != AF_INET ||
 			!captive_addr_candidate(ev->addr))
 			return;
@@ -805,7 +925,13 @@ captive_trigger_event(struct captive_trigger* t,
 		break;
 	case rtm_addr_del: {
 		struct captive_lease* k;
-		if((named && !phys) || ev->family != AF_INET)
+		if(named && !phys)
+			return;
+		if(ev->family == AF_INET6) {
+			captive_ll_deleted(t, ev);
+			return;
+		}
+		if(ev->family != AF_INET)
 			return;
 		/* the delete of a self-assigned, loopback or unspecified address
 		 * is no lease going: as for the adds, it is not looked at */

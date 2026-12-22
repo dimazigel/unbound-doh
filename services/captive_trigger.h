@@ -65,10 +65,20 @@
  * Where the edge comes from (captive-join-trigger):
  *   route    a PF_ROUTE routing socket in the event loop, no privilege
  *            needed (macOS and the BSDs): RTM_NEWADDR of an IPv4 address of
- *            a physical interface starts a store read; RTM_DELADDR,
- *            RTM_IFINFO that says the link is down, and RTM_IFANNOUNCE of a
- *            departing interface make the next lease new again. A burst of
- *            events of one interface is one edge (the debounce).
+ *            a physical interface starts a store read; RTM_DELADDR of its
+ *            IPv4 address, RTM_IFINFO that says the link is down, and
+ *            RTM_IFANNOUNCE of a departing interface make the next lease
+ *            new again. On macOS Wi-Fi none of these is sent when the Mac
+ *            leaves a network (measured 22 Dec 2026, several leaves and
+ *            joins on en0: no RTM_DELADDR of the IPv4 address and no
+ *            RTM_IFINFO at all); the only signal is the RTM_DELADDR of the
+ *            IPv6 link-local address (fe80::/10) of the interface, and on
+ *            the way in the RTM_NEWADDR of it, 26 to 45 ms before the one of
+ *            the IPv4 lease. So the delete of the interface's current
+ *            link-local address is taken as "it lost its network", and the
+ *            next lease is new even if it is the same one. The delete of any
+ *            other IPv6 address (privacy addresses rotate) is not. A burst
+ *            of events of one interface is one edge (the debounce).
  *   poll     a timer reads the network store (macOS) every
  *            captive-join-poll ms while the network changes, and every
  *            second otherwise, and compares the lease.
@@ -105,7 +115,8 @@
  * the delete of an address drops only the read job of that address, a job of
  * the new network's address stays; self-assigned, loopback and unspecified
  * addresses are not leases, in the messages and in the store alike).
- * IPv6 leases are not read in this version (named, not built). If the
+ * IPv6 leases are not read in this version (named, not built); the IPv6
+ * link-local address is only followed to see the interface leave. If the
  * kernel drops routing messages (ENOBUFS), one store read after it is
  * compared with the leases known, so that a lost address event is not a
  * lost edge; that is logged and counted as a read error.
@@ -400,7 +411,8 @@ struct captive_rtm_event {
 	int have_flags;
 	/** the address family of the address, 0 if none (AF_INET, AF_INET6) */
 	int family;
-	/** the address as text, "" if none */
+	/** the address as text, "" if none. An IPv6 link-local address has the
+	 * scope that macOS embeds in bytes 2 and 3 taken out */
 	char addr[CAPTIVE_JOIN_ADDR_MAX];
 	/** rtm_announce: the interface left */
 	int departed;
@@ -429,6 +441,15 @@ struct captive_trigger_ops {
 	 * trigger, ms. The trigger takes it after a read returns, to time the
 	 * event against the end of the last read. NULL means captive_now_ms */
 	long long (*now_ms)(void* arg);
+};
+
+/** the IPv6 link-local address of an interface, as text without the scope
+ * the system embeds in it (fe80:e::1 is fe80::1 here) */
+struct captive_ll {
+	/** the interface */
+	unsigned int ifindex;
+	/** the address */
+	char addr[CAPTIVE_JOIN_ADDR_MAX];
 };
 
 /** a read that waits for the lease to appear in the store */
@@ -472,6 +493,12 @@ struct captive_trigger {
 	struct captive_debounce deb;
 	/** the reads that wait */
 	struct captive_job job[CAPTIVE_JOIN_MAX_JOBS];
+	/** the IPv6 link-local address each interface has now (the last
+	 * RTM_NEWADDR of one), to tell the delete of the address of the network
+	 * left from a late delete of one that was replaced */
+	struct captive_ll ll[CAPTIVE_JOIN_MAX_LEASES];
+	/** how many */
+	int num_ll;
 	/** the leases that were seen, the same-network test */
 	struct captive_lease known[CAPTIVE_JOIN_MAX_LEASES];
 	/** how many */
