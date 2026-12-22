@@ -2366,8 +2366,12 @@ trigger_leave_test(void)
 	 * ms before the adds), and after them. B is one edge, its read job is
 	 * not lost to the delete of A ---- */
 	{
-		int order;
+		int order, same;
+		/* B gives a lease of its own, or the very same lease as A (two
+		 * networks that hand out the same address, router and server) */
+		for(same=0; same<2; same++)
 		for(order=0; order<3; order++) {
+			struct captive_lease lbb = same ? la : lb;
 			size_t jobs = 0;
 			int i;
 			memset(&f, 0, sizeof(f));
@@ -2376,7 +2380,7 @@ trigger_leave_test(void)
 			unit_assert(t);
 			now = leave_join(t, &f, &la, "fe80::1", now+10000);
 			unit_assert(t->edges == 1);
-			snap_put(&f.snap[0], &lb, "en0");
+			snap_put(&f.snap[0], &lbb, "en0");
 			f.reads = 0;
 			now += 10000;
 			if(order == 0) {
@@ -2387,8 +2391,7 @@ trigger_leave_test(void)
 				ev_addr(&ev, rtm_addr_new, "en0", 14,
 					"fe80::2");
 				captive_trigger_event(t, &ev, now+390);
-				ev_addr(&ev, rtm_addr_new, "en0", 14,
-					"198.51.100.77");
+				ev_addr(&ev, rtm_addr_new, "en0", 14, lbb.addr);
 				captive_trigger_event(t, &ev, now+420);
 			} else if(order == 1) {
 				/* add of B, delete of A, IPv4 of B */
@@ -2398,8 +2401,7 @@ trigger_leave_test(void)
 				ev_addr(&ev, rtm_addr_del, "en0", 14,
 					"fe80::1");
 				captive_trigger_event(t, &ev, now+5);
-				ev_addr(&ev, rtm_addr_new, "en0", 14,
-					"198.51.100.77");
+				ev_addr(&ev, rtm_addr_new, "en0", 14, lbb.addr);
 				captive_trigger_event(t, &ev, now+30);
 			} else {
 				/* add of B, IPv4 of B (the job is there),
@@ -2407,8 +2409,7 @@ trigger_leave_test(void)
 				ev_addr(&ev, rtm_addr_new, "en0", 14,
 					"fe80::2");
 				captive_trigger_event(t, &ev, now);
-				ev_addr(&ev, rtm_addr_new, "en0", 14,
-					"198.51.100.77");
+				ev_addr(&ev, rtm_addr_new, "en0", 14, lbb.addr);
 				captive_trigger_event(t, &ev, now+30);
 				ev_addr(&ev, rtm_addr_del, "en0", 14,
 					"fe80::1");
@@ -2422,7 +2423,7 @@ trigger_leave_test(void)
 			unit_assert(t->edges == 2);
 			unit_assert(captive_trigger_next(t, now+500) == -1);
 			unit_assert(t->num_known == 1 &&
-				strcmp(t->known[0].addr, "198.51.100.77") == 0);
+				strcmp(t->known[0].addr, lbb.addr) == 0);
 			unit_assert(t->num_ll == 1 &&
 				strcmp(t->ll[0].addr, "fe80::2") == 0);
 			/* and the leave of B is a leave: B again is an edge */
@@ -2430,7 +2431,7 @@ trigger_leave_test(void)
 			ev_addr(&ev, rtm_addr_del, "en0", 14, "fe80::2");
 			captive_trigger_event(t, &ev, now);
 			unit_assert(t->num_known == 0 && t->num_ll == 0);
-			now = leave_join(t, &f, &lb, "fe80::2", now+400);
+			now = leave_join(t, &f, &lbb, "fe80::2", now+400);
 			unit_assert(t->edges == 3);
 			captive_trigger_delete(t);
 		}
