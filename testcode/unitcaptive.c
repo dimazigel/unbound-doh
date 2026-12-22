@@ -2129,6 +2129,21 @@ static const unsigned char rtm_fix_v4_new[] = {
 	0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00
 };
 
+/** decode a message from a writable copy of it, and check that the decoder
+ * left the bytes of the caller as they were */
+static enum captive_rtm_kind
+decode_checked(const unsigned char* msg, size_t len,
+	struct captive_rtm_event* ev)
+{
+	unsigned char w[256];
+	enum captive_rtm_kind kind;
+	unit_assert(len <= sizeof(w));
+	memcpy(w, msg, len);
+	kind = captive_rtm_decode(w, len, ev);
+	unit_assert(memcmp(w, msg, len) == 0);
+	return kind;
+}
+
 /** decode a fixture and give it to the trigger, as the daemon does (the
  * interface name is in the message) */
 static void
@@ -2136,7 +2151,7 @@ fix_feed(struct captive_trigger* t, const unsigned char* msg, size_t len,
 	long long now)
 {
 	struct captive_rtm_event ev;
-	unit_assert(captive_rtm_decode(msg, len, &ev) != rtm_bad);
+	unit_assert(decode_checked(msg, len, &ev) != rtm_bad);
 	captive_trigger_event(t, &ev, now);
 }
 
@@ -2151,21 +2166,21 @@ trigger_rtm_real_test(void)
 		sizeof(rtm_fix_ll_del) == 96 &&
 		sizeof(rtm_fix_ll2_new) == 96 && sizeof(rtm_fix_v4_new) == 80);
 	/* the IPv4 lease */
-	unit_assert(captive_rtm_decode(rtm_fix_v4_new, sizeof(rtm_fix_v4_new),
+	unit_assert(decode_checked(rtm_fix_v4_new, sizeof(rtm_fix_v4_new),
 		&ev) == rtm_addr_new);
 	unit_assert(ev.ifindex == 14 && strcmp(ev.ifname, "en0") == 0 &&
 		ev.family == AF_INET && strcmp(ev.addr, "192.0.2.88") == 0);
 	/* the link-local address: the scope that macOS embeds is not in the
 	 * text, for the add and for the delete */
-	unit_assert(captive_rtm_decode(rtm_fix_ll_new, sizeof(rtm_fix_ll_new),
+	unit_assert(decode_checked(rtm_fix_ll_new, sizeof(rtm_fix_ll_new),
 		&ev) == rtm_addr_new);
 	unit_assert(ev.ifindex == 14 && strcmp(ev.ifname, "en0") == 0 &&
 		ev.family == AF_INET6 && strcmp(ev.addr, "fe80::1") == 0);
-	unit_assert(captive_rtm_decode(rtm_fix_ll_del, sizeof(rtm_fix_ll_del),
+	unit_assert(decode_checked(rtm_fix_ll_del, sizeof(rtm_fix_ll_del),
 		&ev) == rtm_addr_del);
 	unit_assert(ev.ifindex == 14 && strcmp(ev.ifname, "en0") == 0 &&
 		ev.family == AF_INET6 && strcmp(ev.addr, "fe80::1") == 0);
-	unit_assert(captive_rtm_decode(rtm_fix_ll2_new,
+	unit_assert(decode_checked(rtm_fix_ll2_new,
 		sizeof(rtm_fix_ll2_new), &ev) == rtm_addr_new);
 	unit_assert(ev.family == AF_INET6 && strcmp(ev.addr, "fe80::2") == 0);
 	/* a global IPv6 address is not changed by it */
@@ -2176,16 +2191,39 @@ trigger_rtm_real_test(void)
 		memset(m+76, 0, 16);
 		m[76] = 0x20; m[77] = 0x01; m[78] = 0x0d; m[79] = 0xb8;
 		m[91] = 0x05;
-		unit_assert(captive_rtm_decode(m, sizeof(m), &ev) ==
+		unit_assert(decode_checked(m, sizeof(m), &ev) ==
 			rtm_addr_new);
 		unit_assert(ev.family == AF_INET6 &&
 			strcmp(ev.addr, "2001:db8::5") == 0);
 		/* nor is a link-local one that has no scope in it */
 		memset(m+76, 0, 16);
 		m[76] = 0xfe; m[77] = 0x80; m[91] = 0x09;
-		unit_assert(captive_rtm_decode(m, sizeof(m), &ev) ==
+		unit_assert(decode_checked(m, sizeof(m), &ev) ==
 			rtm_addr_new);
 		unit_assert(strcmp(ev.addr, "fe80::9") == 0);
+		/* fec0::/10 (site-local, not link-local) is not touched: the
+		 * bytes 2 and 3 stay, with and without a scope in them */
+		memset(m+76, 0, 16);
+		m[76] = 0xfe; m[77] = 0xc0; m[78] = 0x00; m[79] = 0x0e;
+		m[91] = 0x05;
+		unit_assert(decode_checked(m, sizeof(m), &ev) == rtm_addr_new);
+		unit_assert(ev.family == AF_INET6 &&
+			strcmp(ev.addr, "fec0:e::5") == 0);
+		m[78] = 0x00; m[79] = 0x00;
+		unit_assert(decode_checked(m, sizeof(m), &ev) == rtm_addr_new);
+		unit_assert(strcmp(ev.addr, "fec0::5") == 0);
+		/* nor is fe7f::/16, just below the range */
+		memset(m+76, 0, 16);
+		m[76] = 0xfe; m[77] = 0x7f; m[79] = 0x0e; m[91] = 0x01;
+		unit_assert(decode_checked(m, sizeof(m), &ev) == rtm_addr_new);
+		unit_assert(strcmp(ev.addr, "fe7f:e::1") == 0);
+		/* the end of the link-local range, febf:e::1 for febf::1, is
+		 * taken out like fe80:e::1 */
+		memset(m+76, 0, 16);
+		m[76] = 0xfe; m[77] = 0xbf; m[79] = 0x0e; m[91] = 0x01;
+		unit_assert(decode_checked(m, sizeof(m), &ev) == rtm_addr_new);
+		unit_assert(ev.family == AF_INET6 &&
+			strcmp(ev.addr, "febf::1") == 0);
 	}
 	/* every cut of them is bad, not a read past the end */
 	{
@@ -2194,7 +2232,7 @@ trigger_rtm_real_test(void)
 			unsigned char copy[96];
 			memcpy(copy, rtm_fix_ll_new, i);
 			/* the length in the header says more than is there */
-			unit_assert(captive_rtm_decode(copy, i, &ev) ==
+			unit_assert(decode_checked(copy, i, &ev) ==
 				rtm_bad);
 		}
 	}
@@ -2437,6 +2475,54 @@ trigger_leave_test(void)
 			captive_trigger_delete(t);
 		}
 	}
+
+	/* ---- the range of the link-local addresses: fec0::/10 is not
+	 * one (its delete is no leave and its add is no other network),
+	 * and febf::1, the end of fe80::/10, is one ---- */
+	memset(&f, 0, sizeof(f));
+	/* nothing known of the link-local address (a join before the start):
+	 * the delete of fec0::1 does not forget the lease, as that of fe80::7
+	 * does */
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, &ops);
+	unit_assert(t);
+	snap_put(&f.snap[0], &la, "en0");
+	f.num = 1; f.rc[0] = 1;
+	captive_trigger_seed(t, now);
+	unit_assert(t->num_known == 1 && t->num_ll == 0);
+	now += 1000;
+	ev_addr(&ev, rtm_addr_del, "en0", 14, "fec0::1");
+	captive_trigger_event(t, &ev, now);
+	unit_assert(t->num_known == 1 && t->num_ll == 0);
+	ev_addr(&ev, rtm_addr_del, "en0", 14, "febf::1");
+	captive_trigger_event(t, &ev, now+1);
+	unit_assert(t->num_known == 0);
+	captive_trigger_delete(t);
+	memset(&f, 0, sizeof(f));
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, &ops);
+	unit_assert(t);
+	now = leave_join(t, &f, &la, "fe80::1", now+10000);
+	now += 5000;
+	ev_addr(&ev, rtm_addr_del, "en0", 14, "fec0::1");
+	captive_trigger_event(t, &ev, now);
+	unit_assert(t->num_known == 1 && t->num_ll == 1 &&
+		strcmp(t->ll[0].addr, "fe80::1") == 0);
+	ev_addr(&ev, rtm_addr_new, "en0", 14, "fec0::2");
+	captive_trigger_event(t, &ev, now+1);
+	unit_assert(t->num_known == 1 && t->num_ll == 1 &&
+		strcmp(t->ll[0].addr, "fe80::1") == 0);
+	/* the add of febf::1 is another network (the address known is
+	 * another one), and its delete is the leave */
+	ev_addr(&ev, rtm_addr_new, "en0", 14, "febf::1");
+	captive_trigger_event(t, &ev, now+2);
+	unit_assert(t->num_known == 0 && t->num_ll == 1 &&
+		strcmp(t->ll[0].addr, "febf::1") == 0);
+	now = leave_join(t, &f, &la, "febf::1", now+400);
+	unit_assert(t->edges == 2);
+	now += 5000;
+	ev_addr(&ev, rtm_addr_del, "en0", 14, "febf::1");
+	captive_trigger_event(t, &ev, now);
+	unit_assert(t->num_known == 0 && t->num_ll == 0);
+	captive_trigger_delete(t);
 
 #if defined(USE_CAPTIVE_ROUTE) && defined(__APPLE__)
 	/* ---- the same, with the bytes macOS sent ---- */
