@@ -22,16 +22,20 @@
 	  down or an interface that left makes the next lease new, found by
 	  number when the name is gone. On macOS Wi-Fi none of these is
 	  sent when the Mac leaves a network (measured on 4 switches between
-	  two networks: no delete of the IPv4 address and no link message);
+	  two networks and on 2 leaves with 1 same-network rejoin: no delete
+	  of the IPv4 address and no link message for the Wi-Fi interface);
 	  the only message is the delete of the IPv6 link-local address of
 	  the interface, and that is the leave, so that joining the same
 	  network again is a join (the delete of another IPv6 address, which
 	  rotates, is not, and a delete that comes after the link-local
 	  address of the new network was added does not undo that network;
 	  that relies on the two networks having different link-local
-	  addresses). The log has no pure leave (Wi-Fi off) and no leave and
-	  rejoin of the same network: those follow from the switches and are
-	  not captured yet. The poll trigger sees no routing messages, so it
+	  addresses). Wi-Fi switched off and on again on the same network
+	  with the same lease was captured: the link-local delete is the only
+	  leave message, and the same address came back 4.8 s later. A radio
+	  off for longer or a disassociation by the access point are the
+	  same signal, but only the off and on case was captured. The poll
+	  trigger sees no routing messages, so it
 	  cannot see the delete: a leave and rejoin shorter than the poll
 	  interval, or in which the store keeps the lease, raises no edge
 	  (the same-network rejoin gap), and auto picks route on macOS, so

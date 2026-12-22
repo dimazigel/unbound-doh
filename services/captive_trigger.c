@@ -58,16 +58,17 @@
 #include <time.h>
 
 /** the retry delays of a store read, ms after the event. Measured on macOS
- * Wi-Fi (22 Dec 2026, 4 joins on en0, in a run as a normal user): the routing
- * message of the IPv4 address (RTM_NEWADDR) comes first, and the three keys
- * of the store, State:DHCP, State:DNS and State:IPv4 of the service, all
- * appear together 9 to 35 ms after it. So the read at +0 is expected to miss,
- * a hit at +20 or +50 ms is the normal case, and +100 and +200 are for a
- * slow network configuration daemon. (The RTM_NEWADDR of the IPv6 link-local
- * address comes before the IPv4 one, 20 to 127 ms before it in the same 4
- * joins.) The timings are from the run as a normal user; as user nobody the
- * routing socket and the store read were seen to work and to show the same
- * events in a separate run that is not in the log. */
+ * Wi-Fi (22 Dec 2026, 5 joins on en0): the routing message of the IPv4
+ * address (RTM_NEWADDR) comes first, and the three keys of the store,
+ * State:DHCP, State:DNS and State:IPv4 of the service, all appear together
+ * 9.5 to 74 ms after it. So the read at +0 is expected to miss, a hit at +20
+ * or +50 ms is the usual case, the slowest join seen (74 ms, the same-network
+ * rejoin) is caught by the +100 retry, and +200 is for a slow network
+ * configuration daemon. (The RTM_NEWADDR of the IPv6 link-local address
+ * comes before the IPv4 one: 20 to 127 ms before it in the 4 joins of the
+ * switches, 66 ms in the rejoin.) The first 4 joins were a run as a normal
+ * user, the rejoin a run as user nobody; the routing socket and the store
+ * read worked and showed the same events in both. */
 static const int captive_retry_ms[CAPTIVE_JOIN_RETRIES] = { 20, 50, 100, 200 };
 
 /** the interface names that are not a way out (the name is the prefix and
@@ -838,11 +839,12 @@ captive_if_lost(struct captive_trigger* t, const struct captive_rtm_event* ev)
 /** an IPv6 address of an interface came: the link-local one is remembered,
  * as the address of the network the interface is on now. It is the first
  * thing that comes on a join (20 to 127 ms before the IPv4 address on macOS
- * Wi-Fi, 4 joins). A link-local address that is not the one remembered is
- * another network: if the delete of the old one is still to come (or has been
- * lost) the old lease is forgotten now, so that a network that gives the same
- * lease is still an edge. The first one seen (a join before the start) is no
- * change. The address is not logged: it is derived from the hardware. */
+ * Wi-Fi, 4 joins; 66 ms in the same-network rejoin). A link-local address
+ * that is not the one remembered is another network: if the delete of the
+ * old one is still to come (or has been lost) the old lease is forgotten
+ * now, so that a network that gives the same lease is still an edge. The
+ * first one seen (a join before the start) is no change. The address is not
+ * logged: it is derived from the hardware. */
 static void
 captive_ll_added(struct captive_trigger* t, const struct captive_rtm_event* ev)
 {
@@ -866,8 +868,10 @@ captive_ll_added(struct captive_trigger* t, const struct captive_rtm_event* ev)
  * the next lease is new even if it is the same. Any other IPv6 address is not
  * looked at (a privacy address rotates while the network stays). In a switch
  * from network A to B the delete of A's link-local address came 290 to 390 ms
- * before the add of B's (measured on 4 switches between two networks; a pure
- * leave and a leave and rejoin of the same network are not in the log). A
+ * before the add of B's (measured on 4 switches between two networks). A
+ * Wi-Fi switch off and on again on the same network (same IPv4 lease) was
+ * captured too: the delete of the link-local address, the same address back
+ * 4.8 s later, and the same signal in a second leave of that run. A
  * delete that comes after the add of B's address, or after the job of B
  * started, must not undo B: the delete is a loss only if it is of the
  * address the interface has now (the last link-local add), or if none is

@@ -4383,9 +4383,10 @@ These options are part of the ``server:`` section.
     message is the delete of the IPv6 link-local address of the interface,
     and that is taken as the leave, so that joining the same network again
     is a join (the delete of any other IPv6 address is not).
-    This was measured on 4 switches between two networks; the cases of
-    Wi-Fi turned off and of leaving and joining the same network follow
-    from that and are not captured yet.
+    This was measured on 4 switches between two networks and on 2 leaves
+    with 1 same-network rejoin (Wi-Fi switched off and on again, the
+    same lease); a radio off for longer or a disassociation by the access
+    point are the same signal, but only the off and on case was captured.
     If the kernel drops routing messages the store is compared once with
     the leases known, so that a join lost with them is still found when
     its lease is not the one known; that is counted in

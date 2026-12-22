@@ -70,8 +70,9 @@
  *            RTM_IFANNOUNCE of a departing interface make the next lease
  *            new again. On macOS Wi-Fi none of these is sent when the Mac
  *            leaves a network (measured on 4 switches between two
- *            networks, 22 Dec 2026, on en0: no RTM_DELADDR of the IPv4
- *            address and no RTM_IFINFO at all); the only signal is the
+ *            networks and on 2 leaves with 1 same-network rejoin, 22 Dec
+ *            2026, on en0: no RTM_DELADDR of the IPv4 address and no
+ *            RTM_IFINFO for en0, only for awdl0); the only signal is the
  *            RTM_DELADDR of the IPv6 link-local address (fe80::/10) of the
  *            interface, followed 290 to 390 ms later by the join of the
  *            next network, whose RTM_NEWADDR of the link-local address
@@ -82,9 +83,14 @@
  *            lease is new even if it is the same one. The delete of any
  *            other IPv6 address (privacy addresses rotate) is not. A burst
  *            of events of one interface is one edge (the debounce). The log
- *            holds only those 4 switches: the case of a pure leave (Wi-Fi
- *            off) and that of a leave and rejoin of the same network
- *            follow from them and are not captured yet.
+ *            holds those 4 switches and Wi-Fi switched off and on again
+ *            on the same network with the same IPv4 lease (user nobody):
+ *            the only leave message was the RTM_DELADDR of the link-local
+ *            address, which came back 4.8 s later (RTM_NEWADDR), the IPv4
+ *            RTM_NEWADDR 66 ms after it; a second same-network leave in
+ *            that run looked the same. A radio off for longer, or a
+ *            disassociation by the access point, are the same signal, but
+ *            only the off and on case was captured.
  *   poll     a timer reads the network store (macOS) every
  *            captive-join-poll ms while the network changes, and every
  *            second otherwise, and compares the lease. It has no routing
@@ -104,8 +110,8 @@
  * The store read exists on macOS only (SCDynamicStore, plain reads, no run
  * loop, no root): State:/Network/Service/ID/{IPv4,DNS,DHCP} and
  * State:/Network/Global/IPv4. The routing event of the IPv4 address comes
- * first and the three keys of the service appear together 9 to 35 ms later
- * (measured on macOS Wi-Fi, 22 Dec 2026, 4 joins), so the read at the event
+ * first and the three keys of the service appear together 9.5 to 74 ms later
+ * (measured on macOS Wi-Fi, 22 Dec 2026, 5 joins), so the read at the event
  * itself is expected to miss and the read is repeated at +20, +50, +100 and
  * +200 ms after the event until the lease is all there (IPv4 with the
  * address of the event, DNS and DHCP) and the default route names an
