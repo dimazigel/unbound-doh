@@ -1251,6 +1251,11 @@ struct fake_store {
 	int reads;
 	/** each read takes this long, ms (a stalled configd) */
 	int delay_ms;
+	/** the fake clock of the trigger, ms: set by run_at to the time of
+	 * the run, moved on by each read */
+	long long clock;
+	/** each read takes this long on the fake clock, ms */
+	int clock_ms;
 };
 
 /** the reader of the fake store */
@@ -1260,6 +1265,7 @@ fake_store_read(void* arg, struct captive_snapshot* s)
 	struct fake_store* f = (struct fake_store*)arg;
 	int i = f->reads < f->num ? f->reads : f->num-1;
 	f->reads++;
+	f->clock += f->clock_ms;
 	if(f->delay_ms) {
 		struct timespec ts;
 		ts.tv_sec = f->delay_ms/1000;
@@ -1270,6 +1276,21 @@ fake_store_read(void* arg, struct captive_snapshot* s)
 	if(f->rc[i] == 1)
 		memcpy(s, &f->snap[i], sizeof(*s));
 	return f->rc[i];
+}
+
+/** the fake clock of the trigger */
+static long long
+fake_store_clock(void* arg)
+{
+	return ((struct fake_store*)arg)->clock;
+}
+
+/** run the trigger at a time of the fake clock */
+static void
+run_at(struct fake_store* f, struct captive_trigger* t, long long now)
+{
+	f->clock = now;
+	captive_trigger_run(t, now);
 }
 
 /** put the lease in a snapshot, with the default interface */
@@ -1316,7 +1337,9 @@ trigger_engine_test(void)
 	unit_show_feature("captive join trigger engine");
 	unit_assert(c);
 	memset(&f, 0, sizeof(f));
+	memset(&ops, 0, sizeof(ops));
 	ops.snapshot = fake_store_read;
+	ops.now_ms = fake_store_clock;
 	ops.arg = &f;
 	mk_lease(&l, "en0", "192.0.2.10", "192.0.2.1", "192.0.2.1",
 		"192.0.2.53", "198.51.100.53");
@@ -1335,7 +1358,7 @@ trigger_engine_test(void)
 	ev_addr(&ev, rtm_addr_new, "en0", 6, "192.0.2.10");
 	captive_trigger_event(t, &ev, now);
 	unit_assert(captive_trigger_next(t, now) == 0);
-	captive_trigger_run(t, now);
+	run_at(&f, t, now);
 	unit_assert(f.reads == 1 && t->edges == 1);
 	captive_get_join(c, jc);
 	unit_assert(jc[CAPTIVE_JC_EDGES] == 1 && jc[CAPTIVE_JC_RETRIES] == 0 &&
@@ -1346,7 +1369,7 @@ trigger_engine_test(void)
 	 * a new network: no edge */
 	now += 5000;
 	captive_trigger_event(t, &ev, now);
-	captive_trigger_run(t, now);
+	run_at(&f, t, now);
 	unit_assert(t->edges == 1);
 	/* ... unless the address went away or the link was down meanwhile */
 	now += 5000;
@@ -1354,7 +1377,7 @@ trigger_engine_test(void)
 	captive_trigger_event(t, &ev, now);
 	ev_addr(&ev, rtm_addr_new, "en0", 6, "192.0.2.10");
 	captive_trigger_event(t, &ev, now+10);
-	captive_trigger_run(t, now+10);
+	run_at(&f, t, now+10);
 	unit_assert(t->edges == 2);
 	now += 5000;
 	memset(&ev, 0, sizeof(ev));
@@ -1364,7 +1387,7 @@ trigger_engine_test(void)
 	captive_trigger_event(t, &ev, now);
 	ev_addr(&ev, rtm_addr_new, "en0", 6, "192.0.2.10");
 	captive_trigger_event(t, &ev, now+10);
-	captive_trigger_run(t, now+10);
+	run_at(&f, t, now+10);
 	unit_assert(t->edges == 3);
 	/* a burst: three events in 200 ms are one read job and one edge */
 	now += 5000;
@@ -1375,7 +1398,7 @@ trigger_engine_test(void)
 	captive_trigger_event(t, &ev, now+100);
 	captive_trigger_event(t, &ev, now+200);
 	f.reads = 0;
-	captive_trigger_run(t, now+201);
+	run_at(&f, t, now+201);
 	unit_assert(t->edges == 4 && f.reads == 1);
 	/* events that are not a join: IPv6, a tunnel, a virtual interface,
 	 * a self-assigned address, loopback, an interface with no name */
@@ -1425,23 +1448,48 @@ trigger_engine_test(void)
 	{
 		size_t edges0 = jc[CAPTIVE_JC_EDGES], retr0 = jc[CAPTIVE_JC_RETRIES];
 		captive_trigger_event(t, &ev, now);
-		captive_trigger_run(t, now);
+		run_at(&f, t, now);
 		unit_assert(f.reads == 1 && t->edges == 0);
 		/* the next read is at +20 ms, then +50 */
 		unit_assert(captive_trigger_next(t, now) == 20);
-		captive_trigger_run(t, now+19);
+		run_at(&f, t, now+19);
 		unit_assert(f.reads == 1);
-		captive_trigger_run(t, now+20);
+		run_at(&f, t, now+20);
 		unit_assert(f.reads == 2 && t->edges == 0);
 		unit_assert(captive_trigger_next(t, now+20) == 30);
-		captive_trigger_run(t, now+52);
+		run_at(&f, t, now+52);
 		unit_assert(f.reads == 3 && t->edges == 1);
+		/* the time logged: from the event to the end of the third
+		 * read, 52 ms on this clock where the reads take no time */
+		unit_assert(t->last_read_ms == 52);
 		unit_assert(captive_trigger_next(t, now+52) == -1);
 		captive_get_join(c, jc);
 		unit_assert(jc[CAPTIVE_JC_EDGES] == edges0+1 &&
 			jc[CAPTIVE_JC_RETRIES] == retr0+2 &&
 			jc[CAPTIVE_JC_READ_ERRORS] == 0);
 	}
+	captive_trigger_delete(t);
+
+	/* ---- the time logged ends when the last read returned, not when
+	 * it began: each read takes 7 ms, the lease is in the third (it
+	 * starts at +52, so the read ends at +59) ---- */
+	memset(&f, 0, sizeof(f));
+	f.clock_ms = 7;
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, &ops);
+	unit_assert(t);
+	f.num = 3; f.rc[0] = f.rc[1] = f.rc[2] = 1;
+	snap_put(&f.snap[0], NULL, "");
+	snap_put(&f.snap[1], &l2, "en0");
+	snap_put(&f.snap[2], &l, "en0");
+	now = 300000;
+	ev_addr(&ev, rtm_addr_new, "en0", 6, "192.0.2.10");
+	captive_trigger_event(t, &ev, now);
+	run_at(&f, t, now);
+	run_at(&f, t, now+20);
+	unit_assert(t->edges == 0);
+	run_at(&f, t, now+52);
+	unit_assert(f.reads == 3 && t->edges == 1);
+	unit_assert(t->last_read_ms == 59);
 	captive_trigger_delete(t);
 
 	/* ---- it never comes: four retries, an edge with what the kernel
@@ -1455,11 +1503,11 @@ trigger_engine_test(void)
 		size_t errs0 = jc[CAPTIVE_JC_READ_ERRORS], retr0 = jc[CAPTIVE_JC_RETRIES];
 		int expect[4] = { 20, 30, 50, 100 };
 		captive_trigger_event(t, &ev, now);
-		captive_trigger_run(t, now);
+		run_at(&f, t, now);
 		for(i=0; i<4; i++) {
 			unit_assert(captive_trigger_next(t, now) >= 0);
 			now += expect[i];
-			captive_trigger_run(t, now);
+			run_at(&f, t, now);
 		}
 		unit_assert(f.reads == 5 && t->edges == 1);
 		unit_assert(captive_trigger_next(t, now) == -1);
@@ -1479,7 +1527,7 @@ trigger_engine_test(void)
 		long long n = captive_trigger_next(t, now);
 		if(n < 0) break;
 		now += n;
-		captive_trigger_run(t, now);
+		run_at(&f, t, now);
 	}
 	unit_assert(t->edges == 1 && f.reads == 5);
 	captive_trigger_delete(t);
@@ -1487,12 +1535,12 @@ trigger_engine_test(void)
 	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, &ops);
 	f.num = 1; f.rc[0] = -1;
 	captive_trigger_event(t, &ev, now);
-	captive_trigger_run(t, now);
+	run_at(&f, t, now);
 	unit_assert(t->edges == 1 && f.reads == 1);
 	captive_trigger_delete(t);
 	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, NULL);
 	captive_trigger_event(t, &ev, now);
-	captive_trigger_run(t, now);
+	run_at(&f, t, now);
 	unit_assert(t->edges == 1);
 	captive_trigger_delete(t);
 
@@ -1512,7 +1560,7 @@ trigger_engine_test(void)
 			long long n = captive_trigger_next(t, now);
 			if(n < 0) break;
 			now += n;
-			captive_trigger_run(t, now);
+			run_at(&f, t, now);
 		}
 		captive_get_join(c, jc);
 		unit_assert(t->edges == 1 && f.reads == 5 &&
@@ -1552,26 +1600,26 @@ trigger_engine_test(void)
 	unit_assert(t->edges == 0 && f.reads == 1);
 	unit_assert(captive_trigger_next(t, now) == CAPTIVE_POLL_STEADY_MS);
 	now += CAPTIVE_POLL_STEADY_MS;
-	captive_trigger_run(t, now);	/* nothing changed: no edge, 1 s */
+	run_at(&f, t, now);	/* nothing changed: no edge, 1 s */
 	unit_assert(t->edges == 0 && f.reads == 2);
 	unit_assert(captive_trigger_next(t, now) == CAPTIVE_POLL_STEADY_MS);
 	/* the lease changes (the same interface, another network) */
 	f.reads = 0;
 	snap_put(&f.snap[0], &l2, "en0");
 	now += CAPTIVE_POLL_STEADY_MS;
-	captive_trigger_run(t, now);
+	run_at(&f, t, now);
 	unit_assert(t->edges == 1);
 	/* fast for CAPTIVE_POLL_FAST_MS after a change */
 	unit_assert(captive_trigger_next(t, now) == 250);
 	{
 		long long changed_at = now;
 		now += 250;
-		captive_trigger_run(t, now);
+		run_at(&f, t, now);
 		unit_assert(t->edges == 1 && captive_trigger_next(t, now) == 250);
 		while(now < changed_at + CAPTIVE_POLL_FAST_MS) {
 			unit_assert(captive_trigger_next(t, now) == 250);
 			now += 250;
-			captive_trigger_run(t, now);
+			run_at(&f, t, now);
 		}
 		/* 5 s of quiet: the poll that ends the fast phase schedules the
 		 * next one a second later */
@@ -1582,11 +1630,11 @@ trigger_engine_test(void)
 	/* the lease goes away (link down) and the same one comes back: new */
 	snap_put(&f.snap[0], NULL, "");
 	now += CAPTIVE_POLL_STEADY_MS;
-	captive_trigger_run(t, now);
+	run_at(&f, t, now);
 	unit_assert(t->edges == 1 && captive_trigger_next(t, now) == 250);
 	snap_put(&f.snap[0], &l2, "en0");
 	now += 250;
-	captive_trigger_run(t, now);
+	run_at(&f, t, now);
 	unit_assert(t->edges == 2);
 	/* a tunnel interface's lease is not a join */
 	{
@@ -1595,7 +1643,7 @@ trigger_engine_test(void)
 			NULL);
 		snap_put(&f.snap[0], &u, "utun4");
 		now += 250;
-		captive_trigger_run(t, now);
+		run_at(&f, t, now);
 		unit_assert(t->edges == 2);
 	}
 	/* a failed read is counted and the poll goes on */
@@ -1604,7 +1652,7 @@ trigger_engine_test(void)
 	{
 		size_t errs0 = jc[CAPTIVE_JC_READ_ERRORS];
 		now += 1000;
-		captive_trigger_run(t, now);
+		run_at(&f, t, now);
 		captive_get_join(c, jc);
 		unit_assert(jc[CAPTIVE_JC_READ_ERRORS] == errs0+1);
 		unit_assert(captive_trigger_next(t, now) >= 0);
@@ -1612,7 +1660,7 @@ trigger_engine_test(void)
 	/* no store at all: the poll stops */
 	f.rc[0] = -1;
 	now += 1000;
-	captive_trigger_run(t, now);
+	run_at(&f, t, now);
 	unit_assert(captive_trigger_next(t, now) == -1);
 	captive_trigger_delete(t);
 
@@ -1633,17 +1681,17 @@ trigger_engine_test(void)
 		 * with the whole lease */
 		snap_put(&f.snap[0], &inc, "en0");
 		now += CAPTIVE_POLL_STEADY_MS;
-		captive_trigger_run(t, now);
+		run_at(&f, t, now);
 		unit_assert(t->edges == 0 && captive_trigger_next(t, now) == 250);
 		snap_put(&f.snap[0], &l, "en0");
 		now += 250;
-		captive_trigger_run(t, now);
+		run_at(&f, t, now);
 		unit_assert(t->edges == 1);
 		unit_assert(strcmp(t->last, "en0 192.0.2.10 would-open") == 0);
 		now += 250;
-		captive_trigger_run(t, now);
+		run_at(&f, t, now);
 		now += 250;
-		captive_trigger_run(t, now);
+		run_at(&f, t, now);
 		unit_assert(t->edges == 1);
 		captive_trigger_delete(t);
 		/* a lease that stays IPv4 only (no DHCP entity, a manual
@@ -1659,13 +1707,13 @@ trigger_engine_test(void)
 		{
 			size_t errs0 = jc[CAPTIVE_JC_READ_ERRORS];
 			now += CAPTIVE_POLL_STEADY_MS;
-			captive_trigger_run(t, now);
+			run_at(&f, t, now);
 			unit_assert(t->edges == 0);
 			now += 250;
-			captive_trigger_run(t, now);
+			run_at(&f, t, now);
 			unit_assert(t->edges == 1);
 			now += 250;
-			captive_trigger_run(t, now);
+			run_at(&f, t, now);
 			unit_assert(t->edges == 1);
 			captive_get_join(c, jc);
 			unit_assert(jc[CAPTIVE_JC_READ_ERRORS] == errs0);
@@ -1687,11 +1735,11 @@ trigger_engine_test(void)
 	{
 		size_t skip0 = jc[CAPTIVE_JC_TUNNEL_SKIPPED];
 		captive_trigger_event(t, &ev, now);
-		captive_trigger_run(t, now);
+		run_at(&f, t, now);
 		unit_assert(f.reads == 1 && t->edges == 0);
-		captive_trigger_run(t, now+20);
+		run_at(&f, t, now+20);
 		unit_assert(f.reads == 2 && t->edges == 0);
-		captive_trigger_run(t, now+52);
+		run_at(&f, t, now+52);
 		unit_assert(f.reads == 3 && t->edges == 1);
 		unit_assert(strcmp(t->last, "en0 192.0.2.10 would-open") == 0);
 		captive_get_join(c, jc);
@@ -1714,7 +1762,7 @@ trigger_engine_test(void)
 			long long n = captive_trigger_next(t, now);
 			if(n < 0) break;
 			now += n;
-			captive_trigger_run(t, now);
+			run_at(&f, t, now);
 		}
 		unit_assert(f.reads == 5 && t->edges == 1);
 		unit_assert(strcmp(t->last,
@@ -1750,7 +1798,7 @@ trigger_engine_test(void)
 	now = 900000;
 	ev_addr(&ev, rtm_addr_new, "en0", 6, "192.0.2.10");
 	captive_trigger_event(t, &ev, now);
-	captive_trigger_run(t, now);
+	run_at(&f, t, now);
 	unit_assert(t->edges == 1 && t->num_known == 1);
 	/* the delete of an alias does not forget the lease */
 	now += 2000;
@@ -1760,7 +1808,7 @@ trigger_engine_test(void)
 	now += 2000;
 	ev_addr(&ev, rtm_addr_new, "en0", 6, "192.0.2.10");
 	captive_trigger_event(t, &ev, now);
-	captive_trigger_run(t, now);
+	run_at(&f, t, now);
 	unit_assert(t->edges == 1);
 	/* the new address of an alias is not an edge, and the lease is
 	 * still the one known */
@@ -1771,7 +1819,7 @@ trigger_engine_test(void)
 		long long n = captive_trigger_next(t, now);
 		if(n < 0) break;
 		now += n;
-		captive_trigger_run(t, now);
+		run_at(&f, t, now);
 	}
 	unit_assert(t->edges == 1 && t->num_known == 1);
 	unit_assert(strcmp(t->known[0].addr, "192.0.2.10") == 0 &&
@@ -1784,7 +1832,7 @@ trigger_engine_test(void)
 	now += 2000;
 	ev_addr(&ev, rtm_addr_new, "en0", 6, "192.0.2.10");
 	captive_trigger_event(t, &ev, now);
-	captive_trigger_run(t, now);
+	run_at(&f, t, now);
 	unit_assert(t->edges == 2 && t->num_known == 1);
 	/* the same for a link that went down and an interface that left */
 	now += 2000;
@@ -1796,7 +1844,7 @@ trigger_engine_test(void)
 	now += 2000;
 	ev_addr(&ev, rtm_addr_new, "en0", 6, "192.0.2.10");
 	captive_trigger_event(t, &ev, now);
-	captive_trigger_run(t, now);
+	run_at(&f, t, now);
 	unit_assert(t->edges == 3 && t->num_known == 1);
 	now += 2000;
 	memset(&ev, 0, sizeof(ev));
@@ -1821,7 +1869,7 @@ trigger_engine_test(void)
 		long long n = captive_trigger_next(t, now+50);
 		if(n < 0) break;
 		now += n;
-		captive_trigger_run(t, now+50);
+		run_at(&f, t, now+50);
 	}
 	unit_assert(t->edges == 1 && t->num_known == 1);
 	captive_trigger_delete(t);
@@ -1837,12 +1885,12 @@ trigger_engine_test(void)
 	captive_trigger_event(t, &ev, now+30);
 	ev_addr(&ev, rtm_addr_del, "en0", 6, "127.0.0.1");
 	captive_trigger_event(t, &ev, now+40);
-	captive_trigger_run(t, now+50);
+	run_at(&f, t, now+50);
 	for(i=0; i<8; i++) {
 		long long n = captive_trigger_next(t, now+50);
 		if(n < 0) break;
 		now += n;
-		captive_trigger_run(t, now+50);
+		run_at(&f, t, now+50);
 	}
 	unit_assert(t->edges == 1);
 	captive_trigger_delete(t);
@@ -1864,7 +1912,7 @@ trigger_engine_test(void)
 		long long n = captive_trigger_next(t, now+50);
 		if(n < 0) break;
 		now += n;
-		captive_trigger_run(t, now+50);
+		run_at(&f, t, now+50);
 	}
 	unit_assert(t->edges == 1 && t->num_known == 1);
 	unit_assert(strcmp(t->known[0].addr, "192.0.2.10") == 0);
@@ -1892,14 +1940,14 @@ trigger_engine_test(void)
 		snap_put(&f.snap[0], &ll, "en0");
 		for(i=0; i<6; i++) {
 			now += CAPTIVE_POLL_STEADY_MS;
-			captive_trigger_run(t, now);
+			run_at(&f, t, now);
 		}
 		unit_assert(t->edges == 0 && t->num_known == 0);
 		/* the real lease then is the only edge */
 		snap_put(&f.snap[0], &l, "en0");
 		for(i=0; i<6; i++) {
 			now += CAPTIVE_POLL_STEADY_MS;
-			captive_trigger_run(t, now);
+			run_at(&f, t, now);
 		}
 		unit_assert(t->edges == 1 && t->num_known == 1);
 		captive_trigger_delete(t);
@@ -1930,7 +1978,7 @@ trigger_engine_test(void)
 	/* nothing changed: one read, no edge */
 	f.reads = 0;
 	now += CAPTIVE_RESYNC_MS;
-	captive_trigger_run(t, now);
+	run_at(&f, t, now);
 	unit_assert(f.reads == 1 && t->edges == 0);
 	unit_assert(captive_trigger_next(t, now) == -1);
 	/* the lost event was a new network */
@@ -1938,7 +1986,7 @@ trigger_engine_test(void)
 	now += 5000;
 	captive_trigger_event(t, &ev, now);
 	now += CAPTIVE_RESYNC_MS;
-	captive_trigger_run(t, now);
+	run_at(&f, t, now);
 	unit_assert(t->edges == 1);
 	unit_assert(strcmp(t->last, "en0 192.0.2.20 would-open") == 0);
 	/* the interface lost its lease: the next one is new again */
@@ -1946,7 +1994,7 @@ trigger_engine_test(void)
 	now += 5000;
 	captive_trigger_event(t, &ev, now);
 	now += CAPTIVE_RESYNC_MS;
-	captive_trigger_run(t, now);
+	run_at(&f, t, now);
 	unit_assert(t->edges == 1 && t->num_known == 0);
 	/* a lease that is not all there yet becomes a read job */
 	{
@@ -1957,10 +2005,10 @@ trigger_engine_test(void)
 		now += 5000;
 		captive_trigger_event(t, &ev, now);
 		now += CAPTIVE_RESYNC_MS;
-		captive_trigger_run(t, now);
+		run_at(&f, t, now);
 		unit_assert(t->edges == 1 && captive_trigger_next(t, now) == 0);
 		snap_put(&f.snap[0], &l, "en0");
-		captive_trigger_run(t, now);
+		run_at(&f, t, now);
 		unit_assert(t->edges == 2);
 	}
 	/* a route-mode trigger that never read the store has nothing to
@@ -1974,7 +2022,7 @@ trigger_engine_test(void)
 	f.rc[0] = 1;
 	captive_trigger_event(t, &ev, now);
 	now += CAPTIVE_RESYNC_MS;
-	captive_trigger_run(t, now);
+	run_at(&f, t, now);
 	unit_assert(t->edges == 0 && t->num_known == 1);
 	captive_trigger_delete(t);
 

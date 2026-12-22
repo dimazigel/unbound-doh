@@ -45,6 +45,7 @@
 #include "util/net_help.h"
 #include "util/log.h"
 #ifdef HAVE_NET_IF_H
+#include <limits.h>
 #include <net/if.h>
 #endif
 #ifdef USE_CAPTIVE_ROUTE
@@ -455,6 +456,13 @@ captive_now_ms(void)
 	return 0;
 }
 
+/** the clock of the trigger: the one of its ops, else the monotonic one */
+static long long
+captive_clock_ms(struct captive_trigger* t)
+{
+	return t->ops.now_ms ? t->ops.now_ms(t->ops.arg) : captive_now_ms();
+}
+
 /** the lease of the interface in a snapshot, NULL if none */
 static struct captive_lease*
 captive_snap_find(struct captive_snapshot* s, const char* ifname)
@@ -650,6 +658,7 @@ captive_join_edge(struct captive_trigger* t, struct captive_join_info* info)
 	captive_join_format(info, v, buf, sizeof(buf));
 	verbose(VERB_OPS, "captive-join: join edge (log-only): %s", buf);
 	t->edges++;
+	t->last_read_ms = info->read_ms;
 	snprintf(t->last, sizeof(t->last), "%s %s %s",
 		info->lease.ifname[0]?info->lease.ifname:"unknown",
 		info->lease.addr[0]?info->lease.addr:"unknown",
@@ -907,11 +916,15 @@ captive_lease_identical(const struct captive_lease* a,
  * verdict is the store's after the last read. */
 static void
 captive_job_step(struct captive_trigger* t, struct captive_job* j,
-	struct captive_snapshot* s, long long now_ms)
+	struct captive_snapshot* s)
 {
 	struct captive_lease* l = NULL;
 	struct captive_join_info info;
 	int r = captive_read(t, s), complete = 0, settled = 0;
+	/* the clock after the read returned: the time logged runs from the
+	 * event to the end of the last read, the measure of the routing
+	 * message against the store being published */
+	long long end_ms = captive_clock_ms(t);
 	if(r == 1) {
 		j->tries++;
 		l = captive_snap_find(s, j->ifname);
@@ -950,7 +963,9 @@ captive_job_step(struct captive_trigger* t, struct captive_job* j,
 		info.default_changed = j->dflt_changed;
 	}
 	info.tries = j->tries;
-	info.read_ms = (int)(now_ms - j->start_ms);
+	info.read_ms = end_ms <= j->start_ms ? 0 :
+		end_ms - j->start_ms > INT_MAX ? INT_MAX :
+		(int)(end_ms - j->start_ms);
 	if(r != -1) {
 		info.incomplete = !complete;
 		captive_tcount(t, CAPTIVE_JC_RETRIES,
@@ -1149,7 +1164,7 @@ captive_trigger_run(struct captive_trigger* t, long long now_ms)
 		return;
 	for(i=0; i<CAPTIVE_JOIN_MAX_JOBS; i++) {
 		if(t->job[i].used && t->job[i].due_ms <= now_ms)
-			captive_job_step(t, &t->job[i], s, now_ms);
+			captive_job_step(t, &t->job[i], s);
 	}
 	if(t->resync_ms >= 0 && t->resync_ms <= now_ms)
 		captive_resync(t, s, now_ms);

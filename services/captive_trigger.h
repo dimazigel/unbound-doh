@@ -425,6 +425,10 @@ struct captive_trigger_ops {
 	int (*snapshot)(void* arg, struct captive_snapshot* snap);
 	/** its argument */
 	void* arg;
+	/** the clock, in the time base of the now_ms the caller gives the
+	 * trigger, ms. The trigger takes it after a read returns, to time the
+	 * event against the end of the last read. NULL means captive_now_ms */
+	long long (*now_ms)(void* arg);
 };
 
 /** a read that waits for the lease to appear in the store */
@@ -491,6 +495,9 @@ struct captive_trigger {
 	size_t edges;
 	/** the interface of the last edge, its address and the verdict */
 	char last[160];
+	/** the read time (ms) the last edge logged: from the event to the
+	 * end of the last store read */
+	int last_read_ms;
 };
 
 /**
