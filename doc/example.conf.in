@@ -843,8 +843,10 @@ server:
 	# interface and log what the network gave (the address, router, DNS
 	# servers, option 114, a tunnel on the default route) and what the
 	# join window would do; "unbound-control captive join IFACE ADDR ..."
-	# does it by hand. Logging only: no query is held, cafe mode is never
-	# entered. no creates nothing (no routing socket, timer or thread).
+	# does it by hand. log-only runs a shadow of the join window: it judges
+	# and counts the questions it would hold and logs what it would have
+	# done, but no query is held and cafe mode is never entered.
+	# no creates nothing (no routing socket, timer or thread).
 	# A store read of the system waits for its network daemon (counted in
 	# num.captive.join.slow_reads when it takes 50 ms or more).
 	# captive-join: no
@@ -854,6 +856,19 @@ server:
 	# captive-join-trigger: auto
 	# the poll interval in ms while the network changes (100 to 5000)
 	# captive-join-poll: 250
+	# the join window: how long it waits for a verdict, in seconds (1 to 10)
+	# captive-join-hold: 3
+	# a name with a cache entry: serve it at once, or hold it like the rest
+	# captive-join-cached: serve
+	# the hosts the window lets through (up to 32); the connectivity check
+	# hosts of the operating systems and browsers built into the program
+	# when none is given
+	# captive-join-names: captive.example.com
+	# let a client question for a CNAME target of a probe name through
+	# captive-join-follow-cname: no
+	# ask all the lease's servers at once (not built: yes is refused; they
+	# are tried one after the other, in the order the iterator picks them)
+	# captive-join-fanout: no
 
 	# Return the original TTL as received from the upstream name server rather
 	# than the decrementing TTL as stored in the cache.  Enabling this feature

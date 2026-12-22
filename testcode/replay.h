@@ -138,6 +138,49 @@
  *		of the routing socket fails, so tried counts the attempts
  *		and created stays 0) starts with text. "CAPTIVE join
  *		IFACE ADDR ..." is the command by hand.
+ *	o JOIN iface addr [addr ...] [default=IFACE] [opt114=urn|URI] - a join
+ *		edge, as a new lease on a physical interface: the trigger of
+ *		captive-join (log-only or, after JOIN_REAL on, real) opens the
+ *		join window, and the join probe starts. addr are the DNS servers
+ *		of the lease; default= names the interface of the default route
+ *		(a tunnel or another physical interface: no window), opt114= the
+ *		DHCP option 114 of the lease (urn: the URN that says unrestricted,
+ *		else a URI). @LOOPBACK@ stands for the name of the loopback
+ *		interface. With "state-only" the real window is opened in the
+ *		shared state only (as another thread sees it): no request list
+ *		is dropped, the probe does not start, the trigger is not told.
+ *		Needs captive-join: log-only in the config.
+ *	o JOIN_VERDICT word - a verdict on the open window, as the detector of
+ *		the test page and the join probe give them: doh (the join probe
+ *		was answered), open, login (a login page), none (no verdict),
+ *		timeout (the hold time is over). A refusal is logged.
+ *	o JOIN_LEAVE iface - the lease of the interface is gone, as the trigger
+ *		sees it when the store no longer has it: a window on it ends,
+ *		cafe mode that a login verdict entered ends as 'captive off'
+ *		does, and an unknown network is forgotten. @LOOPBACK@ stands
+ *		for the name of the loopback interface. JOIN_LEAVE with no
+ *		name is a tunnel taking the default route (no interface).
+ *	o JOIN_TIMER on|off - TESTS ONLY: off stalls the hold timer of the
+ *		join window, as when thread 0 is late: nothing ends the window
+ *		but a command, a verdict, or the deadline that the gate keeps
+ *		on the monotonic clock (hold time and a second). on lets it run.
+ *	o CHECK_JOIN_TIMER on|off - fails unless the hold timer of the join
+ *		window is set (on) or not set (off). The retry of the join
+ *		probe is due on the same timer: off after a window closed says
+ *		that no retry is left behind.
+ *	o CHECK_JOIN_RETRIES n - fails unless a retry of the join probe was
+ *		set n times since the start (a probe that failed while its
+ *		window was open and had the time sets one). The same count
+ *		before and after a step says that the step set none, also
+ *		none that the same step cleared again.
+ *	o JOIN_REAL on|off - TESTS ONLY: the join window is real (on) or a
+ *		shadow (off, as captive-join: log-only does). unbound.conf cannot
+ *		do this (captive-join: yes is refused by the parser); this hook
+ *		is the only way to run the real window, in replays only.
+ *	o CHECK_CAPTIVE_WINDOW text - fails unless the join window's words (the
+ *		lines of the status joined by " | ") followed by the counts
+ *		"; joins N open N login N timeout N held N probe_answered N
+ *		tunnel_skipped N" start with text.
  *	o FLUSH_MESSAGE name type class - flushes entry in message cache.
  *	o EXPIRE_MESSAGE name type class - expires entry in message cache.
  *	o ERROR - the first pending query fails as one that did not leave, as
@@ -308,6 +351,22 @@ struct replay_moment {
 		repevt_check_captive_exact,
 		/** check the join trigger's line (starts with the text) */
 		repevt_check_captive_join,
+		/** a join edge (the join window opens) */
+		repevt_join,
+		/** a verdict on the join window */
+		repevt_join_verdict,
+		/** the join window is real (tests only), or a shadow */
+		repevt_join_real,
+		/** the lease of an interface is gone (the trigger's leave) */
+		repevt_join_leave,
+		/** stall the hold timer of the join window (tests only) */
+		repevt_join_timer,
+		/** check whether the hold timer of the join window is set */
+		repevt_check_join_timer,
+		/** check how many retries of the join probe were set */
+		repevt_check_join_retries,
+		/** check the words and counts of the join window */
+		repevt_check_captive_window,
 		/** cause traffic to flow */
 		repevt_traffic
 	}

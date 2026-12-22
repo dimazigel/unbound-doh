@@ -284,6 +284,17 @@ error_response(struct module_qstate* qstate, int id, int rcode)
 	qstate->return_rcode = rcode;
 	qstate->return_msg = NULL;
 	qstate->ext_state[id] = module_finished;
+	/* the join window: a failure of a probe name's lookup is no answer
+	 * (a SERVFAIL would make the client's resolver back off from the
+	 * server for a while): no reply, the client asks again. While the
+	 * window is open mesh_join_servfail_drop does the same for every
+	 * SERVFAIL of a client; this one is for the lookup whose window
+	 * ended before it failed, which that test no longer sees. No replay
+	 * reaches it: a lookup of an ended window starts over at its next
+	 * send and drops the mark, so it stays as a guard for a window that
+	 * another thread ends between two steps of the lookup */
+	if(qstate->captive_join)
+		qstate->is_drop = 1;
 	return 0;
 }
 
@@ -1473,13 +1484,43 @@ iter_captive_init(struct module_qstate* qstate, struct iter_qstate* iq,
 	struct captive* c = qstate->env->captive;
 	time_t now = *qstate->env->now;
 	unsigned int gen = 0;
-	int on = captive_active(c, now, &gen), client, rc = 0;
+	int mode = captive_mode_normal;
+	int on, client, rc = 0, join;
 	struct delegpt* dp;
+	/* the join probe asks the normal upstreams (DoH): it is the
+	 * question of the window, not a lookup of cafe mode, and is never
+	 * sent to the captive resolver. Whether it may send is decided at
+	 * each send (iter_captive_fits) */
+	if(qstate->join_probe)
+		return 0;
+	on = captive_current(c, now, &gen, &mode);
+	join = on && mode == captive_mode_join;
 	if(qstate->captive_used && (!on || gen != qstate->captive_gen))
 		return 3;
 	qstate->captive_epoch = CAPTIVE_EPOCH(on, gen);
 	if(!on || iter_captive_authzone(qstate, iq))
 		return 0;
+	if(join && qstate->captive_ok && (qstate->query_flags&BIT_RD) &&
+		!captive_join_allows(c, qstate->qinfo.qname,
+		qstate->qinfo.qname_len)) {
+		/* the join window: a client's question for a name that is no
+		 * probe name. The worker holds it before it gets here; this is
+		 * the lookup that was under way (another thread joined it, or
+		 * the window opened after it began) or one the cache could
+		 * not answer after all. With serve a cached answer wins, as
+		 * in cafe mode */
+		if(*msg && captive_join_serve(c)) {
+			rc = FLAGS_GET_RCODE((*msg)->rep->flags);
+			if(rc != LDNS_RCODE_NXDOMAIN && rc != LDNS_RCODE_SERVFAIL)
+				return 0;
+		}
+		captive_join_note(c, cjn_held);
+		errinf(qstate, "held in the join window, no reply");
+		verbose(VERB_ALGO, "captive: join window, held, no reply");
+		/* no reply: the client asks again */
+		qstate->is_drop = 1;
+		return 2;
+	}
 	if(*msg) {
 		rc = FLAGS_GET_RCODE((*msg)->rep->flags);
 		if(rc != LDNS_RCODE_NXDOMAIN && rc != LDNS_RCODE_SERVFAIL)
@@ -1496,6 +1537,21 @@ iter_captive_init(struct module_qstate* qstate, struct iter_qstate* iq,
 		*msg = NULL;
 	}
 	if(!client) {
+		if(join && qstate->captive_ok &&
+			(qstate->query_flags&BIT_RD)) {
+			/* a client's question for a probe name that is not
+			 * a name of the default upstream (a split-DNS zone
+			 * has its own forwarders): held with no reply, as
+			 * the per-name test does, never a SERVFAIL (the mesh
+			 * drops it too while the window is open; this keeps
+			 * it so if another thread ends the window before the
+			 * reply: a replay runs one thread, and cannot tell
+			 * the two apart) */
+			captive_join_note(c, cjn_held);
+			qstate->is_drop = 1;
+			errinf(qstate, "held in the join window, no reply");
+			return 2;
+		}
 		captive_count(c, 1);
 		errinf(qstate, "held in cafe mode, nothing sent");
 		verbose(VERB_ALGO, "captive: held, nothing sent");
@@ -1503,6 +1559,13 @@ iter_captive_init(struct module_qstate* qstate, struct iter_qstate* iq,
 	}
 	if(!(dp = captive_delegpt(c, now, qstate->region, &gen))) {
 		errinf(qstate, "cafe mode ended, or malloc failure");
+		/* the join window may have ended between the state read above
+		 * and here (the hold timer, the deadline, a verdict, all of
+		 * them on another thread): the question of a client of the
+		 * window still gets no SERVFAIL, no reply, the client asks
+		 * again. A replay runs one thread and cannot reach it */
+		if(join)
+			qstate->is_drop = 1;
 		return 2;
 	}
 	/* the addresses may have been replaced since captive_active */
@@ -1515,6 +1578,9 @@ iter_captive_init(struct module_qstate* qstate, struct iter_qstate* iq,
 	qstate->no_cache_store = 1;
 	qstate->captive_used = 1;
 	qstate->captive_gen = gen;
+	/* in the join window this is a probe name: a failure is no reply */
+	if(join)
+		qstate->captive_join = 1;
 	captive_count(c, 0);
 	verbose(VERB_ALGO, "captive: asking the captive resolver");
 	return 1;
@@ -1522,18 +1588,33 @@ iter_captive_init(struct module_qstate* qstate, struct iter_qstate* iq,
 
 /** cafe mode: whether a lookup may send a query. One that asked the
  * captive resolver needs the state on with its generation, and sends only
- * to the captive resolver; any other one needs the state off.
+ * to the captive resolver; any other one needs the state off. The join
+ * probe sends to the normal upstreams in the normal state and in the join
+ * state, and not in cafe mode: a command or a login verdict may have made
+ * cafe mode of its window while it was under way, and neither drops it.
  * @return 1 if it fits; 0 if the state changed since the iterator decided
  *	where the lookup goes (captive_epoch): it starts over; -1 if it asked
  *	the captive resolver and would send elsewhere; -2 if it took the
  *	normal way under the state on (an auth zone answered the name at the
- *	decision) and would send: the same state gives the same decision,
- *	so it does not start over. */
+ *	decision, or it is the join probe and cafe mode is on) and would
+ *	send: the same state gives the same decision, so it does not start
+ *	over. */
 static int
 iter_captive_fits(struct module_qstate* qstate, struct iter_qstate* iq)
 {
 	unsigned int gen = 0;
-	int on = captive_active(qstate->env->captive, *qstate->env->now,
+	int on;
+	if(qstate->join_probe) {
+		/* every send that the iterator starts for the probe passes
+		 * here, the first one and the one after a timeout, on any
+		 * thread */
+		int mode = captive_mode_normal;
+		if(captive_current(qstate->env->captive, *qstate->env->now,
+			NULL, &mode) && mode != captive_mode_join)
+			return -2;
+		return 1;
+	}
+	on = captive_active(qstate->env->captive, *qstate->env->now,
 		&gen);
 	if(qstate->captive_used) {
 		if(!on || gen != qstate->captive_gen)
@@ -1568,6 +1649,7 @@ iter_captive_restart(struct module_qstate* qstate, struct iter_qstate* iq,
 		qstate->no_cache_store = 0;
 	qstate->captive_used = 0;
 	qstate->captive_gen = 0;
+	qstate->captive_join = 0;
 	iq->captive_dp = NULL;
 	iq->captive_tried = 0;
 	iq->captive_left = 0;
@@ -2473,6 +2555,16 @@ processLastResort(struct module_qstate* qstate, struct iter_qstate* iq,
 				"reached, no reply");
 			qstate->is_drop = 1;
 		} else	errinf(qstate, "the captive resolver did not answer");
+		return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
+	}
+
+	if(qstate->join_probe) {
+		/* the join probe asks the configured upstreams (DoH) and
+		 * nobody else: no forward-first fallback, no root servers,
+		 * nothing in plain text to the network that is being joined
+		 * and is not known yet */
+		errinf(qstate, "the join probe: the configured upstreams did "
+			"not answer, no fallback");
 		return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
 	}
 
@@ -3449,7 +3541,9 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 				LDNS_RCODE_SERVFAIL);
 		}
 		if(fits == -2) {
-			/* not stored: it is no answer of the normal state */
+			/* not stored: it is no answer of the normal state.
+			 * For the join probe its callback gets SERVFAIL: no
+			 * verdict, and no retry for a window that is closed */
 			errinf(qstate, "held in cafe mode, nothing sent");
 			verbose(VERB_ALGO, "captive: the lookup does not fit "
 				"the state, nothing sent");
@@ -4973,6 +5067,34 @@ processFinished(struct module_qstate* qstate, struct iter_qstate* iq,
 	}
 	if(qstate->captive_used)
 		iter_captive_ttl(iq->response->rep);
+	/* the join window: a probe name's answer that is not a positive
+	 * answer or NODATA (the NXDOMAIN, SERVFAIL or REFUSED of a captive
+	 * resolver that has none) is no reply: the client asks again */
+	if(qstate->captive_join && FLAGS_GET_RCODE(iq->response->rep->flags)
+		!= LDNS_RCODE_NOERROR) {
+		verbose(VERB_ALGO, "captive: join window, a probe name's "
+			"answer is not NOERROR, no reply");
+		qstate->is_drop = 1;
+	}
+	/* captive-join-follow-cname: the CNAME targets of a probe name's
+	 * answer may be asked as separate questions of this window (a
+	 * client asks them one by one); at most CAPTIVE_JOIN_DERIVED_MAX */
+	if(qstate->captive_join && qstate->env->captive &&
+		!qstate->is_drop) {
+		size_t i;
+		for(i=0; i<iq->response->rep->an_numrrsets; i++) {
+			uint8_t* tgt = NULL;
+			size_t tlen = 0;
+			if(ntohs(iq->response->rep->rrsets[i]->rk.type) !=
+				LDNS_RR_TYPE_CNAME)
+				continue;
+			get_cname_target(iq->response->rep->rrsets[i], &tgt,
+				&tlen);
+			if(tgt && tlen > 0)
+				captive_join_derive(qstate->env->captive, tgt,
+					tlen);
+		}
+	}
 	qstate->return_rcode = LDNS_RCODE_NOERROR;
 	qstate->return_msg = iq->response;
 	return 0;

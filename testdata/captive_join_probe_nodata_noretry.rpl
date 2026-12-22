@@ -1,0 +1,40 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	outbound-msg-retry: 1
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: a join probe reply of NOERROR with no data is the network's answer, so the probe is not asked again after the retry delay; no verdict, the window goes on
+STEP 1 JOIN_REAL on
+STEP 2 JOIN @LOOPBACK@ 192.0.2.53
+STEP 3 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com IN A
+ENTRY_END
+STEP 4 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com IN A
+	SECTION AUTHORITY
+		example.com. 60 IN SOA ns.example.com. host.example.com. 1 3600 600 86400 60
+ENTRY_END
+; the retry of a failed probe is due 1 s later: time passes, nothing is sent
+STEP 5 TIME_PASSES ELAPSE 1.6
+STEP 6 CHECK_NO_OUT_QUERY
+STEP 7 CHECK_CAPTIVE captive: on 192.0.2.53
+SCENARIO_END

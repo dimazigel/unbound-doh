@@ -1,0 +1,52 @@
+; config options
+server:
+	; This is the test key 29332 in the testdata.
+	trust-anchor: ". 3600 IN DS 29332 8 2 b75e26316631b6e37cbc977323a08769f86e36a10fee888676d35f61e2ff4181"
+	val-override-date: "20201020135527"
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	fake-sha1: yes
+	trust-anchor-signaling: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-join-names: probe2.example.com
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.5
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: a client lookup that began before the window (of another thread) and fails in it, because the validator's DNSKEY lookup is held, gets no reply (never a SERVFAIL)
+STEP 1 QUERY
+ENTRY_BEGIN
+	REPLY RD DO
+	SECTION QUESTION
+		example.veryinvalid. IN TXT
+ENTRY_END
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.5
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		example.veryinvalid. IN TXT
+ENTRY_END
+; the window of another thread: the shared state only
+STEP 3 JOIN_REAL on
+STEP 4 JOIN @LOOPBACK@ 192.0.2.53 state-only
+; the answer comes in the window: the validator needs the DNSKEY of the root,
+; its lookup is held, the client lookup fails: no reply
+STEP 5 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR NXDOMAIN
+	SECTION QUESTION
+		example.veryinvalid. IN TXT
+	SECTION AUTHORITY
+		. 3600 IN SOA ns.root. host.root. 1 3600 3600 3600 3600
+ENTRY_END
+STEP 6 CHECK_NO_OUT_QUERY
+STEP 7 CHECK_CAPTIVE_WINDOW detect: join, waiting | interface @LOOPBACK@, join 3.0 s left, servers 192.0.2.53, 1 held, 0 probe names, 0 cached; joins 1 open 0 login 0 timeout 0 held 1 probe_answered 0 tunnel_skipped 0
+SCENARIO_END

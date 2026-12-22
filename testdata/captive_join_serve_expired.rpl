@@ -1,0 +1,87 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	serve-expired: yes
+	serve-expired-client-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: with serve-expired: yes an expired cache entry counts as one that answers at once (captive-join-cached: serve), it is answered with the serve-expired TTL and nothing is sent
+STEP 1 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		old.example.com IN A
+ENTRY_END
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		old.example.com IN A
+ENTRY_END
+STEP 3 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		old.example.com IN A
+	SECTION ANSWER
+		old.example.com. 60 IN A 203.0.113.40
+ENTRY_END
+STEP 4 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		old.example.com IN A
+	SECTION ANSWER
+		old.example.com. 60 IN A 203.0.113.40
+ENTRY_END
+; the entry expires
+STEP 5 TIME_PASSES ELAPSE 100
+STEP 6 JOIN_REAL on
+STEP 7 JOIN @LOOPBACK@ 192.0.2.53
+STEP 8 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com IN A
+ENTRY_END
+STEP 9 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		probe.example.com IN A
+	SECTION AUTHORITY
+		example.com. 60 IN SOA ns.example.com. host.example.com. 1 3600 600 86400 60
+ENTRY_END
+STEP 10 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		old.example.com IN A
+ENTRY_END
+STEP 11 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		old.example.com IN A
+	SECTION ANSWER
+		old.example.com. 30 IN A 203.0.113.40
+ENTRY_END
+STEP 12 CHECK_NO_OUT_QUERY
+STEP 13 CHECK_CAPTIVE_WINDOW detect: join, waiting | interface @LOOPBACK@, join 3.0 s left, servers 192.0.2.53, 0 held, 0 probe names, 1 cached; joins 1 open 0 login 0 timeout 0 held 0 probe_answered 0 tunnel_skipped 0
+SCENARIO_END

@@ -1,0 +1,48 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-join-names: probe2.example.com
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: no window when a tunnel holds the default route (counted), none for a second physical interface; a window that is open ends when a tunnel takes the default route
+STEP 1 JOIN_REAL on
+STEP 2 JOIN @LOOPBACK@ 192.0.2.53 default=utun3
+STEP 3 CHECK_CAPTIVE captive: off
+STEP 4 CHECK_CAPTIVE_WINDOW detect: off; joins 0 open 0 login 0 timeout 0 held 0 probe_answered 0 tunnel_skipped 1
+STEP 5 JOIN @LOOPBACK@ 192.0.2.53 default=en7
+STEP 6 CHECK_CAPTIVE captive: off
+STEP 7 CHECK_CAPTIVE_WINDOW detect: off; joins 0 open 0 login 0 timeout 0 held 0 probe_answered 0 tunnel_skipped 2
+STEP 8 CHECK_NO_OUT_QUERY
+; a window is open, then a tunnel takes the default route
+STEP 9 JOIN @LOOPBACK@ 192.0.2.53
+STEP 10 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com IN A
+ENTRY_END
+STEP 11 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		probe.example.com IN A
+	SECTION AUTHORITY
+		example.com. 3600 IN SOA ns.example.com. host.example.com. 1 3600 600 86400 3600
+ENTRY_END
+STEP 12 CHECK_CAPTIVE captive: on 192.0.2.53
+STEP 13 JOIN @LOOPBACK@ 192.0.2.53 default=utun3
+STEP 14 CHECK_CAPTIVE captive: off
+STEP 15 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: tunnel default after 0 ms, 0 held, 0 probe names, 0 cached; joins 1 open 0 login 0 timeout 0 held 0 probe_answered 0 tunnel_skipped 3
+SCENARIO_END

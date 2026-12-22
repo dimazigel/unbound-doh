@@ -1,5 +1,5 @@
 22 December 2026: unbound-doh fork
-	- Cafe mode, the join trigger (design step 2, log-only). New options
+	- Cafe mode, the join trigger (log-only). New options
 	  captive-join: no|log-only (default no), captive-join-trigger:
 	  auto|route|poll|command and captive-join-poll: 100..5000 ms. With
 	  log-only, thread 0 notices a new lease on a physical interface and
@@ -50,10 +50,133 @@
 	  .slow_reads, a second line of unbound-control captive while it is
 	  on, the replays captive_join_off and captive_join_command, and unit
 	  tests of the decoder, the engine, the options and the command.
+	- Cafe mode, the join window (built, and run as a log-only shadow).
+	  With captive-join: log-only the join edge opens a shadow window: a
+	  gate judges every question the clients ask in it (a connectivity
+	  check name or a name of captive-join-names is answered, a name
+	  with a cache entry is served when captive-join-cached is serve,
+	  the default, a local answer is not held; any other name would be
+	  held for captive-join-hold seconds, 3 by default, by dropping the
+	  query so that the client asks again) and logs and counts what it
+	  would have done, and the join probe (a lookup of the first probe
+	  name through the forward or stub zone that covers it (DoH or not),
+	  no cache, no fallback, never the root servers: with no such zone
+	  no probe is sent and the window runs to its hold time; asked once
+	  more a second later if it failed (a negative reply is not retried)
+	  and the window has time left) runs. A real window clears the infra
+	  cache when it opens, as it does when it ends. In log-only nothing
+	  is scoped, so the probe goes out the normal way, not bound to the
+	  interface, and a connection opened before the window may carry it;
+	  a failed probe stays in the infra cache; its verdict is a lower
+	  bound for open, and the log, the man page and the header say so.
+	  The window closes when the network is known: the probe is answered
+	  or option 114 says unrestricted (open), a login page (would enter
+	  cafe mode, with the generation unchanged), a tunnel taking the
+	  default route, the lease going away, captive off, a new lease, or
+	  the hold time (unknown, fails closed to the normal DoH path).
+	  Nothing changes for the clients in log-only, and with
+	  captive-join: no no window is opened, and the join code adds two
+	  tests of a flag that take no lock to the path of a question and
+	  its reply: the worker's flag of the gate and, for each reply to a
+	  client, one relaxed load of the hint that a window is open, plus a
+	  few plain tests of the lookup's own flags in the iterator (none
+	  takes a lock). captive-join: yes is still refused; the real window
+	  (drop, hold, the per-name test in the iterator, probe names sent
+	  to the lease's servers in plain DNS with a TTL of 10 s at most, no
+	  store of them) is built and runs in the replays behind a switch
+	  that unbound.conf cannot set. The built-in probe names are the
+	  seven connectivity checks of Apple, Ubuntu, Android, Firefox,
+	  GNOME and Windows; captive-join-names (up to 32) replaces them.
+	  New options captive-join-hold: 1..10, captive-join-cached:
+	  serve|hold, captive-join-names, captive-join-follow-cname and
+	  captive-join-fanout (no; yes is refused). The control command
+	  prints the join window on the lines after the first, and the
+	  statistics num.captive.join, .open, .login, .timeout, .held and
+	  .probe_answered are new. The test bed (testbound) has the steps
+	  JOIN, JOIN_VERDICT, JOIN_REAL (tests only) and
+	  CHECK_CAPTIVE_WINDOW and the replays captive_join_* , unit tests
+	  of the state machine, the gate and the options. A real window also
+	  closes the idle upstream connections (DoH and pooled TCP/DoT) of
+	  every worker's outside network, the other workers at their next
+	  client question; the link of the interface going away, or a tunnel
+	  taking the default route, ends cafe mode that a login verdict
+	  entered and forgets an unknown network; a probe name under a
+	  split-DNS zone is held with no reply; without thread support and
+	  with num-threads above 1 captive-join is refused by
+	  unbound-checkconf and not run. The test bed has the steps
+	  JOIN_LEAVE and JOIN_TIMER (tests only: stalls the hold timer, as
+	  when thread 0 is late; captive off then ends a window that is past
+	  its deadline as the timer would have).
+	- Cafe mode, the join window of log-only keeps the rule of cafe mode
+	  that nothing is sent to the normal upstreams. Its join probe asks
+	  them, and was also sent, and asked again a second later, while
+	  cafe mode that a command entered (unbound-control captive SECS
+	  ADDR) was on. Now a join edge opens no shadow window while cafe
+	  mode is on (the log says captive-join: no window (log-only): cafe
+	  mode is on), a command that enters cafe mode ends an open shadow
+	  window and the retry of its probe (join: last window (log-only)
+	  ended: off), and the start of the probe itself sends nothing in
+	  cafe mode. The replays captive_join_logonly_cafe and
+	  captive_join_logonly_cafe_set, and the test bed step
+	  CHECK_JOIN_TIMER, which reads whether the hold timer of the window
+	  (the retry of the probe is due on it) is set.
+	- Cafe mode, unbound-control captive off ends the state and an open
+	  join window before it drops the lookups in flight. In the other
+	  order the join probe that was dropped with them found its window
+	  open and set a retry (the log said asking again in 1000 ms) for a
+	  window that the next line ended; nothing was sent, the timer woke
+	  once for nothing. The retry and the hold timer are also cleared
+	  when captive off ends a window, also one of log-only. The replay
+	  captive_join_off_retry.
+	- Cafe mode, the hint that a join window is open, which the gate of
+	  another thread reads without the lock, stays set while a window is
+	  replaced by the window of a new network. It was cleared and set
+	  again a few lines later, so that a gate could take that moment
+	  for one with no window. A unit test reads the hint in that moment.
+	- Cafe mode, two replays for what the end of a log-only window
+	  leaves alone: captive_join_logonly_bogus_keep (the bad keys and
+	  bogus answers in the cache are not set expired, as the end of a
+	  real window does) and captive_join_refresh_logonly_login (a login
+	  verdict does not hold the cache refresher).
+	- Cafe mode, the error for captive-join: yes says what is the case
+	  now: the join window is built and runs as a shadow in log-only,
+	  it is not switched on in this version (it said that the window
+	  was not built yet).
+	- Cafe mode, a join probe that is under way when its real window
+	  becomes cafe mode is not sent again to the normal upstream. A
+	  login verdict, and unbound-control captive SECS ADDR in a real
+	  window (the state is on already, the addresses are replaced), drop
+	  no lookup in flight, and the iterator sent the probe in any state:
+	  after a timeout it asked the forward address again, in cafe mode.
+	  Now the iterator starts no send for the probe while cafe mode that
+	  is not a join window is on (SERVFAIL to its callback: no verdict,
+	  and no retry, the window is closed). A window of log-only was not
+	  affected: cafe mode entered next to it drops the lookups in flight.
+	  The replays captive_join_probe_cafe_set and
+	  captive_join_probe_cafe_login.
+	- Cafe mode, the replay captive_join_off_retry asserts the order of
+	  unbound-control captive off (the window ends before the lookups
+	  in flight are dropped): it asserted only that no timer is left
+	  set, which the other order also gave. The test bed has the step
+	  CHECK_JOIN_RETRIES n (tests only), the number of times a retry of
+	  the join probe was set; the replay asserts that it stays the same
+	  across the command.
+	- Cafe mode, unbound-control captive off logs a line when it ends an
+	  open join window (captive-join: window closed (log-only): captive
+	  off), as captive SECS ADDR does. The log of a log-only run had a
+	  window opened line with no line for its end; the counts of that
+	  window are in the status (join: last window (log-only) ended:
+	  off).
+	- Cafe mode, at the stop of the daemon (and a reload) the join
+	  trigger and the timer of the join window are stopped before the
+	  lookups of the worker are deleted. A join probe that was under way
+	  was dropped with them, found its window open and logged that it
+	  asks again in 1000 ms, for a timer that was deleted a few lines
+	  later; nothing was sent.
 
 21 December 2026: unbound-doh fork
 	- unbound-control captive SECS if=NAME ADDR ...: cafe mode with an
-	  interface (design step 1, interface-scoped sockets). With the new
+	  interface (interface-scoped sockets). With the new
 	  option captive-scope: yes (the default), every socket that Unbound
 	  opens to a destination that is not loopback while cafe mode is on
 	  (UDP, TCP, DNS-over-HTTPS, the HTTP and zone-transfer clients) is

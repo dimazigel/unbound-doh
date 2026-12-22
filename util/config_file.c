@@ -62,6 +62,7 @@
 #include "services/cache/infra.h"
 #include "sldns/wire2str.h"
 #include "sldns/parseutil.h"
+#include "sldns/str2wire.h"
 #include "iterator/iterator.h"
 #include "iterator/iter_delegpt.h"
 #ifdef HAVE_SYS_STAT_H
@@ -432,6 +433,11 @@ config_create(void)
 	cfg->captive_join = CFG_CAPTIVE_JOIN_NO;
 	cfg->captive_join_trigger = CFG_CAPTIVE_TRIG_AUTO;
 	cfg->captive_join_poll = 250;
+	cfg->captive_join_hold = 3;
+	cfg->captive_join_cached = CFG_CAPTIVE_CACHED_SERVE;
+	cfg->captive_join_names = NULL;
+	cfg->captive_join_num_names = 0;
+	cfg->captive_join_follow_cname = 0;
 	cfg->cache_refresh = 0;
 	cfg->cache_refresh_rate = 120;
 	cfg->cache_refresh_max_inflight = 4;
@@ -829,6 +835,20 @@ int config_set_option(struct config_file* cfg, const char* opt,
 	  if(atoi(val) < CFG_CAPTIVE_POLL_MIN ||
 		atoi(val) > CFG_CAPTIVE_POLL_MAX) return 0;
 	  cfg->captive_join_poll = atoi(val); }
+	else if(strcmp(opt, "captive-join-hold:") == 0)
+	{ IS_NUMBER_OR_ZERO;
+	  if(atoi(val) < CFG_CAPTIVE_HOLD_MIN ||
+		atoi(val) > CFG_CAPTIVE_HOLD_MAX) return 0;
+	  cfg->captive_join_hold = atoi(val); }
+	else if(strcmp(opt, "captive-join-cached:") == 0)
+	{ return cfg_parse_captive_join_cached(val,
+		&cfg->captive_join_cached); }
+	else if(strcmp(opt, "captive-join-names:") == 0)
+	{ return cfg_captive_join_names_add(cfg, val); }
+	else S_YNO("captive-join-follow-cname:", captive_join_follow_cname)
+	else if(strcmp(opt, "captive-join-fanout:") == 0)
+	{ /* parallel asking of the lease's servers is not built: no */
+	  return strcmp(val, "no") == 0; }
 	else S_YNO("cache-refresh:", cache_refresh)
 	else S_NUMBER_NONZERO("cache-refresh-rate:", cache_refresh_rate)
 	else S_NUMBER_NONZERO("cache-refresh-max-inflight:",
@@ -1348,6 +1368,15 @@ config_get_option(struct config_file* cfg, const char* opt,
 		cfg_captive_join_trigger_str(cfg->captive_join_trigger));
 	func(buf, arg); }
 	else O_DEC(opt, "captive-join-poll", captive_join_poll)
+	else O_DEC(opt, "captive-join-hold", captive_join_hold)
+	else if(strcmp(opt, "captive-join-cached") == 0)
+	{ snprintf(buf, len, "%s",
+		cfg_captive_join_cached_str(cfg->captive_join_cached));
+	func(buf, arg); }
+	else O_LST(opt, "captive-join-names", captive_join_names)
+	else O_YNO(opt, "captive-join-follow-cname", captive_join_follow_cname)
+	else if(strcmp(opt, "captive-join-fanout") == 0)
+	{ func("no", arg); }
 	else O_YNO(opt, "cache-refresh", cache_refresh)
 	else O_DEC(opt, "cache-refresh-rate", cache_refresh_rate)
 	else O_DEC(opt, "cache-refresh-max-inflight", cache_refresh_max_inflight)
@@ -1923,6 +1952,7 @@ config_delete(struct config_file* cfg)
 	free(cfg->outgoing_avail_ports);
 	config_delstrlist(cfg->caps_whitelist);
 	config_delstrlist(cfg->private_address);
+	config_delstrlist(cfg->captive_join_names);
 	config_delstrlist(cfg->private_domain);
 	config_delstrlist(cfg->auto_trust_anchor_file_list);
 	config_delstrlist(cfg->trust_anchor_file_list);
@@ -2482,10 +2512,57 @@ cfg_parse_captive_join(const char* str, int* res)
 		*res = CFG_CAPTIVE_JOIN_LOGONLY;
 		return 1;
 	}
-	/* the join window is built in a later step: log-only is all there is */
+	/* the join window is built, but switched on in a later step: yes is
+	 * refused here (CFG_CAPTIVE_JOIN_YES is for the tests of the window) */
 	if(strcmp(str, "yes") == 0)
 		return -1;
 	return 0;
+}
+
+int
+cfg_parse_captive_join_cached(const char* str, int* res)
+{
+	if(strcmp(str, "serve") == 0) *res = CFG_CAPTIVE_CACHED_SERVE;
+	else if(strcmp(str, "hold") == 0) *res = CFG_CAPTIVE_CACHED_HOLD;
+	else return 0;
+	return 1;
+}
+
+const char*
+cfg_captive_join_cached_str(int v)
+{
+	return v == CFG_CAPTIVE_CACHED_HOLD ? "hold" : "serve";
+}
+
+int
+cfg_captive_join_names_add(struct config_file* cfg, const char* name)
+{
+	uint8_t nm[LDNS_MAX_DOMAINLEN+1];
+	size_t nmlen = sizeof(nm);
+	struct config_strlist* p;
+	char* copy;
+	if(*name == 0 || name[0] == '*' || strchr(name, '*') ||
+		sldns_str2wire_dname_buf(name, nm, &nmlen) != 0 ||
+		nmlen <= 1)
+		return 0; /* not a name, a wildcard, or the root */
+	for(p = cfg->captive_join_names; p; p = p->next) {
+		uint8_t o[LDNS_MAX_DOMAINLEN+1];
+		size_t olen = sizeof(o);
+		if(sldns_str2wire_dname_buf(p->str, o, &olen) == 0 &&
+			olen == nmlen && query_dname_compare(o, nm) == 0)
+			return 1; /* in the list already */
+	}
+	if(cfg->captive_join_num_names >= CFG_CAPTIVE_JOIN_NAMES_MAX)
+		return 0;
+	if(!(copy = strdup(name)))
+		return 0;
+	/* append_ex does not free the item on failure */
+	if(!cfg_strlist_append_ex(&cfg->captive_join_names, copy)) {
+		free(copy);
+		return 0;
+	}
+	cfg->captive_join_num_names++;
+	return 1;
 }
 
 int
@@ -2502,6 +2579,8 @@ cfg_parse_captive_join_trigger(const char* str, int* res)
 const char*
 cfg_captive_join_str(int v)
 {
+	if(v == CFG_CAPTIVE_JOIN_YES)
+		return "yes";
 	return v == CFG_CAPTIVE_JOIN_LOGONLY ? "log-only" : "no";
 }
 

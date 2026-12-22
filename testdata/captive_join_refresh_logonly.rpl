@@ -1,0 +1,125 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	serve-expired: yes
+	serve-expired-client-timeout: 0
+	prefetch: no
+	discard-timeout: 0
+	cache-refresh: yes
+	cache-refresh-quiet: 600
+	cache-refresh-rate: 60
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-join-hold: 5
+	outbound-msg-retry: 1
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: log-only holds nothing back from the cache refresher: a refresh that falls due in a shadow window is sent at its time, and the close of the shadow window releases and kicks nothing
+STEP 1 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		c.example. IN A
+ENTRY_END
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		c.example. IN A
+ENTRY_END
+STEP 3 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		c.example. IN A
+	SECTION ANSWER
+		c.example. 150 IN A 192.0.2.11
+ENTRY_END
+STEP 4 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		c.example. IN A
+	SECTION ANSWER
+		c.example. 150 IN A 192.0.2.11
+ENTRY_END
+STEP 5 TIME_PASSES ELAPSE 10
+STEP 6 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		c.example. IN A
+ENTRY_END
+STEP 7 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		c.example. IN A
+	SECTION ANSWER
+		c.example. 140 IN A 192.0.2.11
+ENTRY_END
+STEP 8 CHECK_NO_OUT_QUERY
+STEP 9 TIME_PASSES ELAPSE 100
+STEP 10 CHECK_NO_OUT_QUERY
+STEP 11 TIME_PASSES ELAPSE 19
+STEP 12 CHECK_NO_OUT_QUERY
+STEP 13 CHECK_REFRESH_STAT sent 0
+;t=129: a shadow window of 5 s: the refresher is not held, nothing of it is released
+STEP 14 JOIN @LOOPBACK@ 192.0.2.53
+STEP 15 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 16 TIME_PASSES ELAPSE 1
+STEP 17 TIME_PASSES ELAPSE 2.5
+;the refresh went out at its time, in the window
+STEP 18 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		c.example. IN A
+ENTRY_END
+STEP 19 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		c.example. IN A
+	SECTION ANSWER
+		c.example. 150 IN A 192.0.2.11
+ENTRY_END
+STEP 20 CHECK_REFRESH_STAT sent 1
+STEP 21 CHECK_CAPTIVE captive: off
+STEP 22 JOIN_VERDICT doh
+STEP 23 TIME_PASSES ELAPSE 20
+STEP 24 CHECK_NO_OUT_QUERY MATCHING
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		c.example. IN A
+ENTRY_END
+STEP 25 CHECK_REFRESH_STAT sent 1
+; the probe of the window that ended is still pending: its late failure is no verdict
+STEP 26 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 27 CHECK_NO_OUT_QUERY
+SCENARIO_END

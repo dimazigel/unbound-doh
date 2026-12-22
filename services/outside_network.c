@@ -758,7 +758,7 @@ reuse_tcp_find(struct outside_network* outnet, struct sockaddr_storage* addr,
 	rbnode_type* result = NULL, *prev;
 	verbose(VERB_CLIENT, "reuse_tcp_find");
 	/* cafe mode: a send that is scoped takes no connection from the
-	 * tree, it opens its own (design 5.2) */
+	 * tree, it opens its own */
 	if(outnet_scope_ifindex(outnet, addr, addrlen) != 0)
 		return NULL;
 	memset(&key_w, 0, sizeof(key_w));
@@ -6479,6 +6479,27 @@ outnet_doh_drain_all(struct outside_network* outnet)
 #else
 	(void)outnet;
 #endif
+}
+
+void
+outnet_network_changed(struct outside_network* outnet)
+{
+	struct reuse_tcp* reuse, *next;
+	struct pending_tcp* pend;
+	outnet_doh_drain_all(outnet);
+	/* the idle reuse_tcp connections: no query on them, nothing queued
+	 * to write. Closing one only unlinks it, so the walk keeps the next */
+	for(reuse = outnet->tcp_reuse_first; reuse; reuse = next) {
+		next = reuse->lru_next;
+		if(reuse->tree_by_id.count != 0 || !reuse->pending ||
+			reuse->write_wait_first || reuse->pending->query)
+			continue;
+		/* reuse_tcp_remove_tree_list clears reuse->pending, keep it */
+		pend = reuse->pending;
+		reuse_tcp_remove_tree_list(outnet, reuse);
+		reuse_cb_and_decommission(outnet, pend, NETEVENT_CLOSED);
+		use_free_buffer(outnet);
+	}
 }
 
 #ifdef USE_DOH_UPSTREAM_H2

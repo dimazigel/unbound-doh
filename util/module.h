@@ -807,6 +807,17 @@ struct module_qstate {
 	 * restart or when it started over; 0 before that. A client's
 	 * question does not join a lookup decided under another state */
 	unsigned int captive_epoch;
+	/** the join window (captive-join): this is the join probe, a lookup
+	 * of the first probe name through the normal upstreams (DoH). It is
+	 * not cafe mode's: never sent to the captive resolver, sent in the
+	 * normal state and in the join state and not in cafe mode, never
+	 * falls back to the root servers, and nothing waits for it but its
+	 * callback. Inherited by its subqueries */
+	int join_probe;
+	/** the join window: a client's question for a probe name that was
+	 * decided in the window. Its failure is no answer: no reply, the
+	 * client asks again (is_drop) */
+	int captive_join;
 
 	/**
 	 * Attributes of clients that share the qstate that may affect IP-based

@@ -103,16 +103,102 @@
  *     of send. FAIL CLOSED: a socket that cannot be scoped is a failed
  *     send (rule 8 applies), never sent unscoped. Without an interface,
  *     or with captive-scope: no, nothing changes: sends are as before.
- * The join trigger (captive-join, services/captive_trigger.h) is not a rule
- * of this list yet: in this step it only reads and logs. It runs in worker 0
- * (the routing socket and its timer in the event loop; the store read is
- * synchronous), sees a join edge (a new lease on a physical interface) and
- * writes one log line with the verdict the join window would take; it does
- * not enter the state, hold a query or open anything, and the counters
- * under num.captive.join.* say what it saw. NAMED, NOT BUILT: the Linux
- * rtnetlink trigger, the DHCP client hook (the command "captive join" is
- * its stand-in), the join window, the worker gate, the join probe and the
- * detector. Where this step and the rules above would meet, the rules win.
+ * The join window (captive-join). When the join
+ * trigger (services/captive_trigger.h) sees a new lease on a physical
+ * interface, the mode of the state becomes "join" for the hold time
+ * (captive-join-hold, 3 s): a new network, environment not known yet. It is
+ * cafe mode with a gate. The rules above apply as they are (the state is
+ * on, scoped to the interface of the lease, the lease's servers are the
+ * captive resolver), with these additions:
+ *  J1. Only a probe name (captive-join-names, exact match, case-insensitive;
+ *      the connectivity check hosts of the operating systems and browsers
+ *      by default) goes to the captive resolver. The worker lets only such
+ *      a question in (worker_handle_request, after the local answers and
+ *      before the cache refresher's accounting and the cache), and the
+ *      iterator tests the name again for a lookup that is already under way
+ *      (another thread, or begun before the window): a lookup of another
+ *      name is dropped, never sent, never SERVFAIL.
+ *  J2. A name that has a cache entry is answered at once (captive-join-
+ *      cached: serve, the default) or held like the others (hold). A cached
+ *      NXDOMAIN or failure is no answer, as in rule 2.
+ *  J3. HELD means no reply and no SERVFAIL: the question is dropped and the
+ *      client asks again (no parking). Nothing is queued.
+ *  J4. A probe name's lookup that does not end in a positive answer or
+ *      NODATA is dropped too: no relayed NXDOMAIN, SERVFAIL or REFUSED.
+ *  J5. The window ends in one of: a verdict that the network is open (the
+ *      join probe, a DoH question for the first probe name, answered; or
+ *      the lease's DHCP option 114 says unrestricted), a login verdict (to
+ *      cafe mode with the same generation, no request list dropped), the
+ *      hold time (fail closed: normal again, the network is "unknown"),
+ *      the link lost, a tunnel taking the default route, a new network, or
+ *      "captive off". Every end except a login verdict clears the bad keys
+ *      that a held fetch can have stored, and releases the cache
+ *      refresher. A login verdict keeps both held for the cafe lease, and
+ *      "captive off" clears them when it ends cafe mode.
+ *  J6. The deadline is also kept on the monotonic clock, hold + 1 s: a step
+ *      of the wall clock cannot lengthen the hold, and the gate stops
+ *      holding by itself if the timer of worker 0 never runs.
+ *  J7. A real window is a new network: the connections that were opened
+ *      before it are no path in it. The worker that handles the edge closes
+ *      the idle upstream connections of its outside network at once (the
+ *      DoH HTTP/2 ones and the idle pooled TCP and DoT ones); every other
+ *      worker has its own outside network and does it at its next client
+ *      question, when it sees the new number of the network (net_gen). A
+ *      query that is in flight finishes on its connection or fails by
+ *      itself.
+ *  J8. The link of the interface going away, or a tunnel taking the default
+ *      route, ends an open window, ends cafe mode that a login verdict
+ *      entered (as "captive off": the lookups in flight, the infra cache,
+ *      the bad keys, the refresher), and forgets an unknown network.
+ *  J9. The window is one state for all threads. Without thread support and
+ *      with num-threads above 1 the workers are processes that do not
+ *      share it: there captive-join is off (checkconf refuses it).
+ *  J10. The join probe is a lookup of the first probe name (type A, CD set,
+ *      no cache lookup) through the configured upstreams and nobody else (no
+ *      fallback to iteration, plain DNS never): the upstream servers are
+ *      asked in the join state and in the normal state, scoped like every
+ *      other socket of the state, and not in cafe mode: the worker starts
+ *      no probe then, and for a probe that is under way when its window
+ *      becomes cafe mode (a login verdict, or a command; neither drops the
+ *      lookups in flight of a state that was on) the iterator starts no
+ *      further send: it ends with no verdict and no retry. If it
+ *      fails (no answer, SERVFAIL; a negative reply is not retried) and
+ *      the window has at least 1.5 s left, it is asked once more a second
+ *      later (on the timer of worker 0; the end of the window or a new
+ *      window cancels it). A real window clears the infra
+ *      cache when it opens (a backoff from the time the interface had no
+ *      route is no sign about this network) as well as when it ends. In a
+ *      shadow window (log-only) nothing is scoped, so the probe goes out
+ *      the normal way, a connection that was open before may carry it, and
+ *      a failed probe stays in the infra cache: its verdict is a lower
+ *      bound for "open", and the log and the man page say so. That probe
+ *      is a question to the normal upstreams, so it is not sent in cafe
+ *      mode (rules 4 and 6 hold for it: a lookup that is not a client's
+ *      question at the captive resolver sends nothing): while cafe mode
+ *      that a command entered is on, a join edge opens no shadow window,
+ *      and a command that enters cafe mode ends an open one, with the
+ *      retry of its probe.
+ * The verdicts of the test page (open, login, none) come from the detector,
+ * which is a later step; here only the hooks exist (captive_join_end,
+ * captive_join_to_cafe). Until the window is switched on (captive-join: yes
+ * is refused by the parser; testbound turns it on), captive-join: log-only
+ * runs a SHADOW window: separate fields (never on, gen, until, interface),
+ * no effect on any lookup, only the counts and the log of what the window
+ * would have done. With captive-join: no no window is ever opened, and what
+ * the join code adds to the path of a question and its reply is two tests
+ * that read a flag and take no lock: the worker's flag of the gate for each
+ * question that asks for recursion (worker_handle_request), and one relaxed
+ * load of the window hint for each reply to a client (mesh_query_done),
+ * plus a few plain tests of the lookup's own flags in the iterator and the
+ * mesh (none takes a lock). The state
+ * (struct captive) itself is created as before (cafe mode and the
+ * unbound-control command use it), and so is the lock that the iterator
+ * takes for each new lookup (captive_current, which the state of cafe
+ * mode already needed).
+ * NAMED, NOT BUILT: the Linux rtnetlink trigger, the DHCP client hook, the
+ * detector (the test page, option 114 beyond "unrestricted" and the URI
+ * flag), parking of questions, the parallel asking of the lease's servers.
+ * Where this step and the rules above would meet, the rules win.
  * An auth zone for upstream (also a root mirror) counts only where it has
  * an authoritative answer, found as in the normal state (with a forward
  * zone, the auth zone of its name); otherwise it is passed over. The
@@ -177,6 +263,7 @@
 #define SERVICES_CAPTIVE_H
 #include "util/locks.h"
 struct regional;
+struct config_file;
 struct delegpt;
 struct module_env;
 struct module_stack;
@@ -190,6 +277,112 @@ struct query_info;
 #define CAPTIVE_TTL_CAP 10
 /** the most characters of an interface name, with the end */
 #define CAPTIVE_IFNAME_MAX 32
+/** the most probe names (captive-join-names) */
+#define CAPTIVE_JOIN_NAMES_MAX 32
+/** the most names a window adds from a CNAME (captive-join-follow-cname) */
+#define CAPTIVE_JOIN_DERIVED_MAX 8
+/** the longest wire format name */
+#define CAPTIVE_NAME_MAX 256
+/** the monotonic deadline of a window is the hold time and this much more,
+ * in ms: the timer of worker 0 normally ends the window first */
+#define CAPTIVE_JOIN_SLACK_MS 1000
+/** the lease of cafe mode after a login verdict, in seconds */
+#define CAPTIVE_LOGIN_SECS 60
+
+/** The hints that are read without the lock (scope_hint, window_hint,
+ * net_gen) are written under it and read and written with relaxed atomics,
+ * so that the unlocked read is no data race; they order nothing else (a
+ * stale value is checked again under the lock, or caught at the next
+ * question). */
+#if defined(__GNUC__) || defined(__clang__)
+#define CAPTIVE_HINT_LOAD(p) __atomic_load_n((p), __ATOMIC_RELAXED)
+#define CAPTIVE_HINT_STORE(p, v) __atomic_store_n((p), (v), __ATOMIC_RELAXED)
+#else
+#define CAPTIVE_HINT_LOAD(p) (*(p))
+#define CAPTIVE_HINT_STORE(p, v) (*(p) = (v))
+#endif
+
+/** Whether a join window (real or shadow) was opened and is not closed: the
+ * lock-free hint, one relaxed load, for a caller that does nothing at all
+ * when there is none (it may be set a little after the window opened and
+ * stays set until it is closed, even after its deadline).
+ * @param c: the state, not NULL. */
+#define CAPTIVE_JOIN_WINDOW_HINT(c) CAPTIVE_HINT_LOAD(&(c)->window_hint)
+
+/** the mode of the state */
+enum captive_mode {
+	/** no cafe mode, no join window */
+	captive_mode_normal = 0,
+	/** the join window: a new network, nothing is known about it yet */
+	captive_mode_join,
+	/** cafe mode */
+	captive_mode_cafe
+};
+
+/** why a join window ended */
+enum captive_join_end {
+	/** the network is open: a DoH answer to the join probe, the page, or
+	 * option 114 unrestricted */
+	cje_open = 0,
+	/** the join probe was answered; the window closes only if no page is
+	 * required (option 114 gave a URI), else it waits */
+	cje_doh,
+	/** the hold time passed with no verdict: fail closed */
+	cje_timeout,
+	/** the link or the lease is gone */
+	cje_link_lost,
+	/** a tunnel took the default route */
+	cje_tunnel,
+	/** captive off, a reload, or a manual command */
+	cje_off,
+	/** another new network began (a hop): the window starts again */
+	cje_replaced
+};
+
+/** one join window, real or shadow */
+struct captive_window {
+	/** open (not yet ended) */
+	int open;
+	/** it is a shadow window: nothing but this struct is set */
+	int shadow;
+	/** its number, counted from 1 over all windows, real and shadow */
+	unsigned int seq;
+	/** the start and the hold time, ms, on the monotonic clock */
+	long long start_ms;
+	/** the end of the hold time */
+	long long end_ms;
+	/** the deadline of the gate (the end of the hold time and the
+	 * slack), 0 for a shadow window, which has none */
+	long long deadline_ms;
+	/** the interface, its name */
+	char ifname[CAPTIVE_IFNAME_MAX];
+	/** the servers of the lease, as text, for the status */
+	char servers[192];
+	/** the join probe was answered while a page is required */
+	int doh_answered;
+	/** a page verdict is required (DHCP option 114 gave a URI): a DoH
+	 * answer alone does not close the window */
+	int page_required;
+	/** client questions of probe names let through, held, answered from
+	 * the cache */
+	size_t answered, held, served;
+};
+
+/** how the last window ended, for the status line */
+struct captive_window_end {
+	/** there was one */
+	int valid;
+	/** it was a shadow window */
+	int shadow;
+	/** one of enum captive_join_end, or -1 for a login verdict */
+	int why;
+	/** the verdict was login */
+	int login;
+	/** how long it lasted, ms */
+	long long ms;
+	/** its counts */
+	size_t answered, held, served;
+};
 
 /** the counters of the join trigger (services/captive_trigger.h), kept in
  * the shared state so that every thread's statistics can read them */
@@ -211,6 +404,19 @@ enum captive_join_count {
 	/** store reads that took CAPTIVE_JOIN_SLOW_MS or longer (the event
 	 * loop waited for them) */
 	CAPTIVE_JC_SLOW_READS,
+	/** join windows opened (real or shadow) */
+	CAPTIVE_JC_JOINS,
+	/** ... closed because the network is open (a DoH answer, option 114) */
+	CAPTIVE_JC_OPEN,
+	/** ... ended in cafe mode on a login verdict (or would have) */
+	CAPTIVE_JC_LOGIN,
+	/** ... ended at the hold time with no verdict (or would have) */
+	CAPTIVE_JC_TIMEOUT,
+	/** client questions held (no reply) in a window, or that a shadow
+	 * window would have held */
+	CAPTIVE_JC_HELD,
+	/** client questions for a probe name let through the gate */
+	CAPTIVE_JC_PROBE_ANSWERED,
 	/** the number of counters */
 	CAPTIVE_JC_NUM
 };
@@ -250,7 +456,8 @@ struct captive {
 	/** lock-free hint for captive_scope_for: set, under the lock, when
 	 * on, an interface is set and scope is yes; cleared when any of them
 	 * is cleared. May be stale-set after a lease ran out (the locked
-	 * check then decides), never stale-clear. Read without the lock */
+	 * check then decides), never stale-clear. Read without the lock,
+	 * with relaxed atomics (CAPTIVE_HINT_LOAD), as window_hint */
 	volatile int scope_hint;
 	/** sockets bound to the interface since the daemon started */
 	size_t scoped_sends;
@@ -259,6 +466,59 @@ struct captive {
 	/** the join trigger's counters (enum captive_join_count), since the
 	 * daemon started */
 	size_t join_count[CAPTIVE_JC_NUM];
+	/** the mode (enum captive_mode). on is set exactly for join and cafe;
+	 * it is read only through captive_on_locked, which also ends a window
+	 * whose deadline passed */
+	int mode;
+	/** the real join window, or, with window.shadow, the shadow one:
+	 * only one is open at a time */
+	struct captive_window window;
+	/** how the last window ended */
+	struct captive_window_end last_end;
+	/** the number of the last window */
+	unsigned int join_seq;
+	/** the last real window ended with no verdict: asked again, not held */
+	int join_unknown;
+	/** cafe mode was entered by the login verdict of a real window (and
+	 * not by a command): the only cafe mode that a lost link or a tunnel
+	 * ends (captive_join_forget) */
+	int join_cafe;
+	/** the number of the network: counted up, under the lock, at each
+	 * real window (a new network, J7). Read without the lock by each
+	 * worker (captive_net_gen), which closes the idle upstream
+	 * connections of its own outside network when it sees a new number */
+	volatile unsigned int net_gen;
+	/** lock-free hint for captive_join_gate: set, under the lock, when a
+	 * window (real or shadow) is open. May be stale-set after a deadline
+	 * passed (the locked check decides); a reader that misses the first
+	 * moments of a window that opens from none is the cost of the
+	 * unlocked read. It stays set while a window is replaced by the next
+	 * (a new network during a window): it is never cleared and set again
+	 * under one hold of the lock. Written and
+	 * read with relaxed atomics (no data race), never with the lock
+	 * only. The same for net_gen */
+	volatile int window_hint;
+	/** options, from captive_join_configure. join_real: the window is real
+	 * (CFG_CAPTIVE_JOIN_YES); else a window is a shadow */
+	int join_real;
+	/** captive-join-cached is serve */
+	int join_serve;
+	/** captive-join-hold, in ms */
+	long long join_hold_ms;
+	/** captive-join-follow-cname */
+	int join_follow_cname;
+	/** the probe names, wire format */
+	int join_num_names;
+	/** one name */
+	uint8_t join_name[CAPTIVE_JOIN_NAMES_MAX][CAPTIVE_NAME_MAX];
+	/** its length */
+	size_t join_namelen[CAPTIVE_JOIN_NAMES_MAX];
+	/** the names of the CNAME targets added in this window */
+	int join_num_derived;
+	/** one name */
+	uint8_t join_derived[CAPTIVE_JOIN_DERIVED_MAX][CAPTIVE_NAME_MAX];
+	/** its length */
+	size_t join_derivedlen[CAPTIVE_JOIN_DERIVED_MAX];
 };
 
 /** the arguments of the captive command */
@@ -353,7 +613,10 @@ enum captive_cmd captive_parse(char* str, struct captive_args* a,
 const char* captive_unsupported_module(struct module_stack* mods);
 
 /**
- * Enter cafe mode, renew its lease or replace its addresses.
+ * Enter cafe mode, renew its lease or replace its addresses. An open join
+ * window ends (as "off"), a real one (it becomes cafe mode) and the shadow
+ * one of log-only (its join probe asks the normal upstreams, which cafe
+ * mode does not allow).
  * @param c: the state.
  * @param a: the arguments, from captive_parse.
  * @param now: the time.
@@ -538,5 +801,305 @@ void captive_count_scoped(struct captive* c, int error);
  * @param errors: filled in.
  */
 void captive_get_scoped(struct captive* c, size_t* sends, size_t* errors);
+
+/** what the gate of the join window does with a question */
+enum captive_gate_kind {
+	/** no window is open: the question goes on as always */
+	cgk_none = 0,
+	/** a probe name: let through */
+	cgk_probe,
+	/** another name, and captive-join-cached is hold: dropped */
+	cgk_hold,
+	/** another name, and captive-join-cached is serve: let through if it
+	 * has a cache entry, else dropped */
+	cgk_serve
+};
+
+/** the answer of the gate */
+struct captive_gate_result {
+	/** what to do (enum captive_gate_kind) */
+	int kind;
+	/** the window is a shadow: count and log, change nothing */
+	int shadow;
+};
+
+/** what the worker counts at the gate */
+enum captive_join_note {
+	/** a probe name was let through */
+	cjn_probe = 0,
+	/** a question was held (dropped, or would have been) */
+	cjn_held,
+	/** a question was answered from the cache */
+	cjn_served
+};
+
+/**
+ * Add a DNS server of a lease (an address as text, port 53) to the
+ * arguments. What the command parser would refuse, a repeat and more than
+ * CAPTIVE_MAX_ADDRS are left out; a link-local IPv6 address without a scope
+ * gets the interface of the arguments.
+ * @param a: the arguments; ifindex is the interface of the lease.
+ * @param text: the address.
+ * @return 1 if it was added.
+ */
+int captive_args_add_server(struct captive_args* a, const char* text);
+
+/**
+ * The name the join probe asks: the first probe name, wire format.
+ * @param c: the state.
+ * @param buf: the buffer.
+ * @param len: its size on entry, the length of the name on return.
+ * @return 0 if there is none or it does not fit.
+ */
+int captive_join_probe_name(struct captive* c, uint8_t* buf, size_t* len);
+
+/**
+ * The monotonic clock of the join window, in ms. A test sets its own.
+ * @param fn: the clock, or NULL for the system's.
+ */
+void captive_set_clock(long long (*fn)(void));
+
+/**
+ * The clock of the join window.
+ * @return ms.
+ */
+long long captive_join_now_ms(void);
+
+/**
+ * Take the options of the join window from the configuration: the mode
+ * (real for CFG_CAPTIVE_JOIN_YES), the hold time, cached, the probe names
+ * (those built in when none is configured) and follow-cname. Called at
+ * start and at every reload.
+ * @param c: the state.
+ * @param cfg: the configuration.
+ */
+void captive_join_configure(struct captive* c, struct config_file* cfg);
+
+/**
+ * The probe names built into the program: the connectivity check hosts that
+ * the operating systems and browsers publish. Public protocol constants.
+ * @param num: the number of names is returned.
+ * @return the names as text.
+ */
+const char* const* captive_join_builtin_names(int* num);
+
+/**
+ * Whether the window is real (captive-join: yes), else it is a shadow.
+ * @param c: the state.
+ * @return 1 if real.
+ */
+int captive_join_is_real(struct captive* c);
+
+/**
+ * Whether cafe mode is in effect, with the generation and the mode.
+ * @param c: the state.
+ * @param now: the time.
+ * @param gen: the generation (when in effect), or NULL.
+ * @param mode: the mode, enum captive_mode, captive_mode_normal if not in
+ *	effect, or NULL.
+ * @return 1 if in effect.
+ */
+int captive_current(struct captive* c, time_t now, unsigned int* gen,
+	int* mode);
+
+/**
+ * Whether a name is one that the join window lets through: a probe name or,
+ * with captive-join-follow-cname, one added from a CNAME in this window.
+ * Exact match, case-insensitive.
+ * @param c: the state.
+ * @param qname: the name, wire format.
+ * @param qlen: its length.
+ * @return 1 if it is allowed.
+ */
+int captive_join_allows(struct captive* c, uint8_t* qname, size_t qlen);
+
+/**
+ * Add the target of a CNAME of an answered probe name to the names the
+ * window lets through (captive-join-follow-cname: yes only, at most
+ * CAPTIVE_JOIN_DERIVED_MAX, for this window only).
+ * @param c: the state.
+ * @param name: the target, wire format.
+ * @param len: its length.
+ */
+void captive_join_derive(struct captive* c, uint8_t* name, size_t len);
+
+/**
+ * Open the real join window: the new network. Replaces a window or cafe mode
+ * that was open (a new generation, so lookups under the old state start
+ * over). The caller drops the request list of its thread (mesh_delete_all)
+ * and holds the cache refresher. The lease's servers, the interface and
+ * what scoping needs are in a. The deadline is hold + CAPTIVE_JOIN_SLACK_MS
+ * on the monotonic clock.
+ * @param c: the state.
+ * @param a: the servers and the interface of the lease; secs is not used.
+ * @param now: the time.
+ * @param page_required: DHCP option 114 gave a URI: a page verdict is
+ *	needed, a DoH answer alone does not close the window.
+ * @return the number of the window.
+ */
+unsigned int captive_join_enter(struct captive* c, struct captive_args* a,
+	time_t now, int page_required);
+
+/**
+ * Open the shadow window of captive-join: log-only: the same hold time and
+ * counts, no effect on the state. A shadow window replaces a shadow one; it
+ * is not opened while a real one is.
+ * @param c: the state.
+ * @param ifname: the interface of the lease, for the status.
+ * @param servers: the servers of the lease as text, for the status.
+ * @param page_required: as captive_join_enter.
+ * @return the number of the window, 0 if a real window is open.
+ */
+unsigned int captive_join_shadow_open(struct captive* c, const char* ifname,
+	const char* servers, int page_required);
+
+/**
+ * End the open window (real or shadow) of this number. A real window goes
+ * back to normal; with cje_timeout the network is marked unknown. The
+ * caller does what a real end needs on its thread (the infra cache, the
+ * bogus keys, the refresher).
+ * @param c: the state.
+ * @param now: the time.
+ * @param seq: the window it applies to; 0 for the one that is open.
+ * @param why: the reason.
+ * @param out: how it ended, may be NULL.
+ * @return 1 if a window ended, 0 if none was open, the number does not
+ *	match, or (cje_doh) a page is required and the window stays open.
+ */
+int captive_join_end(struct captive* c, time_t now, unsigned int seq,
+	enum captive_join_end why, struct captive_window_end* out);
+
+/**
+ * A login verdict: the real window becomes cafe mode, with the same
+ * generation, for CAPTIVE_LOGIN_SECS; nothing is dropped. A shadow window
+ * only ends, counted as login.
+ * @param c: the state.
+ * @param now: the time.
+ * @param seq: the window, 0 for the one that is open.
+ * @param out: how it ended, may be NULL.
+ * @return 1 if a window ended, 0 if none matched.
+ */
+int captive_join_to_cafe(struct captive* c, time_t now, unsigned int seq,
+	struct captive_window_end* out);
+
+/**
+ * The timer of worker 0: end the window whose hold time has passed, fail
+ * closed (cje_timeout).
+ * @param c: the state.
+ * @param now: the time.
+ * @param out: how it ended, may be NULL.
+ * @param shadow: set to 1 if it was a shadow window, may be NULL.
+ * @return 1 if a window ended.
+ */
+int captive_join_expire(struct captive* c, time_t now,
+	struct captive_window_end* out, int* shadow);
+
+/**
+ * When the timer must run: the ms to the end of the hold time of the open
+ * window.
+ * @param c: the state.
+ * @return ms (0 if due), or -1 if no window is open.
+ */
+long long captive_join_next_ms(struct captive* c);
+
+/**
+ * The time left of the window of this number, for the retry of its join
+ * probe: the number says which window the probe began for.
+ * @param c: the state.
+ * @param seq: the number of the window, from captive_join_enter or
+ *	captive_join_shadow_open.
+ * @return the milliseconds until its hold time is over (not below 0), or -1
+ *	if no window of this number is open.
+ */
+long long captive_join_seq_left_ms(struct captive* c, unsigned int seq);
+
+/**
+ * The gate of the worker: what to do with a client question. Takes no lock
+ * when no window was ever opened or none is open.
+ * @param c: the state.
+ * @param now: the time.
+ * @param qname: the question's name, wire format.
+ * @param qlen: its length.
+ * @param res: filled in.
+ */
+void captive_join_gate(struct captive* c, time_t now, uint8_t* qname,
+	size_t qlen, struct captive_gate_result* res);
+
+/**
+ * Whether a window (real or shadow) is open on this interface.
+ * @param c: the state.
+ * @param ifname: the interface name.
+ * @return 1 if so.
+ */
+int captive_join_window_on(struct captive* c, const char* ifname);
+
+/**
+ * Whether captive-join-cached is serve (a name with a cache entry is
+ * answered at once in the window), else hold.
+ * @param c: the state.
+ * @return 1 for serve.
+ */
+int captive_join_serve(struct captive* c);
+
+/**
+ * Count something at the gate, in the window and in the totals.
+ * @param c: the state.
+ * @param what: which.
+ */
+void captive_join_note(struct captive* c, enum captive_join_note what);
+
+/**
+ * The state of the network: the last real window ended with no verdict.
+ * @param c: the state.
+ * @return 1 if unknown.
+ */
+int captive_join_unknown(struct captive* c);
+
+/**
+ * The number of the network: it grows at each real join window. Each
+ * worker has its own outside network with its own idle connections; the
+ * one that handles the edge closes its own at once, the others, when they
+ * see a new number at their next client question. Without the lock.
+ * @param c: the state.
+ * @return the number.
+ */
+unsigned int captive_net_gen(struct captive* c);
+
+/**
+ * The link of an interface is gone, or a tunnel holds the default route
+ * (rule J8): the network that was
+ * unknown is forgotten (the flag of captive_join_unknown is cleared), and
+ * the caller learns whether cafe mode that the login verdict of a real
+ * window entered is on for the interface: it ends it as 'captive off'
+ * does. Cafe mode set by a command, and any state of a shadow window, are
+ * left alone (returns 0). An open window is ended by the caller
+ * (captive_join_end) before.
+ * @param c: the state.
+ * @param now: the time.
+ * @param ifname: the interface that lost its lease, or NULL for a tunnel
+ *	edge (any interface).
+ * @return 1 if cafe mode of a login verdict is on for the interface (or
+ *	any, with NULL).
+ */
+int captive_join_forget(struct captive* c, time_t now, const char* ifname);
+
+/**
+ * The words about the join window for unbound-control captive, lines
+ * separated by newlines, no newline at the end: "detect: ..." and the
+ * interface line while a window is open, and how the last one ended.
+ * @param c: the state.
+ * @param now: the time.
+ * @param buf: the buffer.
+ * @param len: its size.
+ */
+void captive_join_status(struct captive* c, time_t now, char* buf, size_t len);
+
+/**
+ * The shared state is fine: a self check for tests (the window and the mode
+ * agree).
+ * @param c: the state.
+ * @return 1 if consistent.
+ */
+int captive_join_consistent(struct captive* c);
 
 #endif /* SERVICES_CAPTIVE_H */

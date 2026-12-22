@@ -1770,6 +1770,19 @@ void worker_captive_timer_cb(void* ATTR_UNUSED(arg))
 	log_assert(0);
 }
 
+void worker_captive_join_timer_cb(void* ATTR_UNUSED(arg))
+{
+	log_assert(0);
+}
+
+void worker_captive_join_probe_cb(void* ATTR_UNUSED(arg),
+	int ATTR_UNUSED(rcode), struct sldns_buffer* ATTR_UNUSED(buf),
+	enum sec_status ATTR_UNUSED(sec), char* ATTR_UNUSED(why_bogus),
+	int ATTR_UNUSED(was_ratelimited))
+{
+	log_assert(0);
+}
+
 int worker_captive_route_cb(struct comm_point* ATTR_UNUSED(c),
 	void* ATTR_UNUSED(arg), int ATTR_UNUSED(error),
 	struct comm_reply* ATTR_UNUSED(reply))

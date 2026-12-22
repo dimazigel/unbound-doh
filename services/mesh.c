@@ -750,14 +750,18 @@ servfail_mem:
 	return;
 }
 
-int
-mesh_new_callback(struct mesh_area* mesh, struct query_info* qinfo,
+/** the body of mesh_new_callback and mesh_new_join_probe: the join probe
+ * (join_probe) is always a new lookup of its own, and is marked before it
+ * first runs */
+static int
+mesh_new_callback_int(struct mesh_area* mesh, struct query_info* qinfo,
 	uint16_t qflags, struct edns_data* edns, sldns_buffer* buf,
 	uint16_t qid, mesh_cb_func_type cb, void* cb_arg, int rpz_passthru,
-	void** unique_info)
+	void** unique_info, int join_probe)
 {
 	struct mesh_state* s = NULL;
-	int unique = unique_mesh_state(edns->opt_list_in, mesh->env);
+	int unique = join_probe ||
+		unique_mesh_state(edns->opt_list_in, mesh->env);
 	int timeout = mesh->env->cfg->serve_expired?
 		mesh->env->cfg->serve_expired_client_timeout:0;
 	int was_detached = 0;
@@ -791,6 +795,12 @@ mesh_new_callback(struct mesh_area* mesh, struct query_info* qinfo,
 		if(unique)
 			mesh_state_make_unique(s);
 		s->s.rpz_passthru = rpz_passthru;
+		if(join_probe) {
+			/* before the first mesh_run, so that the iterator
+			 * sees it from its first step */
+			s->s.join_probe = 1;
+			s->s.no_cache_lookup = 1;
+		}
 		if(edns->opt_list_in) {
 			s->s.edns_opts_front_in = edns_opt_copy_region(edns->opt_list_in,
 				s->s.region);
@@ -854,6 +864,25 @@ mesh_new_callback(struct mesh_area* mesh, struct query_info* qinfo,
 	if(added)
 		mesh_run(mesh, s, module_event_new, NULL);
 	return 1;
+}
+
+int
+mesh_new_callback(struct mesh_area* mesh, struct query_info* qinfo,
+	uint16_t qflags, struct edns_data* edns, sldns_buffer* buf,
+	uint16_t qid, mesh_cb_func_type cb, void* cb_arg, int rpz_passthru,
+	void** unique_info)
+{
+	return mesh_new_callback_int(mesh, qinfo, qflags, edns, buf, qid, cb,
+		cb_arg, rpz_passthru, unique_info, 0);
+}
+
+int
+mesh_new_join_probe(struct mesh_area* mesh, struct query_info* qinfo,
+	uint16_t qflags, struct edns_data* edns, sldns_buffer* buf,
+	mesh_cb_func_type cb, void* cb_arg)
+{
+	return mesh_new_callback_int(mesh, qinfo, qflags, edns, buf, 0, cb,
+		cb_arg, 0, NULL, 1);
 }
 
 /* Internal backend routine of mesh_new_prefetch().  It takes one additional
@@ -1534,6 +1563,8 @@ int mesh_add_sub(struct module_qstate* qstate, struct query_info* qinfo,
 		/* inherit RPZ passthru from the parent so respip on the sub
 		 * sees the same client-IP/qname PASSTHRU decision */
 		(*sub)->s.rpz_passthru = qstate->rpz_passthru;
+		/* the join probe's subqueries are not cafe mode's either */
+		(*sub)->s.join_probe = qstate->join_probe;
 #ifdef UNBOUND_DEBUG
 		n =
 #else
@@ -2053,6 +2084,46 @@ skip:
 	return;
 }
 
+/** the join window promises no SERVFAIL to a client (the resolver of the
+ * client backs off from a server that SERVFAILs). A client lookup that
+ * began before the window opened, on another thread, and fails in it (a
+ * sub-lookup of the validator or a target fetch was held and failed, the
+ * validator found the answer bogus for it) is dropped, as the lookups that
+ * the window held are. Per reply: a client that sets CD does not get the
+ * failure of the validator. When no window is open, which is every time
+ * with captive-join: no, the one relaxed load of the window hint ends it.
+ * @param m: the state.
+ * @param r: the reply of a client.
+ * @param rep: the answer of the state, or NULL.
+ * @return 1 if the reply is to be dropped. */
+static int
+mesh_join_servfail_drop(struct mesh_state* m, struct mesh_reply* r,
+	struct reply_info* rep)
+{
+	int mode = captive_mode_normal;
+	/* the usual case, and always with captive-join: no: no window is
+	 * open, and that is one relaxed load of a flag, before any lock,
+	 * rcode or security test */
+	if(!m->s.env->captive ||
+		!CAPTIVE_JOIN_WINDOW_HINT(m->s.env->captive) ||
+		!m->s.captive_ok)
+		return 0;
+	if(!(m->s.return_rcode == LDNS_RCODE_SERVFAIL ||
+		(rep && FLAGS_GET_RCODE(rep->flags) == LDNS_RCODE_SERVFAIL) ||
+		(m->s.env->need_to_validate && (!(r->qflags&BIT_CD) ||
+		m->s.env->cfg->ignore_cd) && rep &&
+		(rep->security <= sec_status_bogus ||
+		rep->security == sec_status_secure_sentinel_fail))))
+		return 0;
+	if(!captive_current(m->s.env->captive, *m->s.env->now, NULL, &mode) ||
+		mode != captive_mode_join)
+		return 0;
+	captive_join_note(m->s.env->captive, cjn_held);
+	verbose(VERB_ALGO, "captive: join window, a failed lookup is "
+		"dropped, no reply");
+	return 1;
+}
+
 void mesh_query_done(struct mesh_state* mstate)
 {
 	struct mesh_reply* r;
@@ -2185,7 +2256,8 @@ void mesh_query_done(struct mesh_state* mstate)
 
 		/* if this query is determined to be dropped during the
 		 * mesh processing, this is the point to take that action. */
-		if(mstate->s.is_drop) {
+		if(mstate->s.is_drop ||
+			mesh_join_servfail_drop(mstate, r, rep)) {
 			infra_wait_limit_dec(mstate->s.env->infra_cache,
 				&r->query_reply, mstate->s.env->cfg);
 			if(r->query_reply.c->tcp_req_info) {

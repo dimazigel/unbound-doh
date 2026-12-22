@@ -372,6 +372,26 @@ int mesh_new_callback(struct mesh_area* mesh, struct query_info* qinfo,
 	void** unique_info);
 
 /**
+ * The join probe of the join window (captive-join): a lookup that only a
+ * callback waits for, through the normal upstreams. Unique, no cache lookup,
+ * and marked join_probe (module_qstate.join_probe) before it first runs.
+ * The callback is called with SERVFAIL and no message when the mesh is
+ * cleared (mesh_delete_all), a callback that frees its argument must
+ * expect that once.
+ * @param mesh: the mesh.
+ * @param qinfo: the question.
+ * @param qflags: flags of the question.
+ * @param edns: edns data of the question.
+ * @param buf: buffer for reply contents.
+ * @param cb: callback function.
+ * @param cb_arg: callback user arg.
+ * @return 0 on error, the callback is not called then.
+ */
+int mesh_new_join_probe(struct mesh_area* mesh, struct query_info* qinfo,
+	uint16_t qflags, struct edns_data* edns, struct sldns_buffer* buf,
+	mesh_cb_func_type cb, void* cb_arg);
+
+/**
  * seconds to add to prefetch leeway.  This is a TTL that expires old rrsets
  * earlier than they should in order to put the new update into the cache.
  * This additional value is to make sure that if not all TTLs are equal in

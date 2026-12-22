@@ -398,6 +398,30 @@ replay_moment_read(char* remain, FILE* in, const char* name,
 	} else if(parse_keyword(&remain, "CAPTIVE")) {
 		mom->evt_type = repevt_captive;
 		read_rest_string(&remain, mom);
+	} else if(parse_keyword(&remain, "JOIN_VERDICT")) {
+		mom->evt_type = repevt_join_verdict;
+		read_rest_string(&remain, mom);
+	} else if(parse_keyword(&remain, "JOIN_LEAVE")) {
+		mom->evt_type = repevt_join_leave;
+		read_rest_string(&remain, mom);
+	} else if(parse_keyword(&remain, "JOIN_TIMER")) {
+		mom->evt_type = repevt_join_timer;
+		read_rest_string(&remain, mom);
+	} else if(parse_keyword(&remain, "CHECK_JOIN_TIMER")) {
+		mom->evt_type = repevt_check_join_timer;
+		read_rest_string(&remain, mom);
+	} else if(parse_keyword(&remain, "CHECK_JOIN_RETRIES")) {
+		mom->evt_type = repevt_check_join_retries;
+		read_rest_string(&remain, mom);
+	} else if(parse_keyword(&remain, "JOIN_REAL")) {
+		mom->evt_type = repevt_join_real;
+		read_rest_string(&remain, mom);
+	} else if(parse_keyword(&remain, "JOIN")) {
+		mom->evt_type = repevt_join;
+		read_rest_string(&remain, mom);
+	} else if(parse_keyword(&remain, "CHECK_CAPTIVE_WINDOW")) {
+		mom->evt_type = repevt_check_captive_window;
+		read_rest_string(&remain, mom);
 	} else if(parse_keyword(&remain, "CHECK_CAPTIVE_JOIN")) {
 		mom->evt_type = repevt_check_captive_join;
 		read_rest_string(&remain, mom);

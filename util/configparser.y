@@ -234,6 +234,8 @@ extern struct config_parser_state* cfg_parser;
 %token VAR_CACHE_REFRESH_REFILL VAR_CACHE_REFRESH_ALWAYS
 %token VAR_CACHE_REFRESH_FILE VAR_CAPTIVE_SCOPE VAR_CAPTIVE_JOIN
 %token VAR_CAPTIVE_JOIN_TRIGGER VAR_CAPTIVE_JOIN_POLL
+%token VAR_CAPTIVE_JOIN_HOLD VAR_CAPTIVE_JOIN_CACHED VAR_CAPTIVE_JOIN_NAMES
+%token VAR_CAPTIVE_JOIN_FOLLOW_CNAME VAR_CAPTIVE_JOIN_FANOUT
 
 %%
 toplevelvars: /* empty */ | toplevelvars toplevelvar ;
@@ -374,6 +376,9 @@ content_server: server_num_threads | server_verbosity | server_port |
 	server_adblock_log | server_adblock_ttl |
 	server_captive_scope | server_captive_join |
 	server_captive_join_trigger | server_captive_join_poll |
+	server_captive_join_hold | server_captive_join_cached |
+	server_captive_join_names | server_captive_join_follow_cname |
+	server_captive_join_fanout |
 	server_cache_refresh | server_cache_refresh_rate |
 	server_cache_refresh_max_inflight | server_cache_refresh_max_names |
 	server_cache_refresh_min_hits | server_cache_refresh_lead |
@@ -3205,8 +3210,9 @@ server_captive_join: VAR_CAPTIVE_JOIN STRING_ARG
 		OUTYY(("P(server_captive_join:%s)\n", $2));
 		r = cfg_parse_captive_join($2, &cfg_parser->cfg->captive_join);
 		if(r == -1)
-			yyerror("captive-join: yes is not built yet (the join "
-				"window comes in a later step): use log-only");
+			yyerror("captive-join: yes is not switched on in this "
+				"version (log-only runs the join window as a "
+				"shadow): use log-only");
 		else if(r == 0)
 			yyerror("expected no or log-only.");
 		free($2);
@@ -3228,6 +3234,55 @@ server_captive_join_poll: VAR_CAPTIVE_JOIN_POLL STRING_ARG
 			atoi($2) > CFG_CAPTIVE_POLL_MAX)
 			yyerror("number from 100 to 5000 (ms) expected");
 		else cfg_parser->cfg->captive_join_poll = atoi($2);
+		free($2);
+	}
+	;
+server_captive_join_hold: VAR_CAPTIVE_JOIN_HOLD STRING_ARG
+	{
+		OUTYY(("P(server_captive_join_hold:%s)\n", $2));
+		if(atoi($2) < CFG_CAPTIVE_HOLD_MIN ||
+			atoi($2) > CFG_CAPTIVE_HOLD_MAX)
+			yyerror("number from 1 to 10 (seconds) expected");
+		else cfg_parser->cfg->captive_join_hold = atoi($2);
+		free($2);
+	}
+	;
+server_captive_join_cached: VAR_CAPTIVE_JOIN_CACHED STRING_ARG
+	{
+		OUTYY(("P(server_captive_join_cached:%s)\n", $2));
+		if(!cfg_parse_captive_join_cached($2,
+			&cfg_parser->cfg->captive_join_cached))
+			yyerror("expected serve or hold.");
+		free($2);
+	}
+	;
+server_captive_join_names: VAR_CAPTIVE_JOIN_NAMES STRING_ARG
+	{
+		OUTYY(("P(server_captive_join_names:%s)\n", $2));
+		if(!cfg_captive_join_names_add(cfg_parser->cfg, $2))
+			yyerror("captive-join-names: not a host name, a "
+				"wildcard, or more than 32 names");
+		free($2);
+	}
+	;
+server_captive_join_follow_cname: VAR_CAPTIVE_JOIN_FOLLOW_CNAME STRING_ARG
+	{
+		OUTYY(("P(server_captive_join_follow_cname:%s)\n", $2));
+		if(strcmp($2, "yes") != 0 && strcmp($2, "no") != 0)
+			yyerror("expected yes or no.");
+		else cfg_parser->cfg->captive_join_follow_cname =
+			(strcmp($2, "yes")==0);
+		free($2);
+	}
+	;
+server_captive_join_fanout: VAR_CAPTIVE_JOIN_FANOUT STRING_ARG
+	{
+		OUTYY(("P(server_captive_join_fanout:%s)\n", $2));
+		if(strcmp($2, "yes") == 0)
+			yyerror("captive-join-fanout: yes is not built yet "
+				"(the lease's servers are asked in order)");
+		else if(strcmp($2, "no") != 0)
+			yyerror("expected yes or no.");
 		free($2);
 	}
 	;

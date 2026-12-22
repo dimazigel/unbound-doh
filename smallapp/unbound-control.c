@@ -540,6 +540,13 @@ static void do_stats_shm(struct config_file* cfg, struct ub_stats_info* stats,
 	PR_UL("num.captive.join.retries", stats[0].svr.captive_join_retries);
 	PR_UL("num.captive.join.slow_reads",
 		stats[0].svr.captive_join_slow_reads);
+	PR_UL("num.captive.join", stats[0].svr.captive_join_windows);
+	PR_UL("num.captive.join.open", stats[0].svr.captive_join_open);
+	PR_UL("num.captive.join.login", stats[0].svr.captive_join_login);
+	PR_UL("num.captive.join.timeout", stats[0].svr.captive_join_timeout);
+	PR_UL("num.captive.join.held", stats[0].svr.captive_join_held);
+	PR_UL("num.captive.join.probe_answered",
+		stats[0].svr.captive_join_probe_answered);
 	print_uptime(shm_stat);
 	if(cfg->stat_extended) {
 		print_mem(shm_stat, &stats[0], refresh);

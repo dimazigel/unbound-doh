@@ -1299,6 +1299,16 @@ int serviced_tcp_callback(struct comm_point* c, void* arg, int error,
  */
 void outnet_doh_drain_all(struct outside_network* outnet);
 
+/**
+ * The network changed (the join window of cafe mode, a new network): no
+ * connection that was opened before is a path in the new one. The idle
+ * ones are closed: pooled TCP and DoT connections with no query on them,
+ * and the HTTP/2 connections as outnet_doh_drain_all does. A query in
+ * flight finishes on its connection or fails by itself.
+ * @param outnet: outside network.
+ */
+void outnet_network_changed(struct outside_network* outnet);
+
 /** callback for the http comm point of a DNS-over-HTTPS query */
 int outnet_doh_cb(struct comm_point* c, void* arg, int error,
 	struct comm_reply* rep);

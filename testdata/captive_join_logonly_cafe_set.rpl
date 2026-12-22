@@ -1,0 +1,71 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	outbound-msg-retry: 1
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: cafe mode that a command enters while a window of log-only is open ends that window: its join probe is not asked again of the normal upstream, neither the probe that the command dropped nor a retry that was already due on the timer
+
+; 198.51.100.1 is the normal upstream (the root forward), 192.0.2.53 the
+; resolver of the network with the login page.
+; a window of log-only: its probe asks the normal upstream, as any lookup of
+; the normal state, and stays unanswered
+STEP 1 JOIN @LOOPBACK@ 192.0.2.53
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 3 CHECK_JOIN_TIMER on
+; cafe mode by hand: the lookups in flight are dropped, the probe with them.
+; It is not asked again a second later, nothing goes to the normal upstream
+STEP 4 CAPTIVE 60 192.0.2.53
+STEP 5 CHECK_NO_OUT_QUERY
+STEP 6 TIME_PASSES ELAPSE 1.2
+STEP 7 CHECK_NO_OUT_QUERY
+; the window ended with the command, and its timer and retry with it
+STEP 8 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: off after 0 ms, 0 held, 0 probe names, 0 cached; joins 1 open 0 login 0 timeout 0 held 0 probe_answered 0 tunnel_skipped 0
+STEP 9 CHECK_JOIN_TIMER off
+STEP 10 TIME_PASSES ELAPSE 3
+STEP 11 CHECK_NO_OUT_QUERY
+STEP 12 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: off after 0 ms, 0 held, 0 probe names, 0 cached; joins 1 open 0 login 0 timeout 0 held 0 probe_answered 0 tunnel_skipped 0
+STEP 13 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 56 s left, 0 asked, 0 held
+STEP 14 CAPTIVE off
+; a second window: its probe fails, the retry is due in a second; cafe mode
+; by hand comes before it: the retry is not asked
+STEP 15 JOIN @LOOPBACK@ 192.0.2.53
+STEP 16 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 17 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 18 TIME_PASSES ELAPSE 0.5
+STEP 19 CAPTIVE 60 192.0.2.53
+STEP 20 CHECK_JOIN_TIMER off
+STEP 21 TIME_PASSES ELAPSE 0.6
+STEP 22 CHECK_NO_OUT_QUERY
+STEP 23 TIME_PASSES ELAPSE 3
+STEP 24 CHECK_NO_OUT_QUERY
+STEP 25 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: off after 500 ms, 0 held, 0 probe names, 0 cached; joins 2 open 0 login 0 timeout 0 held 0 probe_answered 0 tunnel_skipped 0
+STEP 26 CHECK_CAPTIVE captive: on 192.0.2.53
+SCENARIO_END

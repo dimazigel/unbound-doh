@@ -4353,11 +4353,50 @@ These options are part of the ``server:`` section.
     With *log-only* it logs one line for each new network at verbosity 2
     (``captive-join: join edge (log-only): ...``), that says what the join
     window would do, and counts it (``num.captive.join.edges``).
-    This version only reads and logs: no query is held or dropped, no
-    state changes, no socket is scoped, and cafe mode is never entered;
-    ``yes``, the join window itself, is not built yet and is refused.
+    This version runs a shadow of the join window: it opens a log-only
+    window for the new network, judges every question the clients ask in it
+    (would it answer it, a probe name or a cached name or a local answer, or
+    hold it for ``captive-join-hold`` seconds), counts what it would
+    hold (``num.captive.join.held``, ``num.captive.join.probe_answered``),
+    runs the join probe and closes the window when the network is known (the join
+    probe is answered over DoH, option 114 says unrestricted, a login page,
+    or the hold time is over with no verdict); the log
+    says what it would have done.
+    No query is held or dropped, no state of cafe mode changes, no socket of a
+    client's lookup is scoped and cafe mode is never entered;
+    ``yes``, the join window for real, is not switched on yet and is refused.
+    The one thing that a log-only window does on the network is the join
+    probe: a lookup of the first of the
+    :ref:`captive-join-names<unbound.conf.captive-join-names>` (type A, CD
+    set, not from the cache), asked of the configured upstream servers
+    (the forward or stub zone that covers the name, DoH or not, and never the
+    root servers: with none that covers it no probe is sent and the window
+    runs to its hold time) when the window opens, and once more a second
+    later if it failed (a negative reply is not retried) and the window has
+    time left.
+    The join probe is a question to the upstream servers, and cafe mode sends
+    none to them: while cafe mode that a command entered is on
+    (``unbound-control captive SECS ADDR``, by hand or by a script), a new
+    network opens no log-only window and no join probe is sent (the log says
+    ``captive-join: no window (log-only): cafe mode is on``), and a command
+    that enters cafe mode while a log-only window is open ends that window,
+    with the retry of its probe (``join: last window (log-only) ended: off``).
+    It uses the sockets and connections that any other lookup of the daemon
+    uses: nothing is scoped in log-only, so it is not bound to the interface
+    of the lease, and a connection that was open before the window may carry
+    it.
+    Its verdict is therefore a lower bound for *open*: on a network whose
+    interface has no default route the scoped probe of a real window could be
+    answered where this one runs into the hold time.
+    A probe that fails adds to the backoff of the upstream server in the
+    infra cache, as every failed lookup does, and the end of a log-only window
+    does not clear it (a real window clears it when it opens and when it ends).
     With *no* nothing of this exists: no routing socket, no timer, no
     thread and no allocation.
+    The state of the window is one for all workers, so a build without
+    thread support (the workers are processes) with ``num-threads`` above 1
+    refuses this option in ``unbound-checkconf`` and does not run the
+    window.
     The trigger runs in thread 0, in the event loop.
     A read of the network store is a call to the network configuration
     daemon of the system with no time limit, normally 0.2 to 2.4 ms: a
@@ -4426,6 +4465,50 @@ These options are part of the ``server:`` section.
     A change needs a restart or ``reload``.
 
     Default: 250
+
+
+@@UAHL@unbound.conf@captive-join-hold@@: *<number>*
+    The longest the join window of cafe mode (see :ref:`captive-join<unbound.conf.captive-join>`) waits for a verdict, in seconds (1 to 10).
+    When nothing has said by then whether the new network is open or has a login page, the window ends fail closed: nothing was sent in plain text but probe names, the held questions are asked again by their clients and go to the upstream servers as before, and the network is marked unknown.
+    A change needs a restart or ``reload``.
+
+    Default: 3
+
+
+@@UAHL@unbound.conf@captive-join-cached@@: *<serve or hold>*
+    What the join window does with a name that has a cache entry (an expired one too, with serve-expired: yes).
+    *serve*: it is answered at once, only the names with no cache entry are held.
+    *hold*: it is held like the others, so that a cached answer of the old network is not trusted on a network that is not known yet; every client lookup is then delayed by about its retry interval (about a second) at every join.
+    A cached NXDOMAIN or failure is no answer in the window (as in cafe mode) and is held in both.
+    A change needs a restart or ``reload``.
+
+    Default: ``serve``
+
+
+@@UAHL@unbound.conf@captive-join-names@@: *<name>*
+    A name that the join window lets through (exact match, case-insensitive), a connectivity check host of an operating system or a browser; it can be given up to 32 times.
+    The first name is also the one that the join probe asks of the upstream servers.
+    When none is given, the hosts built into the program are used: captive.apple.com, connectivity-check.ubuntu.com, connectivitycheck.gstatic.com, clients3.google.com, detectportal.firefox.com, nmcheck.gnome.org and www.msftconnecttest.com.
+    Names given here replace them.
+    A name that every application asks (a search engine's home host) widens what leaves in plain text in the window: add none.
+    A change needs a restart or ``reload``.
+
+    Default: the built-in hosts
+
+
+@@UAHL@unbound.conf@captive-join-follow-cname@@: *<yes or no>*
+    With *yes* a separate client question for a CNAME target of an answered probe name is let through the join window too (at most 8 names, those of the answers of this window).
+    A hostile network can choose those names, so it is off.
+    A change needs a restart or ``reload``.
+
+    Default: ``no``
+
+
+@@UAHL@unbound.conf@captive-join-fanout@@: *<yes or no>*
+    Ask all the servers of the lease at once instead of one after the other in the join window.
+    Not built: *yes* is refused. The servers are tried one after the other, in the order that the iterator picks them (not necessarily that of the lease).
+
+    Default: ``no``
 
 
 @@UAHL@unbound.conf@ede-serve-expired@@: *<yes or no>*

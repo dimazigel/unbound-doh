@@ -1,0 +1,32 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: the lease of an interface going away, or a tunnel taking the default route, does not end cafe mode that was entered by hand (only the cafe mode of a login verdict ends)
+STEP 1 JOIN_REAL on
+; cafe mode by hand
+STEP 2 CAPTIVE 600 192.0.2.53
+STEP 3 CHECK_CAPTIVE captive: on 192.0.2.53
+; the lease of an interface is gone
+STEP 4 JOIN_LEAVE @LOOPBACK@
+STEP 5 CHECK_CAPTIVE captive: on 192.0.2.53
+; a tunnel takes the default route (a lease edge, and the plain leave)
+STEP 6 JOIN @LOOPBACK@ 192.0.2.53 default=utun3
+STEP 7 CHECK_CAPTIVE captive: on 192.0.2.53
+STEP 8 JOIN_LEAVE
+STEP 9 CHECK_CAPTIVE captive: on 192.0.2.53
+; 'captive off' still ends it
+STEP 10 CAPTIVE off
+STEP 11 CHECK_CAPTIVE captive: off
+SCENARIO_END

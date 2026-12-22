@@ -1,0 +1,140 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-join-names: probe2.example.com
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: with captive-join-cached serve (the default) a name that has a cache entry is answered at once, also one that is not a probe name; a cached NXDOMAIN is no answer and is held
+STEP 1 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		cached.example.com IN A
+ENTRY_END
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		cached.example.com IN A
+ENTRY_END
+STEP 3 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		cached.example.com IN A
+	SECTION ANSWER
+		cached.example.com. 3600 IN A 203.0.113.30
+ENTRY_END
+STEP 4 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		cached.example.com IN A
+	SECTION ANSWER
+		cached.example.com. 3600 IN A 203.0.113.30
+ENTRY_END
+STEP 5 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		gone.example.com IN A
+ENTRY_END
+STEP 6 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		gone.example.com IN A
+ENTRY_END
+STEP 7 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		gone.example.com IN A
+	SECTION AUTHORITY
+		example.com. 3600 IN SOA ns.example.com. host.example.com. 1 3600 600 86400 3600
+ENTRY_END
+STEP 8 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		gone.example.com IN A
+	SECTION AUTHORITY
+		example.com. 3600 IN SOA ns.example.com. host.example.com. 1 3600 600 86400 3600
+ENTRY_END
+STEP 9 JOIN_REAL on
+STEP 10 JOIN @LOOPBACK@ 192.0.2.53
+STEP 11 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com IN A
+ENTRY_END
+STEP 12 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		probe.example.com IN A
+	SECTION AUTHORITY
+		example.com. 3600 IN SOA ns.example.com. host.example.com. 1 3600 600 86400 3600
+ENTRY_END
+; the cache has it: answered at once, nothing sent
+STEP 13 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		cached.example.com IN A
+ENTRY_END
+STEP 14 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		cached.example.com IN A
+	SECTION ANSWER
+		cached.example.com. 3600 IN A 203.0.113.30
+ENTRY_END
+STEP 15 CHECK_NO_OUT_QUERY
+; a cached NXDOMAIN is no answer in the window: held, no reply
+STEP 16 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		gone.example.com IN A
+ENTRY_END
+STEP 17 CHECK_NO_OUT_QUERY
+STEP 18 CHECK_CAPTIVE_WINDOW detect: join, waiting | interface @LOOPBACK@, join 3.0 s left, servers 192.0.2.53, 1 held, 0 probe names, 1 cached; joins 1 open 0 login 0 timeout 0 held 1 probe_answered 0 tunnel_skipped 0
+STEP 19 JOIN_VERDICT open
+STEP 20 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		gone.example.com IN A
+ENTRY_END
+STEP 21 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		gone.example.com IN A
+	SECTION AUTHORITY
+		example.com. 3600 IN SOA ns.example.com. host.example.com. 1 3600 600 86400 3600
+ENTRY_END
+SCENARIO_END

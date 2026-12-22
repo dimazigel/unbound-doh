@@ -1,0 +1,41 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-join-names: probe2.example.com
+	outbound-msg-retry: 1
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+	forward-first: yes
+server:
+	root-hints:
+TEMPFILE_NAME captive_join_hints.txt
+TEMPFILE_CONTENTS captive_join_hints.txt
+.	3600 IN NS a.root-servers.net.
+a.root-servers.net.	3600 IN A 198.51.100.200
+TEMPFILE_END
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: the join probe goes to the configured upstream and nobody else: with forward-first it does not fall back to iteration from the roots when the upstream is silent, the probe just gets no verdict and the window ends by its hold time
+STEP 1 JOIN_REAL on
+STEP 2 JOIN @LOOPBACK@ 192.0.2.53
+STEP 3 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com IN A
+ENTRY_END
+STEP 4 TIMEOUT
+STEP 5 CHECK_NO_OUT_QUERY
+STEP 6 CHECK_CAPTIVE_WINDOW detect: join, waiting | interface @LOOPBACK@, join 3.0 s left, servers 192.0.2.53, 0 held, 0 probe names, 0 cached; joins 1 open 0 login 0 timeout 0 held 0 probe_answered 0 tunnel_skipped 0
+STEP 7 TIME_PASSES ELAPSE 3
+STEP 8 CHECK_CAPTIVE captive: off
+STEP 9 CHECK_CAPTIVE_WINDOW detect: on, unknown | join: last window ended: timeout, unknown
+SCENARIO_END

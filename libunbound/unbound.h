@@ -961,6 +961,23 @@ struct ub_server_stats {
 	/** the store reads that took 50 ms or longer (the event loop of
 	 * thread 0 waited for them) */
 	long long captive_join_slow_reads;
+	/** the join windows opened, real or log-only (captive-join); the
+	 * others count how they ended and what they did: open (the network
+	 * passes DNS, or option 114 says unrestricted), login (a login page,
+	 * cafe mode), timeout (no verdict, unknown, fails closed), the
+	 * questions held (log-only: that would have been held), and the
+	 * probe-name questions the window let through */
+	long long captive_join_windows;
+	/** windows that ended as open */
+	long long captive_join_open;
+	/** windows that ended as a login page */
+	long long captive_join_login;
+	/** windows that ended with no verdict (unknown) */
+	long long captive_join_timeout;
+	/** questions held (log-only: that would have been held) */
+	long long captive_join_held;
+	/** probe-name questions the window let through */
+	long long captive_join_probe_answered;
 };
 
 /**

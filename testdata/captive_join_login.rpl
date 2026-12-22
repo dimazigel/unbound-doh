@@ -1,0 +1,79 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-join-names: probe2.example.com
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: a login page verdict turns the window into cafe mode (the lookups go to the lease's server, nothing is dropped, the state stays on)
+STEP 1 JOIN_REAL on
+STEP 2 JOIN @LOOPBACK@ 192.0.2.53
+STEP 3 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com IN A
+ENTRY_END
+STEP 4 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		probe.example.com IN A
+	SECTION AUTHORITY
+		example.com. 3600 IN SOA ns.example.com. host.example.com. 1 3600 600 86400 3600
+ENTRY_END
+STEP 5 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example.com IN A
+ENTRY_END
+STEP 6 CHECK_NO_OUT_QUERY
+STEP 7 JOIN_VERDICT login
+STEP 8 CHECK_CAPTIVE captive: on 192.0.2.53
+STEP 9 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, would enter cafe mode after 0 ms, 1 held, 0 probe names, 0 cached; joins 1 open 0 login 1 timeout 0 held 1 probe_answered 0 tunnel_skipped 0
+; the client asks again: cafe mode answers over the lease's server
+STEP 10 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example.com IN A
+ENTRY_END
+STEP 11 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		www.example.com IN A
+ENTRY_END
+STEP 12 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.com IN A
+	SECTION ANSWER
+		www.example.com. 60 IN A 203.0.113.21
+ENTRY_END
+STEP 13 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.com IN A
+	SECTION ANSWER
+		www.example.com. 60 IN A 203.0.113.21
+ENTRY_END
+STEP 14 CHECK_NO_OUT_QUERY
+SCENARIO_END

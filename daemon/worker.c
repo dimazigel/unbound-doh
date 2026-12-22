@@ -100,6 +100,9 @@
 #ifdef HAVE_SYS_TYPES_H
 #  include <sys/types.h>
 #endif
+#ifdef HAVE_NET_IF_H
+#include <net/if.h>
+#endif
 #ifdef HAVE_NETDB_H
 #include <netdb.h>
 #endif
@@ -110,6 +113,90 @@
 
 /** ratelimit for error responses */
 #define ERROR_RATELIMIT 100 /* qps */
+
+/**
+ * The join window (captive-join): whether the message cache has an entry
+ * that answers a name at once, as answer_from_cache would in cafe mode: a
+ * cached NXDOMAIN or failure is no answer, an expired entry is one only
+ * with serve-expired. The look touches the entry in the LRU, as the normal
+ * lookup that follows does.
+ * @param worker: the worker.
+ * @param qinfo: the question.
+ * @param flags: the flags of the query.
+ * @return 1 if the cache has it.
+ */
+static int
+worker_join_cached(struct worker* worker, struct query_info* qinfo,
+	uint16_t flags)
+{
+	hashvalue_type h = query_info_hash(qinfo, flags);
+	struct lruhash_entry* e = slabhash_lookup(worker->env.msg_cache, h,
+		qinfo, 0);
+	struct reply_info* rep;
+	int rc, ok;
+	if(!e)
+		return 0;
+	rep = (struct reply_info*)e->data;
+	rc = FLAGS_GET_RCODE(rep->flags);
+	ok = rc != LDNS_RCODE_NXDOMAIN && rc != LDNS_RCODE_SERVFAIL &&
+		(!TTL_IS_EXPIRED(rep->ttl, *worker->env.now) ||
+		(worker->env.cfg->serve_expired &&
+		reply_info_can_answer_expired(rep, *worker->env.now)));
+	lock_rw_unlock(&e->lock);
+	return ok;
+}
+
+/**
+ * The gate of the join window (captive-join) for a client's question, after
+ * the local answers (adblock, local zones, access control) and before the
+ * cache refresher counts it and the cache answers it. In a window only the
+ * probe names go on to the captive resolver; with captive-join-cached serve a
+ * name that has a cache entry is answered at once, any other name is held:
+ * dropped, no reply, the client asks again (nothing is parked). A shadow
+ * window (log-only) judges and counts, and lets everything go on.
+ * @param worker: the worker.
+ * @param qinfo: the question.
+ * @param flags: the flags of the query.
+ * @return 1 if the question is dropped, 0 to go on.
+ */
+static int
+worker_join_gate(struct worker* worker, struct query_info* qinfo,
+	uint16_t flags)
+{
+	struct captive_gate_result r;
+	unsigned int ng = captive_net_gen(worker->env.captive);
+	if(ng != worker->join_net_gen) {
+		/* a new network since this worker last looked (the thread
+		 * that handled the edge closed its own idle connections
+		 * then): its idle upstream connections are no path in it */
+		worker->join_net_gen = ng;
+		outnet_network_changed(worker->back);
+	}
+	captive_join_gate(worker->env.captive, *worker->env.now, qinfo->qname,
+		qinfo->qname_len, &r);
+	if(r.kind == cgk_none)
+		return 0;
+	if(r.kind == cgk_probe) {
+		captive_join_note(worker->env.captive, cjn_probe);
+		if(verbosity >= VERB_ALGO)
+			log_nametypeclass(VERB_ALGO, r.shadow?
+				"captive-join: a probe name, would go on":
+				"captive-join: a probe name goes on",
+				qinfo->qname, qinfo->qtype, qinfo->qclass);
+		return 0;
+	}
+	if(r.kind == cgk_serve && worker_join_cached(worker, qinfo, flags)) {
+		captive_join_note(worker->env.captive, cjn_served);
+		return 0;
+	}
+	captive_join_note(worker->env.captive, cjn_held);
+	if(verbosity >= VERB_ALGO)
+		log_nametypeclass(VERB_ALGO, r.shadow?
+			"captive-join: would hold (log-only)":
+			"captive-join: held, no reply",
+			qinfo->qname, qinfo->qtype, qinfo->qclass);
+	return !r.shadow;
+}
 
 /** Report on memory usage by this thread and global */
 static void
@@ -2114,6 +2201,15 @@ worker_handle_request(struct comm_point* c, void* arg, int error,
 	 * No need to actually copy the contents as they shouldn't change.
 	 * Used while prefetching and subnet is enabled. */
 	original_edns_list = edns.opt_list_in;
+	/* the join window (captive-join): a branch on a flag of this worker
+	 * when the option is no. Only a question that may recurse can leak */
+	if(worker->join_gate && LDNS_RD_WIRE(sldns_buffer_begin(c->buffer)) &&
+		worker_join_gate(worker, &qinfo,
+		sldns_buffer_read_u16_at(c->buffer, 2))) {
+		comm_point_drop_reply(repinfo);
+		regional_free_all(worker->scratchpad);
+		return 0;
+	}
 lookup_cache:
 	/* Lookup the cache.  In case we chase an intermediate CNAME chain
 	 * this is a two-pass operation, and lookup_qinfo is different for
@@ -2554,6 +2650,10 @@ worker_captive_unsuitable(struct worker* worker, struct captive_args* a,
 	return 1;
 }
 
+static void worker_join_closed(struct worker* worker,
+	const struct captive_window_end* e);
+static void worker_join_rearm(struct worker* worker);
+
 int worker_captive_set(struct worker* worker, struct captive_args* a,
 	char* err, size_t errlen)
 {
@@ -2561,6 +2661,7 @@ int worker_captive_set(struct worker* worker, struct captive_args* a,
 	enum captive_change ch;
 	const char* m;
 	char buf[512];
+	int window;
 	if(!worker->env.captive) {
 		snprintf(err, errlen, "error: no cafe mode state");
 		return 0;
@@ -2577,7 +2678,22 @@ int worker_captive_set(struct worker* worker, struct captive_args* a,
 	if(worker->env.cache_refresh)
 		cache_refresh_hold(worker->env.cache_refresh, now + a->secs,
 			now);
+	window = captive_join_next_ms(worker->env.captive) >= 0;
 	ch = captive_set(worker->env.captive, a, now);
+	/* the command ended an open join window, the one of log-only too: the
+	 * retry of its join probe goes with it. In cafe mode nothing is sent
+	 * to the normal upstreams, and the join probe asks them. The request
+	 * list, and a probe that is under way with it, goes only when cafe
+	 * mode is entered (its callback finds no window then and asks for no
+	 * retry). When the state was on already (a real window is, the
+	 * addresses are replaced) the probe lives on: the iterator sends
+	 * nothing more for it (iter_captive_fits) */
+	worker->join_retry_seq = 0;
+	worker_join_rearm(worker);
+	if(window)
+		verbose(VERB_OPS, "captive-join: window closed%s: cafe mode "
+			"was set by a command", captive_join_is_real(
+			worker->env.captive) ? "" : " (log-only)");
 	if(ch == captive_entered)
 		mesh_delete_all(worker->env.mesh);
 	captive_status(worker->env.captive, now, buf, sizeof(buf));
@@ -2588,19 +2704,57 @@ int worker_captive_set(struct worker* worker, struct captive_args* a,
 	return 1;
 }
 
+/** captive off ended an open join window: the log has a line for it, as
+ * for every other end of a window (the counts of the window are in the
+ * status, join: last window ended: off) */
+static void
+worker_join_off_log(struct worker* worker)
+{
+	verbose(VERB_OPS, "captive-join: window closed%s: captive off",
+		captive_join_is_real(worker->env.captive) ? "" :
+		" (log-only)");
+}
+
 int worker_captive_off(struct worker* worker)
 {
 	time_t now = *worker->env.now;
-	if(!worker->env.captive ||
-		!captive_active(worker->env.captive, now, NULL)) {
+	int window;
+	if(!worker->env.captive)
+		return 0;
+	if(!captive_active(worker->env.captive, now, NULL)) {
+		struct captive_window_end e;
 		/* off, or its lease ran out: nothing is dropped or
-		 * cleared; a lapsed state is marked off */
-		if(worker->env.captive)
-			(void)captive_leave(worker->env.captive, now);
+		 * cleared; a lapsed state is marked off. A real join window
+		 * can be past its deadline and still open, when the timer of
+		 * worker 0 is late: it ends as its timer would have ended it
+		 * (no verdict, with its cleanup), not silently */
+		if(captive_join_expire(worker->env.captive, now, &e, NULL))
+			worker_join_closed(worker, &e);
+		/* read after that: a window that ended there has its line */
+		window = captive_join_next_ms(worker->env.captive) >= 0;
+		(void)captive_leave(worker->env.captive, now);
+		if(window)
+			worker_join_off_log(worker);
+		/* a window of log-only that was open ended here: the retry
+		 * of its join probe goes with it, and the timer of the
+		 * window is not left set */
+		worker->join_retry_seq = 0;
+		worker_join_rearm(worker);
 		return 0;
 	}
-	mesh_delete_all(worker->env.mesh);
+	/* the state ends first, and an open join window and the retry of its
+	 * join probe with it; the request list goes after that. The join
+	 * probe is dropped with the list and its callback is called: it
+	 * finds no window, so it asks for no retry (in the other order it
+	 * found its window open and set a retry for a window that the
+	 * next line ended) */
+	window = captive_join_next_ms(worker->env.captive) >= 0;
 	(void)captive_leave(worker->env.captive, now);
+	worker->join_retry_seq = 0;
+	worker_join_rearm(worker);
+	if(window)
+		worker_join_off_log(worker);
+	mesh_delete_all(worker->env.mesh);
 	slabhash_clear(worker->env.infra_cache->hosts);
 	/* a lookup that validated with a held DNSKEY or DS fetch stored a
 	 * bad key and a bogus answer, for val-bogus-ttl; as flush_bogus,
@@ -2614,6 +2768,640 @@ int worker_captive_off(struct worker* worker)
 	}
 	verbose(VERB_OPS, "captive: left");
 	return 1;
+}
+
+/* ---- the join window (captive-join): worker 0 ---- */
+
+/** the argument of the join probe's callback: on the heap, freed by the
+ * callback once (it is called once, also with SERVFAIL when the mesh is
+ * cleared). Its number is the window it began for: the answer of an older
+ * window's probe is no verdict of this one. */
+struct join_probe_arg {
+	/** the worker */
+	struct worker* worker;
+	/** the window */
+	unsigned int seq;
+	/** this is the retry: there is no other */
+	int retried;
+};
+
+/** when the join probe got no answer, it is asked once more after this long
+ * (ms), if the window still has at least JOIN_PROBE_RETRY_ROOM_MS after it:
+ * the hold time of 3 s covers one retry of the probe */
+#define JOIN_PROBE_RETRY_MS 1000
+/** the least time a retry of the join probe is given to answer, ms */
+#define JOIN_PROBE_RETRY_ROOM_MS 500
+
+/** the timer of the window's hold time: set to when it is over, or off */
+static void
+worker_join_rearm(struct worker* worker)
+{
+	struct timeval tv;
+	long long ms;
+	if(!worker->captive_join_timer || !worker->env.captive)
+		return;
+	if(worker->join_timer_stalled) {
+		/* tests only: the thread is late */
+		if(comm_timer_is_set(worker->captive_join_timer))
+			comm_timer_disable(worker->captive_join_timer);
+		return;
+	}
+	ms = captive_join_next_ms(worker->env.captive);
+	if(worker->join_retry_seq != 0) {
+		/* the retry of the join probe is due before the hold time ends */
+		long long r = worker->join_retry_ms - captive_join_now_ms();
+		if(r < 0)
+			r = 0;
+		if(ms < 0 || r < ms)
+			ms = r;
+	}
+	if(ms < 0) {
+		if(comm_timer_is_set(worker->captive_join_timer))
+			comm_timer_disable(worker->captive_join_timer);
+		return;
+	}
+	if(ms < 1)
+		ms = 1;
+#ifndef S_SPLINT_S
+	tv.tv_sec = (time_t)(ms / 1000);
+	tv.tv_usec = (int)((ms % 1000) * 1000);
+#endif
+	comm_timer_set(worker->captive_join_timer, &tv);
+}
+
+/** the words of how a window ended */
+static const char*
+worker_join_end_word(const struct captive_window_end* e, int hold_secs,
+	char* buf, size_t len)
+{
+	if(e->login)
+		return e->shadow ? "a login page, would enter cafe mode" :
+			"a login page, cafe mode";
+	switch(e->why) {
+	case cje_open:
+		return e->shadow ? "the network is open, would go on as "
+			"normal (a connection opened before the window may "
+			"have carried the probe)" : "the network is open";
+	case cje_timeout:
+		/* a shadow window asks its probe the normal way, not scoped
+		 * to the interface (nothing is scoped in log-only): on a
+		 * network whose interface has no default route a real
+		 * window's scoped probe could have been answered */
+		snprintf(buf, len, "no verdict in %d s, unknown, %sfail "
+			"closed%s", hold_secs, e->shadow ? "would " : "",
+			e->shadow ? " (the probe was not scoped to the "
+			"interface: a lower bound for open)" : "");
+		return buf;
+	case cje_link_lost: return "the link or the lease is gone";
+	case cje_tunnel: return "a tunnel holds the default route";
+	case cje_off: return "captive off";
+	case cje_replaced: return "a new network";
+	default: break;
+	}
+	return "the network is open";
+}
+
+/** a window ended: say how, and for a real one that went back to normal
+ * undo what it held: the infra cache (the DoH servers were backed off while
+ * the interface had no route), the bad keys of a held fetch, the cache
+ * refresher */
+static void
+worker_join_closed(struct worker* worker, const struct captive_window_end* e)
+{
+	time_t now = *worker->env.now;
+	char w[192];
+	/* the retry of the join probe ends with the window; an answer that
+	 * comes later is no verdict (its number is not the open one's) */
+	worker->join_retry_seq = 0;
+	verbose(VERB_OPS, "captive-join: window closed%s: %s after %lld ms; "
+		"%s %u questions, %s %u probe-name questions through, %s "
+		"%u from the cache%s",
+		e->shadow ? " (log-only)" : "",
+		worker_join_end_word(e, worker->env.cfg->captive_join_hold, w,
+		sizeof(w)), e->ms, e->shadow ? "would have held" : "held",
+		(unsigned)e->held, e->shadow ? "would have let" : "let",
+		(unsigned)e->answered, e->shadow ? "would have answered" :
+		"answered", (unsigned)e->served,
+		e->shadow ? "; nothing was held or changed" : "");
+	if(e->shadow || e->login)
+		return;
+	slabhash_clear(worker->env.infra_cache->hosts);
+	worker_flush_bogus(worker, 0, NULL, NULL, NULL);
+	if(worker->env.cache_refresh) {
+		cache_refresh_hold(worker->env.cache_refresh, 0, now);
+		(void)cache_refresh_servers_flushed(worker->env.cache_refresh,
+			now);
+		worker_cache_refresh_kick(worker);
+	}
+}
+
+/** end the open window (seq 0), or the one of this number: a verdict
+ * @return 1 if one ended */
+static int
+worker_join_end(struct worker* worker, unsigned int seq,
+	enum captive_join_end why)
+{
+	struct captive_window_end e;
+	if(!worker->env.captive || !captive_join_end(worker->env.captive,
+		*worker->env.now, seq, why, &e))
+		return 0;
+	worker_join_closed(worker, &e);
+	worker_join_rearm(worker);
+	return 1;
+}
+
+/** a login verdict: cafe mode with the same generation, nothing dropped */
+static int
+worker_join_login(struct worker* worker, unsigned int seq)
+{
+	struct captive_window_end e;
+	time_t now = *worker->env.now;
+	if(!worker->env.captive || !captive_join_to_cafe(worker->env.captive,
+		now, seq, &e))
+		return 0;
+	/* the refresher's hold goes on for the lease of cafe mode */
+	if(!e.shadow && worker->env.cache_refresh)
+		cache_refresh_hold(worker->env.cache_refresh,
+			now + CAPTIVE_LOGIN_SECS, now);
+	worker_join_closed(worker, &e);
+	worker_join_rearm(worker);
+	return 1;
+}
+
+/** the join probe of the window of this number got no answer: ask once more
+ * soon, if the window is still open and has the time (a network that is
+ * not ready in its first second, a server that failed at once). The retry
+ * is due on the hold timer; it ends with the window
+ * @param worker: worker 0.
+ * @param seq: the window. */
+static void
+worker_join_probe_retry(struct worker* worker, unsigned int seq)
+{
+	long long left;
+	if(!worker->captive_join_timer || !worker->env.captive)
+		return;
+	left = captive_join_seq_left_ms(worker->env.captive, seq);
+	if(left < 0)
+		return; /* that window is over */
+	if(left < JOIN_PROBE_RETRY_MS + JOIN_PROBE_RETRY_ROOM_MS) {
+		verbose(VERB_ALGO, "captive-join: the join probe got no "
+			"answer, no time for a retry");
+		return;
+	}
+	worker->join_retry_seq = seq;
+	worker->join_retry_ms = captive_join_now_ms() + JOIN_PROBE_RETRY_MS;
+	worker->join_retries_set++;
+	worker_join_rearm(worker);
+	verbose(VERB_ALGO, "captive-join: the join probe got no answer, "
+		"asking again in %d ms", JOIN_PROBE_RETRY_MS);
+}
+
+void
+worker_captive_join_probe_cb(void* arg, int rcode, sldns_buffer* buf,
+	enum sec_status ATTR_UNUSED(sec), char* ATTR_UNUSED(why_bogus),
+	int ATTR_UNUSED(was_ratelimited))
+{
+	struct join_probe_arg* pa = (struct join_probe_arg*)arg;
+	struct worker* worker = pa->worker;
+	unsigned int seq = pa->seq;
+	int retried = pa->retried;
+	free(pa);
+	/* SERVFAIL with no message is also what the mesh calls when it is
+	 * cleared (a new window, captive off, the end of the daemon): no
+	 * verdict. An answer is a positive one: NXDOMAIN, an error or no
+	 * answer is no sign that the network passes DNS */
+	if(rcode != LDNS_RCODE_NOERROR || !buf ||
+		sldns_buffer_limit(buf) < LDNS_HEADER_SIZE ||
+		LDNS_RCODE_WIRE(sldns_buffer_begin(buf)) != LDNS_RCODE_NOERROR
+		|| LDNS_ANCOUNT(sldns_buffer_begin(buf)) == 0) {
+		/* a reply that says there is no such name (NXDOMAIN, or no
+		 * data) is the network's answer, not a failure: asking
+		 * again would give the same one, so there is no retry */
+		int negative = (rcode == LDNS_RCODE_NOERROR && buf &&
+			sldns_buffer_limit(buf) >=
+			LDNS_HEADER_SIZE && (LDNS_RCODE_WIRE(
+			sldns_buffer_begin(buf)) == LDNS_RCODE_NXDOMAIN ||
+			(LDNS_RCODE_WIRE(sldns_buffer_begin(buf)) ==
+			LDNS_RCODE_NOERROR &&
+			LDNS_ANCOUNT(sldns_buffer_begin(buf)) == 0)));
+		verbose(VERB_ALGO, "captive-join: the join probe got no "
+			"answer (no verdict)%s", negative ? ", a negative "
+			"reply" : retried ? ", the retry too":"");
+		if(!retried && !negative)
+			worker_join_probe_retry(worker, seq);
+		return;
+	}
+	verbose(VERB_ALGO, "captive-join: the join probe was answered");
+	(void)worker_join_end(worker, seq, cje_doh);
+}
+
+/** whether a configured upstream covers the name: a forward zone or a stub
+ * zone (not the root hints: the root servers are no configured upstream).
+ * Without one the iterator would take the delegation from the root hints
+ * and walk the name down from the root servers in plain DNS, which the join
+ * probe must not do on a network that is not known yet.
+ * @param worker: the worker.
+ * @param name: the probe name, wire format.
+ * @return 1 if a forward or a stub zone covers the name. */
+static int
+worker_join_probe_covered(struct worker* worker, uint8_t* name)
+{
+	int covered = 0;
+	if(worker->env.fwds) {
+		lock_rw_rdlock(&worker->env.fwds->lock);
+		covered = forwards_lookup(worker->env.fwds, name,
+			LDNS_RR_CLASS_IN, 1) != NULL;
+		lock_rw_unlock(&worker->env.fwds->lock);
+	}
+	if(!covered && worker->env.hints) {
+		lock_rw_rdlock(&worker->env.hints->lock);
+		covered = hints_lookup_stub(worker->env.hints, name,
+			LDNS_RR_CLASS_IN, NULL, 1) != NULL;
+		lock_rw_unlock(&worker->env.hints->lock);
+	}
+	return covered;
+}
+
+/** whether cafe mode that is not a join window's own is on: one that a
+ * command entered (by hand, or a guard), or that a login verdict left. In
+ * it nothing is sent to the normal upstreams, and the join probe asks
+ * them. The state of an open real window (join) is its own. A window of
+ * log-only changes no state, so a state that is on next to it is never
+ * its own. This is asked before a probe is started; a probe that is under
+ * way when its window becomes cafe mode is stopped by the iterator at its
+ * next send (iter_captive_fits).
+ * @param worker: the worker.
+ * @return 1 if cafe mode is on. */
+static int
+worker_join_cafe_on(struct worker* worker)
+{
+	int mode = captive_mode_normal;
+	return captive_current(worker->env.captive, *worker->env.now, NULL,
+		&mode) && mode != captive_mode_join;
+}
+
+/** the join probe of a window: a lookup of the first probe
+ * name, type A, CD set, no cache lookup, through the configured upstreams
+ * (a forward or stub zone that covers the name, DoH or not) and nobody
+ * else: join_probe makes the iterator send it in the normal state and in
+ * the join state, and never fall back to plain iteration. Without a
+ * forward or stub zone for the name no probe is sent, the window runs to
+ * its hold time. In cafe mode that is not the window's own no probe is
+ * started here (the first one and the retry both start here), and the
+ * iterator sends nothing more for one that is under way. It is the last
+ * call of a window's start: the callback may run at once (an error) */
+static void
+worker_join_probe_start(struct worker* worker, unsigned int seq, int retried)
+{
+	uint8_t name[CAPTIVE_NAME_MAX];
+	size_t len = sizeof(name);
+	struct query_info qinfo;
+	struct edns_data edns;
+	struct join_probe_arg* pa;
+	sldns_buffer* buf = worker->env.scratch_buffer;
+	if(worker_join_cafe_on(worker)) {
+		/* the edge opens no window of log-only in cafe mode and a
+		 * command that enters it ends the window, so this is a
+		 * guard: no probe is started in cafe mode. One that was
+		 * started before is the iterator's (iter_captive_fits) */
+		verbose(VERB_OPS, "captive-join: cafe mode is on, no join "
+			"probe is sent");
+		return;
+	}
+	if(!captive_join_probe_name(worker->env.captive, name, &len))
+		return;
+	if(!worker_join_probe_covered(worker, name)) {
+		log_info("captive-join: no forward or stub zone covers the "
+			"join probe name, no join probe");
+		return;
+	}
+	pa = (struct join_probe_arg*)malloc(sizeof(*pa));
+	if(!pa) {
+		log_err("captive-join: out of memory, no join probe");
+		return;
+	}
+	pa->worker = worker;
+	pa->seq = seq;
+	pa->retried = retried;
+	memset(&qinfo, 0, sizeof(qinfo));
+	qinfo.qname = name;
+	qinfo.qname_len = len;
+	qinfo.qtype = LDNS_RR_TYPE_A;
+	qinfo.qclass = LDNS_RR_CLASS_IN;
+	memset(&edns, 0, sizeof(edns));
+	edns.edns_present = 1;
+	edns.udp_size = sldns_buffer_capacity(buf) < 65535 ?
+		(uint16_t)sldns_buffer_capacity(buf) : 65535;
+	if(!mesh_new_join_probe(worker->env.mesh, &qinfo, BIT_RD|BIT_CD, &edns,
+		buf, worker_captive_join_probe_cb, pa)) {
+		/* the callback was not registered */
+		free(pa);
+		log_err("captive-join: could not start the join probe");
+		return;
+	}
+	if(verbosity >= VERB_ALGO)
+		log_nametypeclass(VERB_ALGO, "captive-join: join probe",
+			name, qinfo.qtype, qinfo.qclass);
+}
+
+void
+worker_captive_join_timer_cb(void* arg)
+{
+	struct worker* worker = (struct worker*)arg;
+	struct captive_window_end e;
+	if(!worker->env.captive)
+		return;
+	if(captive_join_expire(worker->env.captive, *worker->env.now, &e,
+		NULL))
+		worker_join_closed(worker, &e);
+	if(worker->join_retry_seq != 0 &&
+		captive_join_now_ms() >= worker->join_retry_ms) {
+		/* the retry of the join probe is due: if its window is still
+		 * the open one (a close or a new window clears or replaces
+		 * it), ask once more, as the first time */
+		unsigned int seq = worker->join_retry_seq;
+		worker->join_retry_seq = 0;
+		if(captive_join_seq_left_ms(worker->env.captive, seq) >= 0)
+			worker_join_probe_start(worker, seq, 1);
+	}
+	worker_join_rearm(worker);
+}
+
+/** the servers of a lease as a line of words */
+static void
+worker_join_servers_text(const struct captive_join_info* info, char* buf,
+	size_t len)
+{
+	int i;
+	size_t n = 0;
+	buf[0] = 0;
+	for(i=0; i<info->lease.num_servers && n < len; i++)
+		n += (size_t)snprintf(buf+n, len-n, "%s%s", i?" ":"",
+			info->lease.servers[i]);
+}
+
+/** the link of an interface is gone, or a tunnel took the default route
+ * (rule J8), after the open window ended: the unknown network is
+ * forgotten, and cafe mode that the login verdict of a real window entered
+ * (the window is closed then) ends as 'captive off': its scoped sends go
+ * to a vanished interface, or around a tunnel. Cafe mode set by a command,
+ * and a log-only run, are left alone
+ * @param ifname: the interface, or NULL for a tunnel edge. */
+static void
+worker_join_forget(struct worker* worker, const char* ifname)
+{
+	if(!captive_join_forget(worker->env.captive, *worker->env.now,
+		ifname))
+		return;
+	verbose(VERB_OPS, "captive-join: %s, cafe mode ends", ifname ?
+		"the link is gone" : "a tunnel holds the default route");
+	(void)worker_captive_off(worker);
+}
+
+/** a tunnel took the default route (rule J8): an open window ends, cafe
+ * mode that a login verdict entered ends, an unknown network is forgotten */
+static void
+worker_join_tunnel(struct worker* worker)
+{
+	(void)worker_join_end(worker, 0, cje_tunnel);
+	worker_join_forget(worker, NULL);
+}
+
+/** the edge of the join trigger: a new network on an interface, a lease
+ * open the window, real or shadow. Runs in worker 0 */
+static void
+worker_join_edge_cb(void* arg, const struct captive_join_info* info,
+	enum captive_join_verdict v)
+{
+	struct worker* worker = (struct worker*)arg;
+	struct captive* c = worker->env.captive;
+	time_t now = *worker->env.now;
+	int real, i, page = 0, unrestricted = 0;
+	unsigned int seq;
+	char uri[CAPTIVE_JOIN_OPT114_MAX+1], servers[256];
+	const char* mod;
+	if(!c)
+		return;
+	real = captive_join_is_real(c);
+	if(v == cjv_tunnel) {
+		/* a tunnel holds the default route: no join (the
+		 * trigger counted it); a window that is open ends */
+		verbose(VERB_OPS, "captive-join: no window%s: a tunnel holds "
+			"the default route", real ? "" : " (log-only)");
+		worker_join_tunnel(worker);
+		return;
+	}
+	if(v == cjv_secondary) {
+		/* no join for a second interface: only the interface of
+		 * the default route has a window */
+		verbose(VERB_OPS, "captive-join: no window%s: the default "
+			"route leaves through another interface",
+			real ? "" : " (log-only)");
+		return;
+	}
+	switch(captive_opt114_parse(info->lease.opt114, info->lease.opt114_len,
+		uri, sizeof(uri))) {
+	case cjo_unrestricted: unrestricted = 1; break;
+	case cjo_uri: page = 1; break;
+	default: break;
+	}
+	worker_join_servers_text(info, servers, sizeof(servers));
+	if(!real) {
+		/* the shadow window: judges, counts and logs; no state of
+		 * cafe mode changes, nothing is dropped, held or scoped */
+		if(worker_join_cafe_on(worker)) {
+			/* its only way to a verdict is the join probe, which
+			 * asks the normal upstreams: not in cafe mode. A
+			 * window without it would only run to its hold time
+			 * and count as one that timed out */
+			verbose(VERB_OPS, "captive-join: no window (log-only): "
+				"cafe mode is on, the join probe would ask the "
+				"normal upstreams");
+			return;
+		}
+		seq = captive_join_shadow_open(c, info->lease.ifname, servers,
+			page);
+		if(seq == 0)
+			return;
+		worker->join_retry_seq = 0; /* of the window that was replaced */
+		verbose(VERB_OPS, "captive-join: window opened (log-only): "
+			"interface %s, would hold all but the probe names for "
+			"%d s, nothing is held or changed; the join probe asks "
+			"the upstream servers the normal way, not scoped to the "
+			"interface%s",
+			info->lease.ifname[0]?info->lease.ifname:"unknown",
+			worker->env.cfg->captive_join_hold, page ? "; option "
+			"114 gave a URI: a page verdict would be required" :
+			"");
+		if(unrestricted)
+			(void)worker_join_end(worker, seq, cje_open);
+		else {
+			worker_join_rearm(worker);
+			worker_join_probe_start(worker, seq, 0);
+		}
+		return;
+	}
+	/* the real window */
+	if((mod = captive_unsupported_module(&worker->env.mesh->mods))) {
+		verbose(VERB_OPS, "captive-join: no window: the %s module is "
+			"not supported", mod);
+		return;
+	}
+	{
+		struct captive_args a;
+		memset(&a, 0, sizeof(a));
+		a.ifindex = info->lease.ifindex;
+		snprintf(a.ifname, sizeof(a.ifname), "%s", info->lease.ifname);
+#ifdef HAVE_IF_NAMETOINDEX
+		if(a.ifindex == 0 && a.ifname[0])
+			a.ifindex = if_nametoindex(a.ifname);
+#endif
+		for(i=0; i<info->lease.num_servers; i++) {
+			struct captive_args one;
+			char err[160];
+			memset(&one, 0, sizeof(one));
+			one.ifindex = a.ifindex;
+			if(!captive_args_add_server(&one,
+				info->lease.servers[i]))
+				continue;
+			if(!worker_captive_unsuitable(worker, &one, err,
+				sizeof(err))) {
+				verbose(VERB_OPS, "captive-join: server %s "
+					"left out: %s",
+					info->lease.servers[i], err);
+				continue;
+			}
+			(void)captive_args_add_server(&a,
+				info->lease.servers[i]);
+		}
+		/* the hold first: the refreshes in flight are released as
+		 * aborted before the request list goes */
+		if(worker->env.cache_refresh)
+			cache_refresh_hold(worker->env.cache_refresh,
+				now + worker->env.cfg->captive_join_hold + 1,
+				now);
+		seq = captive_join_enter(c, &a, now, page);
+		worker->join_retry_seq = 0; /* of the window that was replaced */
+		/* the lookups in flight belong to the old network */
+		mesh_delete_all(worker->env.mesh);
+		/* the DoH servers may be in backoff from the time the
+		 * interface had no route: that is no sign about this
+		 * network, and the join probe would fail on it (the end of
+		 * the window clears the cache too) */
+		slabhash_clear(worker->env.infra_cache->hosts);
+		/* a pooled connection to the old network's servers is no
+		 * path in the new one (the scoped sends use none) */
+		worker->join_net_gen = captive_net_gen(c);
+		outnet_network_changed(worker->back);
+		verbose(VERB_OPS, "captive-join: window opened: interface %s, "
+			"servers %s, all but the probe names held for %d s%s",
+			a.ifname[0]?a.ifname:"unknown", servers[0]?servers:
+			"none", worker->env.cfg->captive_join_hold, page ?
+			"; option 114 gave a URI: a page verdict is required, "
+			"the window ends at the hold time" : "");
+	}
+	if(unrestricted) {
+		verbose(VERB_OPS, "captive-join: option 114 says the network "
+			"is not captive");
+		(void)worker_join_end(worker, seq, cje_open);
+		return;
+	}
+	worker_join_rearm(worker);
+	worker_join_probe_start(worker, seq, 0);
+}
+
+/** the lease of an interface is gone: its window ends */
+static void
+worker_join_leave_cb(void* arg, const char* ifname)
+{
+	struct worker* worker = (struct worker*)arg;
+	if(!worker->env.captive)
+		return;
+	if(captive_join_window_on(worker->env.captive, ifname)) {
+		verbose(VERB_OPS, "captive-join: %s left, the window ends",
+			ifname);
+		(void)worker_join_end(worker, 0, cje_link_lost);
+	}
+	worker_join_forget(worker, ifname);
+}
+
+void
+worker_captive_join_status(struct worker* worker, char* buf, size_t len)
+{
+	buf[0] = 0;
+	if(!worker->env.captive || !worker->captive_trigger)
+		return;
+	captive_join_status(worker->env.captive, *worker->env.now, buf, len);
+}
+
+int
+worker_captive_join_verdict(struct worker* worker, const char* word,
+	char* err, size_t errlen)
+{
+	if(!worker->env.captive || !worker->captive_trigger) {
+		snprintf(err, errlen, "error: captive-join is not on");
+		return 0;
+	}
+	if(strcmp(word, "doh") == 0)
+		return worker_join_end(worker, 0, cje_doh);
+	if(strcmp(word, "open") == 0)
+		return worker_join_end(worker, 0, cje_open);
+	if(strcmp(word, "login") == 0)
+		return worker_join_login(worker, 0);
+	if(strcmp(word, "timeout") == 0)
+		return worker_join_end(worker, 0, cje_timeout);
+	if(strcmp(word, "none") == 0) {
+		/* no verdict: the page says nothing yet, the window goes on */
+		verbose(VERB_ALGO, "captive-join: no verdict");
+		return 0;
+	}
+	snprintf(err, errlen, "error: unknown verdict %s", word);
+	return 0;
+}
+
+void
+worker_captive_join_test_real(struct worker* worker, int real)
+{
+	if(!worker->env.captive)
+		return;
+	worker->env.cfg->captive_join = real ? CFG_CAPTIVE_JOIN_YES :
+		CFG_CAPTIVE_JOIN_LOGONLY;
+	captive_join_configure(worker->env.captive, worker->env.cfg);
+}
+
+void
+worker_captive_join_test_timer(struct worker* worker, int on)
+{
+	if(!worker->env.captive || !worker->captive_join_timer)
+		return;
+	worker->join_timer_stalled = !on;
+	worker_join_rearm(worker);
+}
+
+int
+worker_captive_join_test_timer_set(struct worker* worker)
+{
+	return worker->captive_join_timer &&
+		comm_timer_is_set(worker->captive_join_timer);
+}
+
+unsigned int
+worker_captive_join_test_retries(struct worker* worker)
+{
+	return worker->join_retries_set;
+}
+
+void
+worker_captive_join_test_leave(struct worker* worker, const char* ifname)
+{
+	if(!worker->env.captive)
+		return;
+	if(ifname)
+		worker_join_leave_cb(worker, ifname);
+	else {
+		/* a tunnel took the default route */
+		worker_join_tunnel(worker);
+	}
 }
 
 /** set the timer of the join trigger to the next thing it has to do, or
@@ -2714,6 +3502,15 @@ worker_captive_trigger_start(struct worker* worker)
 		return;
 	}
 	worker->captive_route_fd = -1;
+	/* the join window's hold timer, with the hooks of the trigger. A
+	 * timer that cannot be made leaves the window to the monotonic
+	 * deadline of the gate (a real one) */
+	worker->captive_join_timer = comm_timer_create(worker->base,
+		worker_captive_join_timer_cb, worker);
+	if(!worker->captive_join_timer)
+		log_err("captive-join: could not create the window's timer");
+	captive_trigger_set_hooks(worker->captive_trigger,
+		worker_join_edge_cb, worker_join_leave_cb, worker);
 	if(mode == CFG_CAPTIVE_TRIG_ROUTE) {
 		worker->captive_route_fd = captive_sys_route_open();
 		if(worker->captive_route_fd != -1) {
@@ -2761,6 +3558,10 @@ worker_captive_trigger_stop(struct worker* worker)
 	if(worker->captive_timer) {
 		comm_timer_delete(worker->captive_timer);
 		worker->captive_timer = NULL;
+	}
+	if(worker->captive_join_timer) {
+		comm_timer_delete(worker->captive_join_timer);
+		worker->captive_join_timer = NULL;
 	}
 	captive_trigger_delete(worker->captive_trigger);
 	worker->captive_trigger = NULL;
@@ -3064,8 +3865,20 @@ worker_init(struct worker* worker, struct config_file *cfg,
 	/* the join trigger of cafe mode (captive-join): worker 0 only, and
 	 * nothing at all while it is off */
 	worker->captive_route_fd = -1;
-	if(worker->thread_num == 0 &&
-		cfg->captive_join != CFG_CAPTIVE_JOIN_NO)
+	worker->join_gate = worker->env.captive &&
+		cfg->captive_join != CFG_CAPTIVE_JOIN_NO;
+#ifdef THREADS_DISABLED
+	if(worker->join_gate && worker->daemon->num > 1) {
+		/* a state in one process does not reach the others: no
+		 * window, no gate (as for unbound-control captive) */
+		if(worker->thread_num == 0)
+			log_err("captive-join: needs threads: with num-threads "
+				"%d the workers run as processes, the join "
+				"window is off", worker->daemon->num);
+		worker->join_gate = 0;
+	}
+#endif
+	if(worker->thread_num == 0 && worker->join_gate)
 		worker_captive_trigger_start(worker);
 	/* zone transfer tasks, setup once per process, if any */
 	if(worker->env.auth_zones
@@ -3119,6 +3932,11 @@ worker_delete(struct worker* worker)
 		worker_mem_report(worker, NULL);
 	}
 	outside_network_quit_prepare(worker->back);
+	/* the join trigger and the timer of the join window go before the
+	 * mesh: a join probe that is under way is dropped with the mesh and
+	 * its callback is called, and without the timer it sets no retry
+	 * (it found its window open, the state ends after the workers) */
+	worker_captive_trigger_stop(worker);
 	mesh_delete(worker->env.mesh);
 	sldns_buffer_free(worker->env.scratch_buffer);
 	listen_delete(worker->front);
@@ -3127,7 +3945,6 @@ worker_delete(struct worker* worker)
 	tube_delete(worker->cmd);
 	comm_timer_delete(worker->stat_timer);
 	comm_timer_delete(worker->env.probe_timer);
-	worker_captive_trigger_stop(worker);
 	if(worker->refresh_timer) {
 		comm_timer_delete(worker->refresh_timer);
 		worker->refresh_timer = NULL;

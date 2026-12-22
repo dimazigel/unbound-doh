@@ -1498,4 +1498,5 @@ void daemon_apply_cfg(struct daemon* daemon, struct config_file* cfg)
 	daemon_setup_cache_refresh(daemon, cfg, cleared);
 	/* no worker runs: cafe mode was left at the cleanup */
 	captive_set_scope(daemon->captive, cfg->captive_scope);
+	captive_join_configure(daemon->captive, cfg);
 }

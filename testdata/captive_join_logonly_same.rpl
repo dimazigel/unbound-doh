@@ -1,0 +1,165 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-join-names: probe2.example.com
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test captive-join: log-only: the client's answers are the same as with captive-join: no (a name asked while the shadow window is open goes to the upstream and is answered; a probe name too; a cached one too); the shadow window only counts and logs, the same replay runs in both modes
+STEP 1 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		cached.example.com IN A
+ENTRY_END
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		cached.example.com IN A
+ENTRY_END
+STEP 3 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		cached.example.com IN A
+	SECTION ANSWER
+		cached.example.com. 3600 IN A 203.0.113.30
+ENTRY_END
+STEP 4 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		cached.example.com IN A
+	SECTION ANSWER
+		cached.example.com. 3600 IN A 203.0.113.30
+ENTRY_END
+STEP 5 JOIN @LOOPBACK@ 192.0.2.53
+STEP 6 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com IN A
+ENTRY_END
+STEP 7 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		probe.example.com IN A
+	SECTION AUTHORITY
+		example.com. 3600 IN SOA ns.example.com. host.example.com. 1 3600 600 86400 3600
+ENTRY_END
+STEP 8 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example.com IN A
+ENTRY_END
+STEP 9 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		www.example.com IN A
+ENTRY_END
+STEP 10 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.com IN A
+	SECTION ANSWER
+		www.example.com. 60 IN A 203.0.113.20
+ENTRY_END
+STEP 11 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.com IN A
+	SECTION ANSWER
+		www.example.com. 60 IN A 203.0.113.20
+ENTRY_END
+STEP 12 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		probe2.example.com IN A
+ENTRY_END
+STEP 13 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe2.example.com IN A
+ENTRY_END
+STEP 14 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe2.example.com IN A
+	SECTION ANSWER
+		probe2.example.com. 60 IN A 203.0.113.9
+ENTRY_END
+STEP 15 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe2.example.com IN A
+	SECTION ANSWER
+		probe2.example.com. 60 IN A 203.0.113.9
+ENTRY_END
+STEP 16 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		cached.example.com IN A
+ENTRY_END
+STEP 17 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		cached.example.com IN A
+	SECTION ANSWER
+		cached.example.com. 3600 IN A 203.0.113.30
+ENTRY_END
+STEP 18 CHECK_NO_OUT_QUERY
+STEP 19 CHECK_CAPTIVE captive: off
+STEP 20 CHECK_CAPTIVE_WINDOW detect: join, waiting | interface @LOOPBACK@, join 3.0 s left (log-only, nothing is held), servers 192.0.2.53, 1 held, 1 probe names, 1 cached; joins 1 open 0 login 0 timeout 0 held 1 probe_answered 1 tunnel_skipped 0
+STEP 21 JOIN_VERDICT login
+STEP 22 CHECK_CAPTIVE captive: off
+STEP 23 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: login page, would enter cafe mode after 0 ms, 1 held, 1 probe names, 1 cached; joins 1 open 0 login 1 timeout 0 held 1 probe_answered 1 tunnel_skipped 0
+STEP 24 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example.com IN A
+ENTRY_END
+STEP 25 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.com IN A
+	SECTION ANSWER
+		www.example.com. 60 IN A 203.0.113.20
+ENTRY_END
+STEP 26 CHECK_NO_OUT_QUERY
+SCENARIO_END

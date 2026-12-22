@@ -811,6 +811,21 @@ struct config_file {
 	int captive_join_trigger;
 	/** the poll interval of captive-join-trigger: poll, in ms */
 	int captive_join_poll;
+	/** cafe mode, the join window: how long it holds, in seconds (1 to
+	 * 10) */
+	int captive_join_hold;
+	/** CFG_CAPTIVE_CACHED_SERVE or CFG_CAPTIVE_CACHED_HOLD: whether a name
+	 * with a cache entry is answered in the window */
+	int captive_join_cached;
+	/** the probe names the window lets through, up to
+	 * CFG_CAPTIVE_JOIN_NAMES_MAX; none: the names built in
+	 * (services/captive.c) */
+	struct config_strlist* captive_join_names;
+	/** the number of probe names */
+	int captive_join_num_names;
+	/** a client question for a CNAME target of an answered probe name is
+	 * let through too */
+	int captive_join_follow_cname;
 	/** refresh popular cache entries before they expire */
 	int cache_refresh;
 	/** maximum refresh lookups per minute */
@@ -1347,6 +1362,20 @@ int cfg_parse_memsize(const char* str, size_t* res);
 /** captive-join: the trigger reads the new network and logs what the join
  * window would do; nothing else changes */
 #define CFG_CAPTIVE_JOIN_LOGONLY 1
+/** captive-join: the join window itself, real behaviour. Not settable from
+ * unbound.conf in this version (cfg_parse_captive_join refuses "yes");
+ * testbound sets it to test the window (the hook JOIN_REAL) */
+#define CFG_CAPTIVE_JOIN_YES 2
+/** captive-join-cached: a name with a cache entry is answered in the window,
+ * only the others are held (the default) */
+#define CFG_CAPTIVE_CACHED_SERVE 0
+/** captive-join-cached: a name with a cache entry is held too */
+#define CFG_CAPTIVE_CACHED_HOLD 1
+/** captive-join-hold: the lowest and the highest hold, in seconds */
+#define CFG_CAPTIVE_HOLD_MIN 1
+#define CFG_CAPTIVE_HOLD_MAX 10
+/** captive-join-names: the most names */
+#define CFG_CAPTIVE_JOIN_NAMES_MAX 32
 /** captive-join-trigger: route where the system has it, else poll where it
  * has a store, else command */
 #define CFG_CAPTIVE_TRIG_AUTO 0
@@ -1365,9 +1394,35 @@ int cfg_parse_memsize(const char* str, size_t* res);
  * @param str: "no" or "log-only".
  * @param res: the CFG_CAPTIVE_JOIN_ value.
  * @return 1 on success, 0 if it is not one of the words, -1 for "yes": the
- *	join window itself is not built in this version.
+ *	join window itself is built, but switched on in a later step (see
+ *	CFG_CAPTIVE_JOIN_YES).
  */
 int cfg_parse_captive_join(const char* str, int* res);
+
+/**
+ * Parse the value of captive-join-cached.
+ * @param str: "serve" or "hold".
+ * @param res: the CFG_CAPTIVE_CACHED_ value.
+ * @return 1 on success, 0 if it is not one of the words.
+ */
+int cfg_parse_captive_join_cached(const char* str, int* res);
+
+/**
+ * The word of a captive-join-cached value, for printing.
+ * @param v: CFG_CAPTIVE_CACHED_.
+ * @return "serve" or "hold".
+ */
+const char* cfg_captive_join_cached_str(int v);
+
+/**
+ * Add a name to captive-join-names. The name must be a host name that
+ * parses, not a wildcard, and the list has at most CFG_CAPTIVE_JOIN_NAMES_MAX
+ * names; a name that is in the list already is not added again.
+ * @param cfg: the config.
+ * @param name: the name, copied.
+ * @return 1 on success, 0 if it is refused or on malloc failure.
+ */
+int cfg_captive_join_names_add(struct config_file* cfg, const char* name);
 
 /**
  * Parse the value of captive-join-trigger.
@@ -1380,7 +1435,7 @@ int cfg_parse_captive_join_trigger(const char* str, int* res);
 /**
  * The word of a captive-join value, for printing.
  * @param v: CFG_CAPTIVE_JOIN_.
- * @return "no" or "log-only".
+ * @return "no" or "log-only" ("yes" for CFG_CAPTIVE_JOIN_YES).
  */
 const char* cfg_captive_join_str(int v);
 

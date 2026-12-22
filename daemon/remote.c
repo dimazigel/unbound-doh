@@ -1120,6 +1120,18 @@ print_captive(RES* ssl, struct ub_stats_info* s)
 		(unsigned long)s->svr.captive_join_retries)) return 0;
 	if(!ssl_printf(ssl, "num.captive.join.slow_reads"SQ"%lu\n",
 		(unsigned long)s->svr.captive_join_slow_reads)) return 0;
+	if(!ssl_printf(ssl, "num.captive.join"SQ"%lu\n",
+		(unsigned long)s->svr.captive_join_windows)) return 0;
+	if(!ssl_printf(ssl, "num.captive.join.open"SQ"%lu\n",
+		(unsigned long)s->svr.captive_join_open)) return 0;
+	if(!ssl_printf(ssl, "num.captive.join.login"SQ"%lu\n",
+		(unsigned long)s->svr.captive_join_login)) return 0;
+	if(!ssl_printf(ssl, "num.captive.join.timeout"SQ"%lu\n",
+		(unsigned long)s->svr.captive_join_timeout)) return 0;
+	if(!ssl_printf(ssl, "num.captive.join.held"SQ"%lu\n",
+		(unsigned long)s->svr.captive_join_held)) return 0;
+	if(!ssl_printf(ssl, "num.captive.join.probe_answered"SQ"%lu\n",
+		(unsigned long)s->svr.captive_join_probe_answered)) return 0;
 	return 1;
 }
 
@@ -2535,6 +2547,12 @@ do_captive(RES* ssl, struct worker* worker, char* arg)
 			worker_captive_trigger_status(worker, buf,
 				sizeof(buf));
 			(void)ssl_printf(ssl, "%s\n", buf);
+			/* and the join window, on the lines after it: the
+			 * detect word (off, join, on unknown) and how the
+			 * last window ended */
+			worker_captive_join_status(worker, buf, sizeof(buf));
+			if(buf[0])
+				(void)ssl_printf(ssl, "%s\n", buf);
 		}
 		return;
 	case captive_cmd_join:
@@ -5335,6 +5353,16 @@ fr_check_compat_cfg(struct fast_reload_thread* fr, struct config_file* newcfg)
 	FR_CHECK_CHANGED_CFG("captive-join-trigger", captive_join_trigger,
 		changed_str);
 	FR_CHECK_CHANGED_CFG("captive-join-poll", captive_join_poll,
+		changed_str);
+	/* the options of the join window are copied into the shared state
+	 * at start and reload (captive_join_configure) */
+	FR_CHECK_CHANGED_CFG("captive-join-hold", captive_join_hold,
+		changed_str);
+	FR_CHECK_CHANGED_CFG("captive-join-cached", captive_join_cached,
+		changed_str);
+	FR_CHECK_CHANGED_CFG("captive-join-follow-cname",
+		captive_join_follow_cname, changed_str);
+	FR_CHECK_CHANGED_CFG_STRLIST("captive-join-names", captive_join_names,
 		changed_str);
 	/* The cache refresher table is allocated by reload only; the
 	 * workers copied its pointer when they were created. */
