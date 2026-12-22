@@ -103,6 +103,16 @@
  *     of send. FAIL CLOSED: a socket that cannot be scoped is a failed
  *     send (rule 8 applies), never sent unscoped. Without an interface,
  *     or with captive-scope: no, nothing changes: sends are as before.
+ * The join trigger (captive-join, services/captive_trigger.h) is not a rule
+ * of this list yet: in this step it only reads and logs. It runs in worker 0
+ * (the routing socket and its timer in the event loop; the store read is
+ * synchronous), sees a join edge (a new lease on a physical interface) and
+ * writes one log line with the verdict the join window would take; it does
+ * not enter the state, hold a query or open anything, and the counters
+ * under num.captive.join.* say what it saw. NAMED, NOT BUILT: the Linux
+ * rtnetlink trigger, the DHCP client hook (the command "captive join" is
+ * its stand-in), the join window, the worker gate, the join probe and the
+ * detector. Where this step and the rules above would meet, the rules win.
  * An auth zone for upstream (also a root mirror) counts only where it has
  * an authoritative answer, found as in the normal state (with a forward
  * zone, the auth zone of its name); otherwise it is passed over. The
