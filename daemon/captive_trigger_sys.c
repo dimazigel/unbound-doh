@@ -183,10 +183,16 @@ struct captive_sys_store {
 static void
 captive_cf_str(CFTypeRef v, char* out, size_t len)
 {
+	if(len == 0)
+		return;
 	out[0] = 0;
-	if(v && CFGetTypeID(v) == CFStringGetTypeID())
-		(void)CFStringGetCString((CFStringRef)v, out, (CFIndex)len,
-			kCFStringEncodingUTF8);
+	if(v && CFGetTypeID(v) == CFStringGetTypeID()) {
+		/* too long for the buffer: the buffer can be left half written */
+		if(!CFStringGetCString((CFStringRef)v, out, (CFIndex)len,
+			kCFStringEncodingUTF8))
+			out[0] = 0;
+		out[len-1] = 0;
+	}
 }
 
 /** the first string of an array in a dictionary, and the strings */
