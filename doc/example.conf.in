@@ -839,6 +839,22 @@ server:
 	# failed send, never sent unscoped.
 	# captive-scope: yes
 
+	# The join trigger of cafe mode: notice a new lease on a physical
+	# interface and log what the network gave (the address, router, DNS
+	# servers, option 114, a tunnel on the default route) and what the
+	# join window would do; "unbound-control captive join IFACE ADDR ..."
+	# does it by hand. Logging only: no query is held, cafe mode is never
+	# entered. no creates nothing (no routing socket, timer or thread).
+	# A store read of the system waits for its network daemon (counted in
+	# num.captive.join.slow_reads when it takes 50 ms or more).
+	# captive-join: no
+	# where the edge comes from: auto (route where the system has a routing
+	# socket, else poll where it has a network store, else command),
+	# route, poll or command (only the control command).
+	# captive-join-trigger: auto
+	# the poll interval in ms while the network changes (100 to 5000)
+	# captive-join-poll: 250
+
 	# Return the original TTL as received from the upstream name server rather
 	# than the decrementing TTL as stored in the cache.  Enabling this feature
 	# does not impact cache expiry, it only changes the TTL Unbound embeds in
