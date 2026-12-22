@@ -2052,6 +2052,429 @@ trigger_engine_test(void)
 	captive_delete(c);
 }
 
+#if defined(USE_CAPTIVE_ROUTE) && defined(__APPLE__)
+/* Routing messages as macOS sent them for a Wi-Fi interface (en0, number
+ * 14), captured on 22 Dec 2026 with the trigger probe, and rewritten: the
+ * IPv4 address is 192.0.2.88 (mask 255.255.255.0, broadcast 192.0.2.255),
+ * the link-local interface identifiers are ::1 and ::2, the hardware address
+ * is the documentation one 00:00:5e:00:53:01. What is as it was captured: the
+ * layout, the lengths, the flags (IFF_PROMISC in the header) and the scope
+ * number 14 that macOS embeds in bytes 2 and 3 of a link-local address
+ * (fe80:e::1). A leave sends no message about the IPv4 address. */
+
+/** the RTM_NEWADDR of the link-local address fe80::1 of en0 (96 bytes) */
+static const unsigned char rtm_fix_ll_new[] = {
+	0x60,0x00,0x05,0x0c, 0x34,0x00,0x00,0x00, 0x00,0x01,0x00,0x00,
+	0x0e,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,
+	/* netmask */
+	0x1c,0x1e,0x00,0x00, 0x00,0x00,0x00,0x00,
+	0xff,0xff,0xff,0xff, 0xff,0xff,0xff,0xff,
+	0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,
+	/* the interface: en0, link-layer address */
+	0x14,0x12,0x0e,0x00, 0x06,0x03,0x06,0x00,
+	0x65,0x6e,0x30,0x00, 0x00,0x5e,0x00,0x53, 0x01,0x00,0x00,0x00,
+	/* the address fe80:e::1 */
+	0x1c,0x1e,0x00,0x00, 0x00,0x00,0x00,0x00,
+	0xfe,0x80,0x00,0x0e, 0x00,0x00,0x00,0x00,
+	0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x01,
+	0x00,0x00,0x00,0x00
+};
+
+/** the RTM_DELADDR of the same address (96 bytes): the only message that
+ * macOS sends when the interface leaves its network */
+static const unsigned char rtm_fix_ll_del[] = {
+	0x60,0x00,0x05,0x0d, 0x34,0x00,0x00,0x00, 0x00,0x01,0x00,0x00,
+	0x0e,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,
+	0x1c,0x1e,0x00,0x00, 0x00,0x00,0x00,0x00,
+	0xff,0xff,0xff,0xff, 0xff,0xff,0xff,0xff,
+	0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,
+	0x14,0x12,0x0e,0x00, 0x06,0x03,0x06,0x00,
+	0x65,0x6e,0x30,0x00, 0x00,0x5e,0x00,0x53, 0x01,0x00,0x00,0x00,
+	0x1c,0x1e,0x00,0x00, 0x00,0x00,0x00,0x00,
+	0xfe,0x80,0x00,0x0e, 0x00,0x00,0x00,0x00,
+	0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x01,
+	0x00,0x00,0x00,0x00
+};
+
+/** the RTM_NEWADDR of the link-local address fe80::2 of en0: the one of
+ * another network */
+static const unsigned char rtm_fix_ll2_new[] = {
+	0x60,0x00,0x05,0x0c, 0x34,0x00,0x00,0x00, 0x00,0x01,0x00,0x00,
+	0x0e,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,
+	0x1c,0x1e,0x00,0x00, 0x00,0x00,0x00,0x00,
+	0xff,0xff,0xff,0xff, 0xff,0xff,0xff,0xff,
+	0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,
+	0x14,0x12,0x0e,0x00, 0x06,0x03,0x06,0x00,
+	0x65,0x6e,0x30,0x00, 0x00,0x5e,0x00,0x53, 0x01,0x00,0x00,0x00,
+	0x1c,0x1e,0x00,0x00, 0x00,0x00,0x00,0x00,
+	0xfe,0x80,0x00,0x0e, 0x00,0x00,0x00,0x00,
+	0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x02,
+	0x00,0x00,0x00,0x00
+};
+
+/** the RTM_NEWADDR of the IPv4 lease 192.0.2.88 of en0 (80 bytes), 26 to
+ * 45 ms after the one of the link-local address */
+static const unsigned char rtm_fix_v4_new[] = {
+	0x50,0x00,0x05,0x0c, 0xb4,0x00,0x00,0x00, 0x00,0x01,0x00,0x00,
+	0x0e,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,
+	/* netmask (7 bytes long, rounded to 8) */
+	0x07,0x02,0x00,0x00, 0xff,0xff,0xff,0x00,
+	0x14,0x12,0x0e,0x00, 0x06,0x03,0x06,0x00,
+	0x65,0x6e,0x30,0x00, 0x00,0x5e,0x00,0x53, 0x01,0x00,0x00,0x00,
+	/* the address */
+	0x10,0x02,0x00,0x00, 0xc0,0x00,0x02,0x58,
+	0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,
+	/* the broadcast address */
+	0x10,0x02,0x00,0x00, 0xc0,0x00,0x02,0xff,
+	0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00
+};
+
+/** decode a fixture and give it to the trigger, as the daemon does (the
+ * interface name is in the message) */
+static void
+fix_feed(struct captive_trigger* t, const unsigned char* msg, size_t len,
+	long long now)
+{
+	struct captive_rtm_event ev;
+	unit_assert(captive_rtm_decode(msg, len, &ev) != rtm_bad);
+	captive_trigger_event(t, &ev, now);
+}
+
+/** the messages macOS sent, decoded: the fields of the event */
+static void
+trigger_rtm_real_test(void)
+{
+	struct captive_rtm_event ev;
+	unit_show_feature("captive join decode of macOS routing messages");
+	unit_assert(sizeof(struct ifa_msghdr) == 20);
+	unit_assert(sizeof(rtm_fix_ll_new) == 96 &&
+		sizeof(rtm_fix_ll_del) == 96 &&
+		sizeof(rtm_fix_ll2_new) == 96 && sizeof(rtm_fix_v4_new) == 80);
+	/* the IPv4 lease */
+	unit_assert(captive_rtm_decode(rtm_fix_v4_new, sizeof(rtm_fix_v4_new),
+		&ev) == rtm_addr_new);
+	unit_assert(ev.ifindex == 14 && strcmp(ev.ifname, "en0") == 0 &&
+		ev.family == AF_INET && strcmp(ev.addr, "192.0.2.88") == 0);
+	/* the link-local address: the scope that macOS embeds is not in the
+	 * text, for the add and for the delete */
+	unit_assert(captive_rtm_decode(rtm_fix_ll_new, sizeof(rtm_fix_ll_new),
+		&ev) == rtm_addr_new);
+	unit_assert(ev.ifindex == 14 && strcmp(ev.ifname, "en0") == 0 &&
+		ev.family == AF_INET6 && strcmp(ev.addr, "fe80::1") == 0);
+	unit_assert(captive_rtm_decode(rtm_fix_ll_del, sizeof(rtm_fix_ll_del),
+		&ev) == rtm_addr_del);
+	unit_assert(ev.ifindex == 14 && strcmp(ev.ifname, "en0") == 0 &&
+		ev.family == AF_INET6 && strcmp(ev.addr, "fe80::1") == 0);
+	unit_assert(captive_rtm_decode(rtm_fix_ll2_new,
+		sizeof(rtm_fix_ll2_new), &ev) == rtm_addr_new);
+	unit_assert(ev.family == AF_INET6 && strcmp(ev.addr, "fe80::2") == 0);
+	/* a global IPv6 address is not changed by it */
+	{
+		unsigned char m[96];
+		memcpy(m, rtm_fix_ll_new, sizeof(m));
+		/* the address of the sockaddr_in6 is at 68 + 8 */
+		memset(m+76, 0, 16);
+		m[76] = 0x20; m[77] = 0x01; m[78] = 0x0d; m[79] = 0xb8;
+		m[91] = 0x05;
+		unit_assert(captive_rtm_decode(m, sizeof(m), &ev) ==
+			rtm_addr_new);
+		unit_assert(ev.family == AF_INET6 &&
+			strcmp(ev.addr, "2001:db8::5") == 0);
+		/* nor is a link-local one that has no scope in it */
+		memset(m+76, 0, 16);
+		m[76] = 0xfe; m[77] = 0x80; m[91] = 0x09;
+		unit_assert(captive_rtm_decode(m, sizeof(m), &ev) ==
+			rtm_addr_new);
+		unit_assert(strcmp(ev.addr, "fe80::9") == 0);
+	}
+	/* every cut of them is bad, not a read past the end */
+	{
+		size_t i;
+		for(i=0; i<sizeof(rtm_fix_ll_new); i++) {
+			unsigned char copy[96];
+			memcpy(copy, rtm_fix_ll_new, i);
+			/* the length in the header says more than is there */
+			unit_assert(captive_rtm_decode(copy, i, &ev) ==
+				rtm_bad);
+		}
+	}
+}
+#endif /* USE_CAPTIVE_ROUTE && __APPLE__ */
+
+/** a trigger in route mode that has joined the network of the lease: the
+ * link-local address, the IPv4 address and the read, one edge. Gives the
+ * time of the end of it */
+static long long
+leave_join(struct captive_trigger* t, struct fake_store* f,
+	const struct captive_lease* l, const char* ll, long long now)
+{
+	struct captive_rtm_event ev;
+	size_t edges = t->edges;
+	snap_put(&f->snap[0], l, "en0");
+	f->num = 1; f->rc[0] = 1; f->reads = 0;
+	ev_addr(&ev, rtm_addr_new, "en0", 14, ll);
+	captive_trigger_event(t, &ev, now);
+	ev_addr(&ev, rtm_addr_new, "en0", 14, l->addr);
+	captive_trigger_event(t, &ev, now+30);
+	run_at(f, t, now+30);
+	unit_assert(t->edges == edges+1);
+	unit_assert(captive_trigger_next(t, now+30) == -1);
+	return now+30;
+}
+
+/** the leave of a network on macOS Wi-Fi: only the IPv6 link-local address
+ * goes, the IPv4 one is not deleted and there is no link message */
+static void
+trigger_leave_test(void)
+{
+	struct captive* c = captive_create();
+	struct fake_store f;
+	struct captive_trigger_ops ops;
+	struct captive_trigger* t;
+	struct captive_lease la, lb;
+	struct captive_rtm_event ev;
+	long long now = 500000;
+	unit_show_feature("captive join leave by the IPv6 link-local delete");
+	unit_assert(c);
+	memset(&f, 0, sizeof(f));
+	memset(&ops, 0, sizeof(ops));
+	ops.snapshot = fake_store_read;
+	ops.now_ms = fake_store_clock;
+	ops.arg = &f;
+	mk_lease(&la, "en0", "192.0.2.88", "192.0.2.1", "192.0.2.1",
+		"192.0.2.53", NULL);
+	mk_lease(&lb, "en0", "198.51.100.77", "198.51.100.1", "198.51.100.1",
+		"198.51.100.53", NULL);
+	la.ifindex = lb.ifindex = 14;
+
+	/* ---- leave a network and join the same one again: an edge each
+	 * time, though the lease is the same ---- */
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, &ops);
+	unit_assert(t);
+	now = leave_join(t, &f, &la, "fe80::1", now);
+	unit_assert(t->edges == 1 && t->num_ll == 1 &&
+		strcmp(t->ll[0].addr, "fe80::1") == 0);
+	/* a renewal is still not a join */
+	now += 5000;
+	ev_addr(&ev, rtm_addr_new, "en0", 14, "192.0.2.88");
+	captive_trigger_event(t, &ev, now);
+	run_at(&f, t, now);
+	unit_assert(t->edges == 1);
+	/* the leave: the delete of the link-local address, nothing else */
+	now += 5000;
+	ev_addr(&ev, rtm_addr_del, "en0", 14, "fe80::1");
+	captive_trigger_event(t, &ev, now);
+	unit_assert(t->num_known == 0 && t->num_ll == 0);
+	unit_assert(captive_trigger_next(t, now) == -1);
+	/* the join of the same network, 400 ms later (the way it came) */
+	now = leave_join(t, &f, &la, "fe80::1", now+400);
+	unit_assert(t->edges == 2);
+	/* and again, with the interface gone from the system by then (no
+	 * name in the message: found by its number) */
+	now += 5000;
+	ev_addr(&ev, rtm_addr_del, "", 14, "fe80::1");
+	captive_trigger_event(t, &ev, now);
+	unit_assert(t->num_known == 0 && t->num_ll == 0);
+	now = leave_join(t, &f, &la, "fe80::1", now+400);
+	unit_assert(t->edges == 3);
+	captive_trigger_delete(t);
+
+	/* ---- a join that was before the start: nothing is known of the
+	 * link-local address, and its delete is the leave ---- */
+	memset(&f, 0, sizeof(f));
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, &ops);
+	unit_assert(t);
+	snap_put(&f.snap[0], &la, "en0");
+	f.num = 1; f.rc[0] = 1;
+	captive_trigger_seed(t, now);
+	unit_assert(t->num_known == 1 && t->num_ll == 0);
+	now += 1000;
+	ev_addr(&ev, rtm_addr_del, "en0", 14, "fe80::7");
+	captive_trigger_event(t, &ev, now);
+	unit_assert(t->num_known == 0);
+	now = leave_join(t, &f, &la, "fe80::1", now+400);
+	unit_assert(t->edges == 1);
+	captive_trigger_delete(t);
+
+	/* ---- the other IPv6 addresses and other interfaces are not a
+	 * leave: a privacy address rotates, a global one comes and goes,
+	 * and a tunnel or a virtual interface is not looked at ---- */
+	memset(&f, 0, sizeof(f));
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, &ops);
+	unit_assert(t);
+	now = leave_join(t, &f, &la, "fe80::1", now);
+	now += 5000;
+	ev_addr(&ev, rtm_addr_new, "en0", 14, "2001:db8::10");
+	captive_trigger_event(t, &ev, now);
+	ev_addr(&ev, rtm_addr_del, "en0", 14, "2001:db8::10");
+	captive_trigger_event(t, &ev, now+1);
+	ev_addr(&ev, rtm_addr_del, "en0", 14, "fd00::10");
+	captive_trigger_event(t, &ev, now+2);
+	ev_addr(&ev, rtm_addr_del, "en0", 14, "::");
+	captive_trigger_event(t, &ev, now+3);
+	ev_addr(&ev, rtm_addr_del, "utun4", 17, "fe80::1");
+	captive_trigger_event(t, &ev, now+4);
+	ev_addr(&ev, rtm_addr_del, "awdl0", 18, "fe80::1");
+	captive_trigger_event(t, &ev, now+5);
+	ev_addr(&ev, rtm_addr_del, "en0", 14, "fe80::1");
+	ev.family = 0;	/* no address in the message */
+	ev.addr[0] = 0;
+	captive_trigger_event(t, &ev, now+6);
+	unit_assert(t->num_known == 1 && t->num_ll == 1 &&
+		strcmp(t->ll[0].addr, "fe80::1") == 0);
+	/* a link-local delete of another interface is not this one's */
+	ev_addr(&ev, rtm_addr_del, "en1", 15, "fe80::1");
+	captive_trigger_event(t, &ev, now+7);
+	unit_assert(t->num_known == 1 && t->num_ll == 1);
+	/* the same network again, as a renewal: no edge */
+	now += 5000;
+	ev_addr(&ev, rtm_addr_new, "en0", 14, "192.0.2.88");
+	captive_trigger_event(t, &ev, now);
+	run_at(&f, t, now);
+	unit_assert(t->edges == 1);
+	/* the delete of the IPv4 address still is a leave, as before, with
+	 * no change to the link-local address that is followed */
+	now += 5000;
+	ev_addr(&ev, rtm_addr_del, "en0", 14, "192.0.2.88");
+	captive_trigger_event(t, &ev, now);
+	unit_assert(t->num_known == 0 && t->num_ll == 1);
+	ev_addr(&ev, rtm_addr_new, "en0", 14, "192.0.2.88");
+	captive_trigger_event(t, &ev, now+10);
+	run_at(&f, t, now+10);
+	unit_assert(t->edges == 2);
+	/* the IPv4 delete of an alias is as before: not a leave */
+	now += 5000;
+	ev_addr(&ev, rtm_addr_del, "en0", 14, "192.0.2.99");
+	captive_trigger_event(t, &ev, now);
+	unit_assert(t->num_known == 1);
+	/* a link-local add of a virtual or tunnel interface is not kept */
+	ev_addr(&ev, rtm_addr_new, "utun4", 17, "fe80::5");
+	captive_trigger_event(t, &ev, now);
+	unit_assert(t->num_ll == 1);
+	/* the link going down is a leave too, and forgets the link-local
+	 * address */
+	memset(&ev, 0, sizeof(ev));
+	ev.kind = rtm_link; ev.ifindex = 14; ev.have_flags = 1;
+	ev.flags = IFF_UP;
+	snprintf(ev.ifname, sizeof(ev.ifname), "en0");
+	captive_trigger_event(t, &ev, now+20);
+	unit_assert(t->num_known == 0 && t->num_ll == 0);
+	captive_trigger_delete(t);
+
+	/* ---- network A to network B, the delete of the link-local address
+	 * of A against the adds of B: in the order measured (the delete 390
+	 * ms before the adds), and after them. B is one edge, its read job is
+	 * not lost to the delete of A ---- */
+	{
+		int order;
+		for(order=0; order<3; order++) {
+			size_t jobs = 0;
+			int i;
+			memset(&f, 0, sizeof(f));
+			t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE,
+				250, &ops);
+			unit_assert(t);
+			now = leave_join(t, &f, &la, "fe80::1", now+10000);
+			unit_assert(t->edges == 1);
+			snap_put(&f.snap[0], &lb, "en0");
+			f.reads = 0;
+			now += 10000;
+			if(order == 0) {
+				/* delete of A, add of B, IPv4 of B */
+				ev_addr(&ev, rtm_addr_del, "en0", 14,
+					"fe80::1");
+				captive_trigger_event(t, &ev, now);
+				ev_addr(&ev, rtm_addr_new, "en0", 14,
+					"fe80::2");
+				captive_trigger_event(t, &ev, now+390);
+				ev_addr(&ev, rtm_addr_new, "en0", 14,
+					"198.51.100.77");
+				captive_trigger_event(t, &ev, now+420);
+			} else if(order == 1) {
+				/* add of B, delete of A, IPv4 of B */
+				ev_addr(&ev, rtm_addr_new, "en0", 14,
+					"fe80::2");
+				captive_trigger_event(t, &ev, now);
+				ev_addr(&ev, rtm_addr_del, "en0", 14,
+					"fe80::1");
+				captive_trigger_event(t, &ev, now+5);
+				ev_addr(&ev, rtm_addr_new, "en0", 14,
+					"198.51.100.77");
+				captive_trigger_event(t, &ev, now+30);
+			} else {
+				/* add of B, IPv4 of B (the job is there),
+				 * then the delete of A */
+				ev_addr(&ev, rtm_addr_new, "en0", 14,
+					"fe80::2");
+				captive_trigger_event(t, &ev, now);
+				ev_addr(&ev, rtm_addr_new, "en0", 14,
+					"198.51.100.77");
+				captive_trigger_event(t, &ev, now+30);
+				ev_addr(&ev, rtm_addr_del, "en0", 14,
+					"fe80::1");
+				captive_trigger_event(t, &ev, now+35);
+			}
+			for(i=0; i<CAPTIVE_JOIN_MAX_JOBS; i++)
+				jobs += t->job[i].used ? 1 : 0;
+			unit_assert(jobs == 1);
+			/* the job of B runs, and B is one edge */
+			run_at(&f, t, now+500);
+			unit_assert(t->edges == 2);
+			unit_assert(captive_trigger_next(t, now+500) == -1);
+			unit_assert(t->num_known == 1 &&
+				strcmp(t->known[0].addr, "198.51.100.77") == 0);
+			unit_assert(t->num_ll == 1 &&
+				strcmp(t->ll[0].addr, "fe80::2") == 0);
+			/* and the leave of B is a leave: B again is an edge */
+			now += 5000;
+			ev_addr(&ev, rtm_addr_del, "en0", 14, "fe80::2");
+			captive_trigger_event(t, &ev, now);
+			unit_assert(t->num_known == 0 && t->num_ll == 0);
+			now = leave_join(t, &f, &lb, "fe80::2", now+400);
+			unit_assert(t->edges == 3);
+			captive_trigger_delete(t);
+		}
+	}
+
+#if defined(USE_CAPTIVE_ROUTE) && defined(__APPLE__)
+	/* ---- the same, with the bytes macOS sent ---- */
+	memset(&f, 0, sizeof(f));
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, &ops);
+	unit_assert(t);
+	snap_put(&f.snap[0], &la, "en0");
+	f.num = 1; f.rc[0] = 1;
+	now += 100000;
+	/* the join of network A */
+	fix_feed(t, rtm_fix_ll_new, sizeof(rtm_fix_ll_new), now);
+	fix_feed(t, rtm_fix_v4_new, sizeof(rtm_fix_v4_new), now+30);
+	run_at(&f, t, now+30);
+	unit_assert(t->edges == 1);
+	/* the leave: only the delete of the link-local address */
+	now += 10000;
+	fix_feed(t, rtm_fix_ll_del, sizeof(rtm_fix_ll_del), now);
+	unit_assert(t->num_known == 0);
+	/* the join of the same network: the second edge */
+	fix_feed(t, rtm_fix_ll_new, sizeof(rtm_fix_ll_new), now+400);
+	fix_feed(t, rtm_fix_v4_new, sizeof(rtm_fix_v4_new), now+430);
+	f.reads = 0;
+	run_at(&f, t, now+430);
+	unit_assert(t->edges == 2);
+	/* the switch to a network with another link-local address and the
+	 * same lease from the store: no leave sent for the IPv4 address, the
+	 * delete of the old link-local address came first */
+	now += 10000;
+	fix_feed(t, rtm_fix_ll_del, sizeof(rtm_fix_ll_del), now);
+	fix_feed(t, rtm_fix_ll2_new, sizeof(rtm_fix_ll2_new), now+390);
+	fix_feed(t, rtm_fix_v4_new, sizeof(rtm_fix_v4_new), now+420);
+	f.reads = 0;
+	run_at(&f, t, now+420);
+	unit_assert(t->edges == 3);
+	captive_trigger_delete(t);
+#endif
+
+	captive_delete(c);
+}
+
 /** the join trigger */
 static void
 trigger_test(void)
@@ -2063,9 +2486,13 @@ trigger_test(void)
 	trigger_config_test();
 #ifdef USE_CAPTIVE_ROUTE
 	trigger_rtm_test();
+#ifdef __APPLE__
+	trigger_rtm_real_test();
+#endif
 #endif
 	trigger_command_test();
 	trigger_engine_test();
+	trigger_leave_test();
 }
 
 void
