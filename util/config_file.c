@@ -429,6 +429,9 @@ config_create(void)
 	cfg->adblock_log = 0;
 	cfg->adblock_ttl = 10;
 	cfg->captive_scope = 1;
+	cfg->captive_join = CFG_CAPTIVE_JOIN_NO;
+	cfg->captive_join_trigger = CFG_CAPTIVE_TRIG_AUTO;
+	cfg->captive_join_poll = 250;
 	cfg->cache_refresh = 0;
 	cfg->cache_refresh_rate = 120;
 	cfg->cache_refresh_max_inflight = 4;
@@ -816,6 +819,16 @@ int config_set_option(struct config_file* cfg, const char* opt,
 	else S_YNO("adblock-log:", adblock_log)
 	else S_NUMBER_OR_ZERO("adblock-ttl:", adblock_ttl)
 	else S_YNO("captive-scope:", captive_scope)
+	else if(strcmp(opt, "captive-join:") == 0)
+	{ return cfg_parse_captive_join(val, &cfg->captive_join) == 1; }
+	else if(strcmp(opt, "captive-join-trigger:") == 0)
+	{ return cfg_parse_captive_join_trigger(val,
+		&cfg->captive_join_trigger); }
+	else if(strcmp(opt, "captive-join-poll:") == 0)
+	{ IS_NUMBER_OR_ZERO;
+	  if(atoi(val) < CFG_CAPTIVE_POLL_MIN ||
+		atoi(val) > CFG_CAPTIVE_POLL_MAX) return 0;
+	  cfg->captive_join_poll = atoi(val); }
 	else S_YNO("cache-refresh:", cache_refresh)
 	else S_NUMBER_NONZERO("cache-refresh-rate:", cache_refresh_rate)
 	else S_NUMBER_NONZERO("cache-refresh-max-inflight:",
@@ -1327,6 +1340,14 @@ config_get_option(struct config_file* cfg, const char* opt,
 	else O_YNO(opt, "adblock-log", adblock_log)
 	else O_DEC(opt, "adblock-ttl", adblock_ttl)
 	else O_YNO(opt, "captive-scope", captive_scope)
+	else if(strcmp(opt, "captive-join") == 0)
+	{ snprintf(buf, len, "%s", cfg_captive_join_str(cfg->captive_join));
+	func(buf, arg); }
+	else if(strcmp(opt, "captive-join-trigger") == 0)
+	{ snprintf(buf, len, "%s",
+		cfg_captive_join_trigger_str(cfg->captive_join_trigger));
+	func(buf, arg); }
+	else O_DEC(opt, "captive-join-poll", captive_join_poll)
 	else O_YNO(opt, "cache-refresh", cache_refresh)
 	else O_DEC(opt, "cache-refresh-rate", cache_refresh_rate)
 	else O_DEC(opt, "cache-refresh-max-inflight", cache_refresh_max_inflight)
@@ -2448,6 +2469,52 @@ cfg_http_field_value_ok(const char* str)
 		str[0] == '\t' || p[-1] == ' ' || p[-1] == '\t'))
 		return 0;
 	return 1;
+}
+
+int
+cfg_parse_captive_join(const char* str, int* res)
+{
+	if(strcmp(str, "no") == 0) {
+		*res = CFG_CAPTIVE_JOIN_NO;
+		return 1;
+	}
+	if(strcmp(str, "log-only") == 0) {
+		*res = CFG_CAPTIVE_JOIN_LOGONLY;
+		return 1;
+	}
+	/* the join window is built in a later step: log-only is all there is */
+	if(strcmp(str, "yes") == 0)
+		return -1;
+	return 0;
+}
+
+int
+cfg_parse_captive_join_trigger(const char* str, int* res)
+{
+	if(strcmp(str, "auto") == 0) *res = CFG_CAPTIVE_TRIG_AUTO;
+	else if(strcmp(str, "route") == 0) *res = CFG_CAPTIVE_TRIG_ROUTE;
+	else if(strcmp(str, "poll") == 0) *res = CFG_CAPTIVE_TRIG_POLL;
+	else if(strcmp(str, "command") == 0) *res = CFG_CAPTIVE_TRIG_COMMAND;
+	else return 0;
+	return 1;
+}
+
+const char*
+cfg_captive_join_str(int v)
+{
+	return v == CFG_CAPTIVE_JOIN_LOGONLY ? "log-only" : "no";
+}
+
+const char*
+cfg_captive_join_trigger_str(int v)
+{
+	switch(v) {
+	case CFG_CAPTIVE_TRIG_ROUTE: return "route";
+	case CFG_CAPTIVE_TRIG_POLL: return "poll";
+	case CFG_CAPTIVE_TRIG_COMMAND: return "command";
+	default: break;
+	}
+	return "auto";
 }
 
 int

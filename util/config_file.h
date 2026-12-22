@@ -803,6 +803,14 @@ struct config_file {
 	/** cafe mode: bind sockets to the interface of the command (yes);
 	 * no effect without an interface */
 	int captive_scope;
+	/** cafe mode, the join trigger: CFG_CAPTIVE_JOIN_NO or
+	 * CFG_CAPTIVE_JOIN_LOGONLY (services/captive_trigger.h) */
+	int captive_join;
+	/** where the trigger comes from: CFG_CAPTIVE_TRIG_AUTO, _ROUTE,
+	 * _POLL or _COMMAND */
+	int captive_join_trigger;
+	/** the poll interval of captive-join-trigger: poll, in ms */
+	int captive_join_poll;
 	/** refresh popular cache entries before they expire */
 	int cache_refresh;
 	/** maximum refresh lookups per minute */
@@ -1333,6 +1341,55 @@ int cfg_count_numbers(const char* str);
  * is logged).
  */
 int cfg_parse_memsize(const char* str, size_t* res);
+
+/** captive-join: off */
+#define CFG_CAPTIVE_JOIN_NO 0
+/** captive-join: the trigger reads the new network and logs what the join
+ * window would do; nothing else changes */
+#define CFG_CAPTIVE_JOIN_LOGONLY 1
+/** captive-join-trigger: route where the system has it, else poll where it
+ * has a store, else command */
+#define CFG_CAPTIVE_TRIG_AUTO 0
+/** captive-join-trigger: the routing socket (macOS, the BSDs) */
+#define CFG_CAPTIVE_TRIG_ROUTE 1
+/** captive-join-trigger: read the network store at an interval (macOS) */
+#define CFG_CAPTIVE_TRIG_POLL 2
+/** captive-join-trigger: only unbound-control captive join */
+#define CFG_CAPTIVE_TRIG_COMMAND 3
+/** captive-join-poll: the lowest and the highest interval, in ms */
+#define CFG_CAPTIVE_POLL_MIN 100
+#define CFG_CAPTIVE_POLL_MAX 5000
+
+/**
+ * Parse the value of captive-join.
+ * @param str: "no" or "log-only".
+ * @param res: the CFG_CAPTIVE_JOIN_ value.
+ * @return 1 on success, 0 if it is not one of the words, -1 for "yes": the
+ *	join window itself is not built in this version.
+ */
+int cfg_parse_captive_join(const char* str, int* res);
+
+/**
+ * Parse the value of captive-join-trigger.
+ * @param str: "auto", "route", "poll" or "command".
+ * @param res: the CFG_CAPTIVE_TRIG_ value.
+ * @return 1 on success, 0 if it is not one of the words.
+ */
+int cfg_parse_captive_join_trigger(const char* str, int* res);
+
+/**
+ * The word of a captive-join value, for printing.
+ * @param v: CFG_CAPTIVE_JOIN_.
+ * @return "no" or "log-only".
+ */
+const char* cfg_captive_join_str(int v);
+
+/**
+ * The word of a captive-join-trigger value, for printing.
+ * @param v: CFG_CAPTIVE_TRIG_.
+ * @return the word.
+ */
+const char* cfg_captive_join_trigger_str(int v);
 
 /**
  * Check that a string can be an HTTP header field value, such as the
