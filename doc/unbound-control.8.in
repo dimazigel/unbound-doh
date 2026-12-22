@@ -689,7 +689,7 @@ Other forward zones from the config file are not affected by this command.
 .UNINDENT
 .INDENT 0.0
 .TP
-.B captive [\fIsecs\fP [\fIif=name\fP] \fIaddr ...\fP | \fIoff\fP]
+.B captive [\fIsecs\fP [\fIif=name\fP] \fIaddr ...\fP | \fIoff\fP | \fIjoin iface addr ...\fP]
 Cafe mode, for a network that shows a login page (a captive portal) and
 lets no traffic out before the sign\-in, so that the upstream servers
 cannot be reached.
@@ -916,22 +916,17 @@ does not change them), so none that the command refuses can come in
 while cafe mode is on.
 The modules respip, python and dynlib were not checked for cache
 stores of their own.
-.UNINDENT
-.INDENT 0.0
-.TP
-.B captive_join \fIIFACE addr ...\fP
-The join trigger of cafe mode by hand, as \fBcaptive join IFACE addr
-\&...\fP (the word \fIjoin\fP after \fBcaptive\fP).
-It raises one join edge for the interface and the DNS server addresses
-given (the addresses are checked as those of the \fBcaptive\fP command),
-the same as an automatic one from
+.sp
+With \fBjoin\fP and an interface (the name of the interface, then the
+DNS server addresses of its lease, checked as those above) the join
+trigger of cafe mode is run by hand.
+It raises one join edge, the same as an automatic one from
 \fBcaptive\-join\-trigger\fP: it reads
 the network store once (macOS) for the address, the router, the DHCP
 server identifier, option 114 and the default route, logs the line
 \fBcaptive\-join: join edge (log\-only): ...\fP at verbosity 2 and counts it.
 A DHCP client hook can call it where the system has no trigger of its
 own.
-.sp
 It changes nothing else: cafe mode is not entered, no query is held.
 It is refused unless
 \fBcaptive\-join\fP is \fIlog\-only\fP, and it

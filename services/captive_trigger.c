@@ -858,9 +858,11 @@ captive_lease_identical(const struct captive_lease* a,
 
 /** one step of a read job: read the store; done with it, or wait for the
  * next try. The job is done when the lease is all there and the default
- * route names an interface (any, even another one, as that is a verdict);
- * the global key that has the default route is written by another part of
- * the system than the service keys and can lag behind. */
+ * route is the one of the lease's interface; the global key that has the
+ * default route is written by another part of the system than the service
+ * keys and can lag behind. If the default route stays elsewhere (a tunnel,
+ * another physical interface) all the retries are used (200 ms), and the
+ * verdict is the store's after the last read. */
 static void
 captive_job_step(struct captive_trigger* t, struct captive_job* j,
 	struct captive_snapshot* s, long long now_ms)
@@ -876,10 +878,7 @@ captive_job_step(struct captive_trigger* t, struct captive_job* j,
 			j->dflt_changed = 1;
 		snprintf(j->dflt, sizeof(j->dflt), "%s", s->default_if);
 		j->have_dflt = 1;
-		/* the default route is the one of this lease; while it is
-		 * not, the global key may be behind (after the last read the
-		 * verdict is what the store says: a tunnel or a secondary
-		 * interface) */
+		/* settled: the default route is the one of this lease */
 		settled = s->default_if[0] &&
 			strcmp(s->default_if, j->ifname) == 0;
 		verbose(VERB_ALGO, "captive-join: %s read %d: lease %s, "

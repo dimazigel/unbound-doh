@@ -184,6 +184,8 @@ usage(void)
 	printf("				of the network's resolver: enter or renew\n");
 	printf("				it; if=NAME sends through that interface;\n");
 	printf("				off: leave it\n");
+	printf("  captive join IFACE addr ...\tcafe mode join trigger by hand:\n");
+	printf("				log what the network gave (captive-join)\n");
 	printf("  ratelimit_list [+a]		list ratelimited domains\n");
 	printf("  ip_ratelimit_list [+a]	list ratelimited ip addresses\n");
 	printf("		+a		list all, also not ratelimited\n");

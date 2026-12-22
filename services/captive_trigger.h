@@ -442,9 +442,9 @@ struct captive_job {
 	int failed;
 	/** when to read next */
 	long long due_ms;
-	/** the default interface of the last read, "" if none, and whether
-	 * there was a read */
+	/** the default interface of the last read, "" if none */
 	char dflt[CAPTIVE_IFNAME_MAX];
+	/** there was a read, so dflt is set */
 	int have_dflt;
 	/** the default interface changed between two reads */
 	int dflt_changed;

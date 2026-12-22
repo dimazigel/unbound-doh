@@ -649,7 +649,7 @@ There are several commands that the server understands.
     Other forward zones from the config file are not affected by this command.
 
 
-@@UAHL@unbound-control.commands@captive@@ [*secs* [*if=name*] *addr ...* | *off*]
+@@UAHL@unbound-control.commands@captive@@ [*secs* [*if=name*] *addr ...* | *off* | *join iface addr ...*]
     Cafe mode, for a network that shows a login page (a captive portal) and
     lets no traffic out before the sign-in, so that the upstream servers
     cannot be reached.
@@ -877,13 +877,10 @@ There are several commands that the server understands.
     The modules respip, python and dynlib were not checked for cache
     stores of their own.
 
-
-@@UAHL@unbound-control.commands@captive_join@@ *IFACE addr ...*
-    The join trigger of cafe mode by hand, as ``captive join IFACE addr
-    ...`` (the word *join* after ``captive``).
-    It raises one join edge for the interface and the DNS server addresses
-    given (the addresses are checked as those of the ``captive`` command),
-    the same as an automatic one from
+    With ``join`` and an interface (the name of the interface, then the
+    DNS server addresses of its lease, checked as those above) the join
+    trigger of cafe mode is run by hand.
+    It raises one join edge, the same as an automatic one from
     :ref:`captive-join-trigger<unbound.conf.captive-join-trigger>`: it reads
     the network store once (macOS) for the address, the router, the DHCP
     server identifier, option 114 and the default route, logs the line
