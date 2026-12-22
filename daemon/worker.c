@@ -2665,8 +2665,17 @@ int worker_captive_route_cb(struct comm_point* ATTR_UNUSED(c), void* arg,
 			/* a broken socket would be readable for ever */
 			log_err("captive-join: the routing socket is closed; "
 				"only unbound-control captive join works now");
-			if(worker->captive_route)
-				comm_point_stop_listening(worker->captive_route);
+			/* the socket is closed here, so that the status line
+			 * says it is not open (the callback returns at once,
+			 * nothing reads the comm point after it) */
+			if(worker->captive_route) {
+				comm_point_delete(worker->captive_route);
+				worker->captive_route = NULL;
+			}
+			if(worker->captive_route_fd != -1) {
+				sock_close(worker->captive_route_fd);
+				worker->captive_route_fd = -1;
+			}
 			break;
 		}
 		captive_trigger_event(worker->captive_trigger, &ev,
