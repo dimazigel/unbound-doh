@@ -132,6 +132,10 @@
  *		captive prints starts with text.
  *	o CHECK_CAPTIVE_EXACT text - fails unless the whole state line equals
  *		text (@LOOPBACK@ stands for the name of the loopback interface).
+ *	o CHECK_CAPTIVE_JOIN text - fails unless the join trigger's line
+ *		(captive-join: ..., then ", created N route sockets, N timers",
+ *		the totals since the start) starts with text. "CAPTIVE join
+ *		IFACE ADDR ..." is the command by hand.
  *	o FLUSH_MESSAGE name type class - flushes entry in message cache.
  *	o EXPIRE_MESSAGE name type class - expires entry in message cache.
  *	o ERROR - the first pending query fails as one that did not leave, as
@@ -300,6 +304,8 @@ struct replay_moment {
 		repevt_check_captive,
 		/** CHECK_CAPTIVE_EXACT: the whole line must equal the text */
 		repevt_check_captive_exact,
+		/** check the join trigger's line (starts with the text) */
+		repevt_check_captive_join,
 		/** cause traffic to flow */
 		repevt_traffic
 	}

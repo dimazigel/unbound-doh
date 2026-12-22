@@ -1,0 +1,27 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test that with captive-join off (the default) the join trigger does not exist: no routing socket, no timer, no state, and the control command is refused
+
+; nothing was created at the start
+STEP 1 CHECK_CAPTIVE_JOIN captive-join: no, created 0 route sockets, 0 timers
+
+; the join command by hand is refused: the trigger is not there, and it is
+; not made by the command
+STEP 2 CAPTIVE join @LOOPBACK@ 192.0.2.53
+STEP 3 CHECK_CAPTIVE_JOIN captive-join: no, created 0 route sockets, 0 timers
+
+; cafe mode itself is unchanged
+STEP 4 CAPTIVE 30 192.0.2.53
+STEP 5 CHECK_CAPTIVE captive: on 192.0.2.53
+STEP 6 CHECK_CAPTIVE_JOIN captive-join: no, created 0 route sockets, 0 timers
+
+SCENARIO_END

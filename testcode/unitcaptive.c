@@ -41,6 +41,7 @@
 #include "config.h"
 #include "testcode/unitmain.h"
 #include "services/captive.h"
+#include "services/captive_trigger.h"
 #include "services/modstack.h"
 #include "util/module.h"
 #include "iterator/iter_delegpt.h"
@@ -48,8 +49,13 @@
 #include "util/net_help.h"
 #include "util/config_file.h"
 #include "util/regional.h"
+#include <time.h>
 #ifdef HAVE_NET_IF_H
 #include <net/if.h>
+#endif
+#ifdef USE_CAPTIVE_ROUTE
+#include <net/if_dl.h>
+#include <net/route.h>
 #endif
 #ifdef HAVE_NETIOAPI_H
 #include <netioapi.h>
@@ -665,6 +671,1255 @@ bind_test(void)
 	sock_close(fd);
 }
 
+/* ---- the join trigger (services/captive_trigger.c): logging only ---- */
+
+/** the name filter: physical, virtual, tunnel */
+static void
+trigger_kind_test(void)
+{
+	unit_show_feature("captive join interface kinds");
+	unit_assert(captive_if_kind("en0", 0, 0) == cif_physical);
+	unit_assert(captive_if_kind("en12", 0, 0) == cif_physical);
+	unit_assert(captive_if_kind("em0", 0, 0) == cif_physical);
+	unit_assert(captive_if_kind("wlan0", 0, 0) == cif_physical);
+	/* the names to skip: a prefix and digits */
+	unit_assert(captive_if_kind("lo0", 0, 0) == cif_virtual);
+	unit_assert(captive_if_kind("awdl0", 0, 0) == cif_virtual);
+	unit_assert(captive_if_kind("llw0", 0, 0) == cif_virtual);
+	unit_assert(captive_if_kind("bridge100", 0, 0) == cif_virtual);
+	unit_assert(captive_if_kind("ap1", 0, 0) == cif_virtual);
+	unit_assert(captive_if_kind("feth3966", 0, 0) == cif_virtual);
+	unit_assert(captive_if_kind("zt0", 0, 0) == cif_virtual);
+	unit_assert(captive_if_kind("utun4", 0, 0) == cif_tunnel);
+	unit_assert(captive_if_kind("gif0", 0, 0) == cif_tunnel);
+	unit_assert(captive_if_kind("stf0", 0, 0) == cif_tunnel);
+	unit_assert(captive_if_kind("ipsec0", 0, 0) == cif_tunnel);
+	unit_assert(captive_if_kind("ppp0", 0, 0) == cif_tunnel);
+	unit_assert(captive_if_kind("wg0", 0, 0) == cif_tunnel);
+	/* a name that only starts like one is not it */
+	unit_assert(captive_if_kind("apple0", 0, 0) == cif_physical);
+	unit_assert(captive_if_kind("lo", 0, 0) == cif_virtual);
+	unit_assert(captive_if_kind("loop1x", 0, 0) == cif_physical);
+	unit_assert(captive_if_kind("", 0, 0) == cif_virtual);
+	unit_assert(captive_if_kind(NULL, 0, 0) == cif_virtual);
+#if defined(IFF_LOOPBACK) && defined(IFF_POINTOPOINT)
+	/* the flags, if known, decide what the name does not */
+	unit_assert(captive_if_kind("xx0", IFF_LOOPBACK, 1) == cif_virtual);
+	unit_assert(captive_if_kind("xx0", IFF_POINTOPOINT, 1) == cif_tunnel);
+	unit_assert(captive_if_kind("xx0", IFF_LOOPBACK, 0) == cif_physical);
+	unit_assert(captive_if_kind("en0", 0, 1) == cif_physical);
+#endif
+}
+
+/** DHCP option 114 */
+static void
+trigger_opt114_test(void)
+{
+	char out[300];
+	const char* uri = "https://portal.example.com/api";
+	const char* urn = "urn:ietf:params:capport:unrestricted";
+	const unsigned char bad[] = { 'h', 't', ' ', 'p' };
+	const unsigned char ctl[] = { 'h', 0x01, 'p' };
+	const unsigned char hi[] = { 'h', 0xc3, 0xa9 };
+	unsigned char big[300];
+	unit_show_feature("captive join option 114");
+	unit_assert(captive_opt114_parse(NULL, 0, out, sizeof(out)) == cjo_none);
+	unit_assert(out[0] == 0);
+	unit_assert(captive_opt114_parse((const unsigned char*)uri,
+		(int)strlen(uri), out, sizeof(out)) == cjo_uri);
+	unit_assert(strcmp(out, uri) == 0);
+	unit_assert(captive_opt114_parse((const unsigned char*)urn,
+		(int)strlen(urn), out, sizeof(out)) == cjo_unrestricted);
+	unit_assert(captive_opt114_parse((const unsigned char*)"URN:IETF:Params:"
+		"CAPPORT:Unrestricted", 36, out, sizeof(out)) ==
+		cjo_unrestricted);
+	unit_assert(captive_opt114_parse(bad, sizeof(bad), out, sizeof(out))
+		== cjo_invalid);
+	unit_assert(captive_opt114_parse(ctl, sizeof(ctl), out, sizeof(out))
+		== cjo_invalid);
+	unit_assert(captive_opt114_parse(hi, sizeof(hi), out, sizeof(out))
+		== cjo_invalid);
+	memset(big, 'a', sizeof(big));
+	unit_assert(captive_opt114_parse(big, 255, out, 100) == cjo_invalid);
+	unit_assert(captive_opt114_parse(big, 255, out, sizeof(out)) == cjo_uri);
+}
+
+/** a lease for the tests */
+static void
+mk_lease(struct captive_lease* l, const char* ifn, const char* addr,
+	const char* router, const char* sid, const char* s1, const char* s2)
+{
+	memset(l, 0, sizeof(*l));
+	snprintf(l->ifname, sizeof(l->ifname), "%s", ifn);
+	l->ifindex = 6;
+	snprintf(l->addr, sizeof(l->addr), "%s", addr);
+	snprintf(l->router, sizeof(l->router), "%s", router);
+	snprintf(l->server_id, sizeof(l->server_id), "%s", sid);
+	l->have_ipv4 = l->have_dns = l->have_dhcp = 1;
+	if(s1) snprintf(l->servers[l->num_servers++], CAPTIVE_JOIN_ADDR_MAX,
+		"%s", s1);
+	if(s2) snprintf(l->servers[l->num_servers++], CAPTIVE_JOIN_ADDR_MAX,
+		"%s", s2);
+}
+
+/** the same network, the decision and the log line */
+static void
+trigger_lease_test(void)
+{
+	struct captive_lease a, b;
+	struct captive_join_info info;
+	char buf[1024];
+	unit_show_feature("captive join lease, decision and log line");
+	mk_lease(&a, "en0", "192.0.2.10", "192.0.2.1", "192.0.2.1",
+		"192.0.2.53", NULL);
+	mk_lease(&b, "en0", "192.0.2.10", "192.0.2.1", "192.0.2.1",
+		"198.51.100.53", NULL);
+	/* the servers are not part of the identity: the four things are */
+	unit_assert(captive_lease_same(&a, &b));
+	snprintf(b.addr, sizeof(b.addr), "192.0.2.11");
+	unit_assert(!captive_lease_same(&a, &b));
+	mk_lease(&b, "en0", "192.0.2.10", "192.0.2.2", "192.0.2.1", NULL, NULL);
+	unit_assert(!captive_lease_same(&a, &b));
+	mk_lease(&b, "en0", "192.0.2.10", "192.0.2.1", "192.0.2.9", NULL, NULL);
+	unit_assert(!captive_lease_same(&a, &b));
+	mk_lease(&b, "en1", "192.0.2.10", "192.0.2.1", "192.0.2.1", NULL, NULL);
+	unit_assert(!captive_lease_same(&a, &b));
+
+	/* the sample line of the design, word for word */
+	memset(&info, 0, sizeof(info));
+	mk_lease(&info.lease, "en0", "192.0.2.10", "192.0.2.1", "192.0.2.1",
+		"192.0.2.53", "198.51.100.53");
+	info.source = cjs_route;
+	info.tries = 2;
+	info.read_ms = 45;
+	unit_assert(captive_join_decide(&info) == cjv_open);
+	captive_join_format(&info, cjv_open, buf, sizeof(buf));
+	unit_assert(strcmp(buf, "interface en0 index 6 address 192.0.2.10 "
+		"router 192.0.2.1 serverid 192.0.2.1 servers "
+		"192.0.2.53,198.51.100.53 option114 none source route read 2 "
+		"tries 45 ms tunnel-default no; would open the join window "
+		"and hold everything but the probe names for 3 s") == 0);
+	/* the default route: the lease's interface, a virtual one (a
+	 * ZeroTier-like), none: the window opens. A tunnel, another
+	 * physical interface: it does not */
+	snprintf(info.default_if, sizeof(info.default_if), "en0");
+	unit_assert(captive_join_decide(&info) == cjv_open);
+	snprintf(info.default_if, sizeof(info.default_if), "feth3966");
+	unit_assert(captive_join_decide(&info) == cjv_open);
+	snprintf(info.default_if, sizeof(info.default_if), "utun4");
+	unit_assert(captive_join_decide(&info) == cjv_tunnel);
+	captive_join_format(&info, cjv_tunnel, buf, sizeof(buf));
+	unit_assert(strstr(buf, "default-interface utun4 tunnel-default yes; "
+		"tunnel default: would not open the join window") != NULL);
+	snprintf(info.default_if, sizeof(info.default_if), "en5");
+	unit_assert(captive_join_decide(&info) == cjv_secondary);
+	captive_join_format(&info, cjv_secondary, buf, sizeof(buf));
+	unit_assert(strstr(buf, "secondary interface: would not open the "
+		"join window") != NULL);
+	/* no servers */
+	info.default_if[0] = 0;
+	info.lease.num_servers = 0;
+	unit_assert(captive_join_decide(&info) == cjv_open_no_servers);
+	captive_join_format(&info, cjv_open_no_servers, buf, sizeof(buf));
+	unit_assert(strstr(buf, "servers none ") != NULL);
+	unit_assert(strstr(buf, "no servers: would open the join window") !=
+		NULL);
+	/* unknown parts, an option 114, a partial read */
+	memset(&info, 0, sizeof(info));
+	snprintf(info.lease.ifname, sizeof(info.lease.ifname), "en0");
+	memcpy(info.lease.opt114, "https://portal.example.com/api", 30);
+	info.lease.opt114_len = 30;
+	info.source = cjs_command;
+	info.incomplete = 1;
+	captive_join_format(&info, cjv_open_no_servers, buf, sizeof(buf));
+	unit_assert(strstr(buf, "address unknown router unknown serverid "
+		"unknown servers none option114 https://portal.example.com/api "
+		"source command read 0 tries 0 ms incomplete tunnel-default "
+		"no;") != NULL);
+	/* a buffer that is too small is cut, not overrun */
+	captive_join_format(&info, cjv_open, buf, 20);
+	unit_assert(strlen(buf) < 20);
+}
+
+/** the poll interval, the debounce, the choice of trigger */
+static void
+trigger_misc_test(void)
+{
+	struct captive_debounce db;
+	int degraded, i;
+	unit_show_feature("captive join poll interval, debounce, trigger choice");
+	unit_assert(captive_poll_interval(250, 100, 5100) == 250);
+	unit_assert(captive_poll_interval(250, 5100, 5100) ==
+		CAPTIVE_POLL_STEADY_MS);
+	unit_assert(captive_poll_interval(250, 9000, 0) ==
+		CAPTIVE_POLL_STEADY_MS);
+
+	memset(&db, 0, sizeof(db));
+	unit_assert(captive_debounce_event(&db, 6, 1000) == 1);
+	/* a burst: absorbed, and it extends the burst */
+	unit_assert(captive_debounce_event(&db, 6, 1100) == 0);
+	unit_assert(captive_debounce_event(&db, 6, 1350) == 0);
+	unit_assert(captive_debounce_event(&db, 6, 1640) == 0);
+	/* another interface has its own burst */
+	unit_assert(captive_debounce_event(&db, 7, 1650) == 1);
+	/* quiet for long enough: a new edge */
+	unit_assert(captive_debounce_event(&db, 6, 1640+CAPTIVE_DEBOUNCE_MS)
+		== 1);
+	/* a reset: the next one is new at once */
+	unit_assert(captive_debounce_event(&db, 6, 2000) == 0);
+	captive_debounce_reset(&db, 6);
+	unit_assert(captive_debounce_event(&db, 6, 2001) == 1);
+	/* more interfaces than slots: the oldest is forgotten, no crash */
+	for(i=100; i<100+3*CAPTIVE_DEBOUNCE_SLOTS; i++)
+		unit_assert(captive_debounce_event(&db, (unsigned)i, 3000+i)
+			== 1);
+	/* a clock that went back is a new burst */
+	unit_assert(captive_debounce_event(&db, 100+3*CAPTIVE_DEBOUNCE_SLOTS-1,
+		10) == 1);
+
+	unit_assert(captive_trigger_resolve(CFG_CAPTIVE_TRIG_AUTO, 1, 1,
+		&degraded) == CFG_CAPTIVE_TRIG_ROUTE && !degraded);
+	unit_assert(captive_trigger_resolve(CFG_CAPTIVE_TRIG_AUTO, 0, 1,
+		&degraded) == CFG_CAPTIVE_TRIG_POLL && !degraded);
+	unit_assert(captive_trigger_resolve(CFG_CAPTIVE_TRIG_AUTO, 0, 0,
+		&degraded) == CFG_CAPTIVE_TRIG_COMMAND && !degraded);
+	unit_assert(captive_trigger_resolve(CFG_CAPTIVE_TRIG_ROUTE, 1, 0,
+		&degraded) == CFG_CAPTIVE_TRIG_ROUTE && !degraded);
+	unit_assert(captive_trigger_resolve(CFG_CAPTIVE_TRIG_ROUTE, 0, 0,
+		&degraded) == CFG_CAPTIVE_TRIG_COMMAND && degraded);
+	unit_assert(captive_trigger_resolve(CFG_CAPTIVE_TRIG_ROUTE, 0, 1,
+		&degraded) == CFG_CAPTIVE_TRIG_POLL && degraded);
+	unit_assert(captive_trigger_resolve(CFG_CAPTIVE_TRIG_POLL, 1, 0,
+		&degraded) == CFG_CAPTIVE_TRIG_COMMAND && degraded);
+	unit_assert(captive_trigger_resolve(CFG_CAPTIVE_TRIG_POLL, 0, 1,
+		&degraded) == CFG_CAPTIVE_TRIG_POLL && !degraded);
+	unit_assert(captive_trigger_resolve(CFG_CAPTIVE_TRIG_COMMAND, 1, 1,
+		&degraded) == CFG_CAPTIVE_TRIG_COMMAND && !degraded);
+}
+
+/** the options: parse, print, range */
+static void
+trigger_config_test(void)
+{
+	int v = -1;
+	struct config_file* cfg = config_create();
+	char* out;
+	unit_show_feature("captive join options");
+	unit_assert(cfg);
+	/* the defaults: the daemon is as before */
+	unit_assert(cfg->captive_join == CFG_CAPTIVE_JOIN_NO);
+	unit_assert(cfg->captive_join_trigger == CFG_CAPTIVE_TRIG_AUTO);
+	unit_assert(cfg->captive_join_poll == 250);
+	unit_assert(cfg_parse_captive_join("no", &v) == 1 && v == 0);
+	unit_assert(cfg_parse_captive_join("log-only", &v) == 1 && v == 1);
+	/* yes is not built in this version: told apart from a typo */
+	unit_assert(cfg_parse_captive_join("yes", &v) == -1);
+	unit_assert(cfg_parse_captive_join("maybe", &v) == 0);
+	unit_assert(cfg_parse_captive_join_trigger("auto", &v) == 1 && v == 0);
+	unit_assert(cfg_parse_captive_join_trigger("route", &v) == 1 && v == 1);
+	unit_assert(cfg_parse_captive_join_trigger("poll", &v) == 1 && v == 2);
+	unit_assert(cfg_parse_captive_join_trigger("command", &v) == 1 &&
+		v == 3);
+	unit_assert(cfg_parse_captive_join_trigger("netlink", &v) == 0);
+	/* set_option and get_option agree */
+	unit_assert(config_set_option(cfg, "captive-join:", "log-only"));
+	unit_assert(cfg->captive_join == CFG_CAPTIVE_JOIN_LOGONLY);
+	unit_assert(!config_set_option(cfg, "captive-join:", "yes"));
+	unit_assert(cfg->captive_join == CFG_CAPTIVE_JOIN_LOGONLY);
+	unit_assert(!config_set_option(cfg, "captive-join:", "log"));
+	unit_assert(config_set_option(cfg, "captive-join-trigger:", "poll"));
+	unit_assert(cfg->captive_join_trigger == CFG_CAPTIVE_TRIG_POLL);
+	unit_assert(!config_set_option(cfg, "captive-join-trigger:", "x"));
+	unit_assert(config_set_option(cfg, "captive-join-poll:", "100"));
+	unit_assert(config_set_option(cfg, "captive-join-poll:", "5000"));
+	unit_assert(cfg->captive_join_poll == 5000);
+	unit_assert(!config_set_option(cfg, "captive-join-poll:", "99"));
+	unit_assert(!config_set_option(cfg, "captive-join-poll:", "5001"));
+	unit_assert(!config_set_option(cfg, "captive-join-poll:", "0"));
+	unit_assert(!config_set_option(cfg, "captive-join-poll:", "fast"));
+	unit_assert(cfg->captive_join_poll == 5000);
+	out = NULL;
+	{
+		/* printed as a file reads them */
+		char* ve[3];
+		int i;
+		const char* names[3] = { "captive-join", "captive-join-trigger",
+			"captive-join-poll" };
+		for(i=0; i<3; i++) {
+			ve[i] = NULL;
+			unit_assert(config_get_option_collate(cfg, names[i],
+				&ve[i]) == 0);
+			unit_assert(ve[i]);
+		}
+		unit_assert(strcmp(ve[0], "log-only") == 0);
+		unit_assert(strcmp(ve[1], "poll") == 0);
+		unit_assert(strcmp(ve[2], "5000") == 0);
+		for(i=0; i<3; i++) free(ve[i]);
+	}
+	(void)out;
+	config_delete(cfg);
+}
+
+#ifdef USE_CAPTIVE_ROUTE
+/** the alignment of a socket address in a routing message, as the
+ * decoder's: macOS 4 bytes, the BSDs a long */
+static size_t
+rtm_round(size_t l)
+{
+#ifdef __APPLE__
+	size_t al = sizeof(uint32_t);
+#else
+	size_t al = sizeof(long);
+#endif
+	return l == 0 ? al : (l + al - 1) & ~(al - 1);
+}
+
+/** append a sockaddr_in to a message under construction */
+static size_t
+rtm_put_in(unsigned char* buf, size_t off, const char* ip)
+{
+	struct sockaddr_in sin;
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_family = AF_INET;
+#ifdef HAVE_STRUCT_SOCKADDR_IN_SIN_LEN
+	sin.sin_len = sizeof(sin);
+#endif
+	unit_assert(inet_pton(AF_INET, ip, &sin.sin_addr) == 1);
+	/* sin_len is always there on the systems that have a routing socket */
+	buf[off] = (unsigned char)sizeof(sin);
+	memcpy(buf+off+1, ((unsigned char*)&sin)+1, sizeof(sin)-1);
+	memset(buf+off+sizeof(sin), 0, rtm_round(sizeof(sin))-sizeof(sin));
+	return off + rtm_round(sizeof(sin));
+}
+
+/** append a sockaddr_in6 */
+static size_t
+rtm_put_in6(unsigned char* buf, size_t off, const char* ip)
+{
+	struct sockaddr_in6 sin6;
+	memset(&sin6, 0, sizeof(sin6));
+	sin6.sin6_family = AF_INET6;
+	unit_assert(inet_pton(AF_INET6, ip, &sin6.sin6_addr) == 1);
+	memcpy(buf+off, &sin6, sizeof(sin6));
+	buf[off] = (unsigned char)sizeof(sin6);
+	buf[off+1] = AF_INET6;
+	return off + rtm_round(sizeof(sin6));
+}
+
+/** append a sockaddr_dl with the interface name */
+static size_t
+rtm_put_dl(unsigned char* buf, size_t off, unsigned int idx, const char* name)
+{
+	struct sockaddr_dl dl;
+	size_t n = strlen(name), len;
+	memset(&dl, 0, sizeof(dl));
+	dl.sdl_family = AF_LINK;
+	dl.sdl_index = (unsigned short)idx;
+	dl.sdl_nlen = (unsigned char)n;
+	memcpy(dl.sdl_data, name, n);
+	len = offsetof(struct sockaddr_dl, sdl_data) + n;
+	if(len < sizeof(dl))
+		len = sizeof(dl);
+	dl.sdl_len = (unsigned char)len;
+	memcpy(buf+off, &dl, sizeof(dl));
+	return off + rtm_round(len);
+}
+
+/** an RTM_NEWADDR or RTM_DELADDR message: netmask, the interface (with its
+ * name if given) and the address; the message length is filled in */
+static size_t
+rtm_addr_msg(unsigned char* buf, int type, unsigned int idx, const char* ip,
+	const char* ifname)
+{
+	struct ifa_msghdr h;
+	size_t off = sizeof(h);
+	int addrs = RTA_NETMASK | RTA_IFA;
+	memset(buf, 0, 512);
+	memset(&h, 0, sizeof(h));
+	h.ifam_version = RTM_VERSION;
+	h.ifam_type = (unsigned char)type;
+	h.ifam_index = (unsigned short)idx;
+	if(ifname)
+		addrs |= RTA_IFP;
+	h.ifam_addrs = addrs;
+	off = sizeof(h);
+	off = rtm_put_in(buf, off, "255.255.255.0");
+	if(ifname)
+		off = rtm_put_dl(buf, off, idx, ifname);
+	if(strchr(ip, ':'))
+		off = rtm_put_in6(buf, off, ip);
+	else	off = rtm_put_in(buf, off, ip);
+	h.ifam_msglen = (unsigned short)off;
+	memcpy(buf, &h, sizeof(h));
+	return off;
+}
+
+/** an RTM_IFINFO message */
+static size_t
+rtm_link_msg(unsigned char* buf, unsigned int idx, unsigned int flags)
+{
+	struct if_msghdr h;
+	memset(buf, 0, 512);
+	memset(&h, 0, sizeof(h));
+	h.ifm_msglen = (unsigned short)sizeof(h);
+	h.ifm_version = RTM_VERSION;
+	h.ifm_type = RTM_IFINFO;
+	h.ifm_index = (unsigned short)idx;
+	h.ifm_flags = (int)flags;
+	memcpy(buf, &h, sizeof(h));
+	return sizeof(h);
+}
+
+/** decode routing messages from crafted buffers: good, truncated, garbage */
+static void
+trigger_rtm_test(void)
+{
+	unsigned char buf[512], g[512];
+	struct captive_rtm_event ev;
+	size_t n, i;
+	unsigned int seed = 12345;
+	unit_show_feature("captive join routing message decoder");
+	n = rtm_addr_msg(buf, RTM_NEWADDR, 6, "192.0.2.10", NULL);
+	unit_assert(captive_rtm_decode(buf, n, &ev) == rtm_addr_new);
+	unit_assert(ev.ifindex == 6 && ev.family == AF_INET &&
+		strcmp(ev.addr, "192.0.2.10") == 0 && ev.ifname[0] == 0);
+	/* with the interface name in the message */
+	n = rtm_addr_msg(buf, RTM_NEWADDR, 6, "192.0.2.10", "en0");
+	unit_assert(captive_rtm_decode(buf, n, &ev) == rtm_addr_new);
+	unit_assert(strcmp(ev.ifname, "en0") == 0);
+	unit_assert(strcmp(ev.addr, "192.0.2.10") == 0);
+	/* removed */
+	n = rtm_addr_msg(buf, RTM_DELADDR, 6, "192.0.2.10", "en0");
+	unit_assert(captive_rtm_decode(buf, n, &ev) == rtm_addr_del);
+	unit_assert(ev.family == AF_INET);
+	/* an IPv6 address: decoded, the trigger leaves it */
+	n = rtm_addr_msg(buf, RTM_NEWADDR, 6, "2001:db8::10", NULL);
+	unit_assert(captive_rtm_decode(buf, n, &ev) == rtm_addr_new);
+	unit_assert(ev.family == AF_INET6 &&
+		strcmp(ev.addr, "2001:db8::10") == 0);
+	/* the link: flags */
+	n = rtm_link_msg(buf, 6, IFF_UP|IFF_RUNNING);
+	unit_assert(captive_rtm_decode(buf, n, &ev) == rtm_link);
+	unit_assert(ev.ifindex == 6 && ev.have_flags &&
+		(ev.flags & IFF_UP) && (ev.flags & IFF_RUNNING));
+	n = rtm_link_msg(buf, 6, IFF_UP);
+	unit_assert(captive_rtm_decode(buf, n, &ev) == rtm_link);
+	unit_assert(!(ev.flags & IFF_RUNNING));
+	/* a message type that does not matter */
+	n = rtm_addr_msg(buf, RTM_NEWADDR, 6, "192.0.2.10", NULL);
+	buf[3] = RTM_ADD;
+	unit_assert(captive_rtm_decode(buf, n, &ev) == rtm_ignore);
+	unit_assert(ev.family == 0 && ev.addr[0] == 0);
+	/* the wrong version, a length that is longer than the read, shorter
+	 * than the header, zero */
+	n = rtm_addr_msg(buf, RTM_NEWADDR, 6, "192.0.2.10", "en0");
+	buf[2] = RTM_VERSION + 1;
+	unit_assert(captive_rtm_decode(buf, n, &ev) == rtm_bad);
+	buf[2] = RTM_VERSION;
+	unit_assert(captive_rtm_decode(buf, n-1, &ev) == rtm_bad);
+	buf[0] = buf[1] = 0;
+	unit_assert(captive_rtm_decode(buf, n, &ev) == rtm_bad);
+	buf[0] = 2; buf[1] = 0;
+	unit_assert(captive_rtm_decode(buf, n, &ev) == rtm_bad);
+	/* every truncation of a good message (with the length field cut
+	 * with it, and without) is bad or ignored, never a read past the
+	 * end: the sanitizers watch */
+	n = rtm_addr_msg(buf, RTM_NEWADDR, 6, "192.0.2.10", "en0");
+	for(i=0; i<n; i++) {
+		unsigned char* copy = (unsigned char*)malloc(i?i:1);
+		unit_assert(copy);
+		memcpy(copy, buf, i);
+		unit_assert(captive_rtm_decode(copy, i, &ev) == rtm_bad);
+		/* the length field claims what is there, the sockaddrs do not
+		 * fit */
+		if(i >= 4) {
+			unsigned short l = (unsigned short)i;
+			memcpy(copy, &l, sizeof(l));
+			captive_rtm_decode(copy, i, &ev);
+		}
+		free(copy);
+	}
+	unit_assert(captive_rtm_decode(NULL, 0, &ev) == rtm_bad);
+	/* a sockaddr that claims to be longer than the message */
+	n = rtm_addr_msg(buf, RTM_NEWADDR, 6, "192.0.2.10", NULL);
+	buf[sizeof(struct ifa_msghdr)] = 250;
+	unit_assert(captive_rtm_decode(buf, n, &ev) == rtm_bad);
+	/* garbage: random bytes, and good ones with a byte flipped; the
+	 * answer does not matter, the run does */
+	for(i=0; i<20000; i++) {
+		size_t k, len;
+		unsigned short l;
+		for(k=0; k<sizeof(g); k++) {
+			seed = seed*1103515245u + 12345u;
+			g[k] = (unsigned char)(seed >> 16);
+		}
+		len = 1 + (g[0] % (sizeof(g)-1));
+		if(i % 2) {
+			/* a believable header */
+			l = (unsigned short)len;
+			memcpy(g, &l, sizeof(l));
+			g[2] = RTM_VERSION;
+			g[3] = (unsigned char)(i % 4 == 1 ? RTM_NEWADDR :
+				RTM_IFINFO);
+		}
+		(void)captive_rtm_decode(g, len, &ev);
+	}
+	n = rtm_addr_msg(buf, RTM_NEWADDR, 6, "192.0.2.10", "en0");
+	for(i=0; i<n*8; i++) {
+		memcpy(g, buf, n);
+		g[i/8] ^= (unsigned char)(1u << (i%8));
+		(void)captive_rtm_decode(g, n, &ev);
+	}
+}
+#endif /* USE_CAPTIVE_ROUTE */
+
+/** the join command: IFACE and the lease's servers */
+static void
+trigger_command_test(void)
+{
+	struct captive_args a;
+	char big[1200];
+	unsigned int i1 = ll_index(1);
+#ifdef HAVE_IF_NAMETOINDEX
+	char name[IF_NAMESIZE+1], s[128];
+#endif
+	unit_show_feature("captive join command arguments");
+	unit_assert(parse("join", &a) == captive_cmd_error);
+	unit_assert(parse("join  ", &a) == captive_cmd_error);
+	unit_assert(parse("join no-such-if0 192.0.2.53", &a) ==
+		captive_cmd_error);
+#ifdef HAVE_IF_NAMETOINDEX
+	if(i1 != 0 && if_indextoname(i1, name)) {
+		snprintf(s, sizeof(s), "join %s 192.0.2.53", name);
+		unit_assert(parse(s, &a) == captive_cmd_join);
+		unit_assert(a.num == 1 && a.ifindex == i1 && a.secs == 0 &&
+			strcmp(a.ifname, name) == 0);
+		/* all of them, in order, a repeat once */
+		snprintf(s, sizeof(s), "join %s 192.0.2.53 198.51.100.53 "
+			"192.0.2.53 203.0.113.53", name);
+		unit_assert(parse(s, &a) == captive_cmd_join);
+		unit_assert(a.num == 3);
+		snprintf(s, sizeof(s), "join %s 192.0.2.53 2001:db8::53", name);
+		unit_assert(parse(s, &a) == captive_cmd_join);
+		unit_assert(a.num == 2);
+		/* at most CAPTIVE_MAX_ADDRS */
+		snprintf(s, sizeof(s), "join %s 192.0.2.1 192.0.2.2 192.0.2.3 "
+			"192.0.2.4", name);
+		unit_assert(parse(s, &a) == captive_cmd_join && a.num == 4);
+		snprintf(s, sizeof(s), "join %s 192.0.2.1 192.0.2.2 192.0.2.3 "
+			"192.0.2.4 192.0.2.5", name);
+		unit_assert(parse(s, &a) == captive_cmd_error);
+		/* no address; a bad one; the unspecified one; a name; if= */
+		snprintf(s, sizeof(s), "join %s", name);
+		unit_assert(parse(s, &a) == captive_cmd_error);
+		snprintf(s, sizeof(s), "join %s 192.0.2.999", name);
+		unit_assert(parse(s, &a) == captive_cmd_error);
+		snprintf(s, sizeof(s), "join %s 0.0.0.0", name);
+		unit_assert(parse(s, &a) == captive_cmd_error);
+		snprintf(s, sizeof(s), "join %s example.com", name);
+		unit_assert(parse(s, &a) == captive_cmd_error);
+		snprintf(s, sizeof(s), "join %s if=%s 192.0.2.53", name, name);
+		unit_assert(parse(s, &a) == captive_cmd_error);
+		snprintf(s, sizeof(s), "join %s 192.0.2.53 if=%s", name, name);
+		unit_assert(parse(s, &a) == captive_cmd_error);
+		/* too long for the parser's copy */
+		memset(big, 'a', sizeof(big));
+		memcpy(big, "join ", 5);
+		memcpy(big+5, name, strlen(name));
+		big[5+strlen(name)] = ' ';
+		big[sizeof(big)-1] = 0;
+		unit_assert(parse(big, &a) == captive_cmd_error);
+	}
+#endif
+	(void)i1; (void)big;
+	/* the other forms are as they were */
+	unit_assert(parse("off", &a) == captive_cmd_off);
+	unit_assert(parse("", &a) == captive_cmd_show);
+	unit_assert(parse("30 192.0.2.53", &a) == captive_cmd_set);
+}
+
+/** a store that gives what the test says: one snapshot per read, the last
+ * one for ever */
+struct fake_store {
+	/** the snapshots, one per read */
+	struct captive_snapshot snap[8];
+	/** the result of each read: 1, 0 (failed) or -1 (no store) */
+	int rc[8];
+	/** how many */
+	int num;
+	/** reads made */
+	int reads;
+	/** each read takes this long, ms (a stalled configd) */
+	int delay_ms;
+};
+
+/** the reader of the fake store */
+static int
+fake_store_read(void* arg, struct captive_snapshot* s)
+{
+	struct fake_store* f = (struct fake_store*)arg;
+	int i = f->reads < f->num ? f->reads : f->num-1;
+	f->reads++;
+	if(f->delay_ms) {
+		struct timespec ts;
+		ts.tv_sec = f->delay_ms/1000;
+		ts.tv_nsec = (long)(f->delay_ms%1000)*1000000L;
+		(void)nanosleep(&ts, NULL);
+	}
+	memset(s, 0, sizeof(*s));
+	if(f->rc[i] == 1)
+		memcpy(s, &f->snap[i], sizeof(*s));
+	return f->rc[i];
+}
+
+/** put the lease in a snapshot, with the default interface */
+static void
+snap_put(struct captive_snapshot* s, const struct captive_lease* l,
+	const char* default_if)
+{
+	memset(s, 0, sizeof(*s));
+	if(l) {
+		memcpy(&s->lease[0], l, sizeof(*l));
+		s->num = 1;
+	}
+	snprintf(s->default_if, sizeof(s->default_if), "%s", default_if);
+}
+
+/** a routing message of an address event on an interface that has a name
+ * already (the daemon resolves it) */
+static void
+ev_addr(struct captive_rtm_event* ev, enum captive_rtm_kind kind,
+	const char* ifn, unsigned int idx, const char* ip)
+{
+	memset(ev, 0, sizeof(*ev));
+	ev->kind = kind;
+	ev->ifindex = idx;
+	snprintf(ev->ifname, sizeof(ev->ifname), "%s", ifn);
+	ev->family = strchr(ip, ':') ? AF_INET6 : AF_INET;
+	snprintf(ev->addr, sizeof(ev->addr), "%s", ip);
+}
+
+/** the engine, with a fake store and a fake clock */
+static void
+trigger_engine_test(void)
+{
+	struct captive* c = captive_create();
+	struct fake_store f;
+	struct captive_trigger_ops ops;
+	struct captive_trigger* t;
+	struct captive_lease l, l2;
+	struct captive_rtm_event ev;
+	struct captive_args a;
+	size_t jc[CAPTIVE_JC_NUM];
+	long long now = 100000;
+	int i;
+	unit_show_feature("captive join trigger engine");
+	unit_assert(c);
+	memset(&f, 0, sizeof(f));
+	ops.snapshot = fake_store_read;
+	ops.arg = &f;
+	mk_lease(&l, "en0", "192.0.2.10", "192.0.2.1", "192.0.2.1",
+		"192.0.2.53", "198.51.100.53");
+	mk_lease(&l2, "en0", "192.0.2.20", "192.0.2.1", "192.0.2.1",
+		"192.0.2.53", NULL);
+
+	/* ---- route mode: the lease is in the store at the first read ---- */
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, &ops);
+	unit_assert(t);
+	f.num = 1; f.rc[0] = 1;
+	snap_put(&f.snap[0], NULL, "en0");
+	captive_trigger_seed(t, now);	/* nothing yet: no lease, no edge */
+	unit_assert(captive_trigger_next(t, now) == -1);
+	snap_put(&f.snap[0], &l, "en0");
+	f.reads = 0;
+	ev_addr(&ev, rtm_addr_new, "en0", 6, "192.0.2.10");
+	captive_trigger_event(t, &ev, now);
+	unit_assert(captive_trigger_next(t, now) == 0);
+	captive_trigger_run(t, now);
+	unit_assert(f.reads == 1 && t->edges == 1);
+	captive_get_join(c, jc);
+	unit_assert(jc[CAPTIVE_JC_EDGES] == 1 && jc[CAPTIVE_JC_RETRIES] == 0 &&
+		jc[CAPTIVE_JC_READ_ERRORS] == 0 &&
+		jc[CAPTIVE_JC_TUNNEL_SKIPPED] == 0);
+	unit_assert(captive_trigger_next(t, now) == -1);
+	/* the same lease again (a renewal that the kernel announced) is not
+	 * a new network: no edge */
+	now += 5000;
+	captive_trigger_event(t, &ev, now);
+	captive_trigger_run(t, now);
+	unit_assert(t->edges == 1);
+	/* ... unless the address went away or the link was down meanwhile */
+	now += 5000;
+	ev_addr(&ev, rtm_addr_del, "en0", 6, "192.0.2.10");
+	captive_trigger_event(t, &ev, now);
+	ev_addr(&ev, rtm_addr_new, "en0", 6, "192.0.2.10");
+	captive_trigger_event(t, &ev, now+10);
+	captive_trigger_run(t, now+10);
+	unit_assert(t->edges == 2);
+	now += 5000;
+	memset(&ev, 0, sizeof(ev));
+	ev.kind = rtm_link; ev.ifindex = 6; ev.have_flags = 1;
+	ev.flags = IFF_UP;	/* not running: the link is down */
+	snprintf(ev.ifname, sizeof(ev.ifname), "en0");
+	captive_trigger_event(t, &ev, now);
+	ev_addr(&ev, rtm_addr_new, "en0", 6, "192.0.2.10");
+	captive_trigger_event(t, &ev, now+10);
+	captive_trigger_run(t, now+10);
+	unit_assert(t->edges == 3);
+	/* a burst: three events in 200 ms are one read job and one edge */
+	now += 5000;
+	ev_addr(&ev, rtm_addr_del, "en0", 6, "192.0.2.10");
+	captive_trigger_event(t, &ev, now);
+	ev_addr(&ev, rtm_addr_new, "en0", 6, "192.0.2.10");
+	captive_trigger_event(t, &ev, now+1);
+	captive_trigger_event(t, &ev, now+100);
+	captive_trigger_event(t, &ev, now+200);
+	f.reads = 0;
+	captive_trigger_run(t, now+201);
+	unit_assert(t->edges == 4 && f.reads == 1);
+	/* events that are not a join: IPv6, a tunnel, a virtual interface,
+	 * a self-assigned address, loopback, an interface with no name */
+	now += 5000;
+	ev_addr(&ev, rtm_addr_new, "en0", 6, "2001:db8::10");
+	captive_trigger_event(t, &ev, now);
+	ev_addr(&ev, rtm_addr_new, "utun4", 17, "192.0.2.77");
+	captive_trigger_event(t, &ev, now);
+	ev_addr(&ev, rtm_addr_new, "awdl0", 18, "192.0.2.78");
+	captive_trigger_event(t, &ev, now);
+	ev_addr(&ev, rtm_addr_new, "lo0", 1, "127.0.0.1");
+	captive_trigger_event(t, &ev, now);
+	ev_addr(&ev, rtm_addr_new, "en0", 6, "169.254.3.4");
+	captive_trigger_event(t, &ev, now);
+	ev_addr(&ev, rtm_addr_new, "", 6, "192.0.2.10");
+	captive_trigger_event(t, &ev, now);
+	unit_assert(captive_trigger_next(t, now) == -1 && t->edges == 4);
+	/* bad and ignored messages */
+	memset(&ev, 0, sizeof(ev));
+	ev.kind = rtm_bad;
+	captive_trigger_event(t, &ev, now);
+	ev.kind = rtm_ignore;
+	captive_trigger_event(t, &ev, now);
+	unit_assert(captive_trigger_next(t, now) == -1);
+	/* the status line says what it did */
+	{
+		char buf[256];
+		captive_trigger_status(t, 1, 1, buf, sizeof(buf));
+		unit_assert(strcmp(buf, "captive-join: log-only, trigger route, "
+			"route socket 1, timer 1, 4 edges, last en0 192.0.2.10 "
+			"would-open") == 0);
+	}
+	captive_trigger_delete(t);
+
+	/* ---- the lease is not in the store at first: the retries ---- */
+	captive_count_join(c, CAPTIVE_JC_EDGES, 0);
+	memset(&f, 0, sizeof(f));
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, &ops);
+	unit_assert(t);
+	f.num = 3; f.rc[0] = f.rc[1] = f.rc[2] = 1;
+	snap_put(&f.snap[0], NULL, "");		/* nothing */
+	snap_put(&f.snap[1], &l2, "en0");	/* the old lease */
+	snap_put(&f.snap[2], &l, "en0");	/* the new one */
+	now = 200000;
+	ev_addr(&ev, rtm_addr_new, "en0", 6, "192.0.2.10");
+	captive_get_join(c, jc);
+	{
+		size_t edges0 = jc[CAPTIVE_JC_EDGES], retr0 = jc[CAPTIVE_JC_RETRIES];
+		captive_trigger_event(t, &ev, now);
+		captive_trigger_run(t, now);
+		unit_assert(f.reads == 1 && t->edges == 0);
+		/* the next read is at +20 ms, then +50 */
+		unit_assert(captive_trigger_next(t, now) == 20);
+		captive_trigger_run(t, now+19);
+		unit_assert(f.reads == 1);
+		captive_trigger_run(t, now+20);
+		unit_assert(f.reads == 2 && t->edges == 0);
+		unit_assert(captive_trigger_next(t, now+20) == 30);
+		captive_trigger_run(t, now+52);
+		unit_assert(f.reads == 3 && t->edges == 1);
+		unit_assert(captive_trigger_next(t, now+52) == -1);
+		captive_get_join(c, jc);
+		unit_assert(jc[CAPTIVE_JC_EDGES] == edges0+1 &&
+			jc[CAPTIVE_JC_RETRIES] == retr0+2 &&
+			jc[CAPTIVE_JC_READ_ERRORS] == 0);
+	}
+	captive_trigger_delete(t);
+
+	/* ---- it never comes: four retries, an edge with what the kernel
+	 * said; the reads worked, so it is no read error ---- */
+	memset(&f, 0, sizeof(f));
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, &ops);
+	f.num = 1; f.rc[0] = 1;
+	snap_put(&f.snap[0], &l2, "en0");	/* only the old lease */
+	captive_get_join(c, jc);
+	{
+		size_t errs0 = jc[CAPTIVE_JC_READ_ERRORS], retr0 = jc[CAPTIVE_JC_RETRIES];
+		int expect[4] = { 20, 30, 50, 100 };
+		captive_trigger_event(t, &ev, now);
+		captive_trigger_run(t, now);
+		for(i=0; i<4; i++) {
+			unit_assert(captive_trigger_next(t, now) >= 0);
+			now += expect[i];
+			captive_trigger_run(t, now);
+		}
+		unit_assert(f.reads == 5 && t->edges == 1);
+		unit_assert(captive_trigger_next(t, now) == -1);
+		captive_get_join(c, jc);
+		unit_assert(jc[CAPTIVE_JC_READ_ERRORS] == errs0 &&
+			jc[CAPTIVE_JC_RETRIES] == retr0+4);
+	}
+	captive_trigger_delete(t);
+
+	/* ---- the store fails, and there is no store ---- */
+	memset(&f, 0, sizeof(f));
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, &ops);
+	f.num = 1; f.rc[0] = 0;
+	now = 300000;
+	captive_trigger_event(t, &ev, now);
+	for(i=0; i<6; i++) {
+		long long n = captive_trigger_next(t, now);
+		if(n < 0) break;
+		now += n;
+		captive_trigger_run(t, now);
+	}
+	unit_assert(t->edges == 1 && f.reads == 5);
+	captive_trigger_delete(t);
+	memset(&f, 0, sizeof(f));
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, &ops);
+	f.num = 1; f.rc[0] = -1;
+	captive_trigger_event(t, &ev, now);
+	captive_trigger_run(t, now);
+	unit_assert(t->edges == 1 && f.reads == 1);
+	captive_trigger_delete(t);
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, NULL);
+	captive_trigger_event(t, &ev, now);
+	captive_trigger_run(t, now);
+	unit_assert(t->edges == 1);
+	captive_trigger_delete(t);
+
+	/* ---- a tunnel holds the default route: counted, not opened ---- */
+	memset(&f, 0, sizeof(f));
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, &ops);
+	f.num = 1; f.rc[0] = 1;
+	snap_put(&f.snap[0], &l, "utun4");
+	captive_get_join(c, jc);
+	{
+		size_t skip0 = jc[CAPTIVE_JC_TUNNEL_SKIPPED];
+		captive_trigger_event(t, &ev, now);
+		/* the default route is not the lease's: the reads go on until
+		 * the retries are used (the global key may lag), then the
+		 * verdict is the store's */
+		for(i=0; i<6; i++) {
+			long long n = captive_trigger_next(t, now);
+			if(n < 0) break;
+			now += n;
+			captive_trigger_run(t, now);
+		}
+		captive_get_join(c, jc);
+		unit_assert(t->edges == 1 && f.reads == 5 &&
+			jc[CAPTIVE_JC_TUNNEL_SKIPPED] == skip0+1);
+		unit_assert(strcmp(t->last, "en0 192.0.2.10 tunnel-default") == 0);
+	}
+	captive_trigger_delete(t);
+
+	/* ---- the command: the same function, one read ---- */
+	memset(&f, 0, sizeof(f));
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_COMMAND, 250, &ops);
+	f.num = 1; f.rc[0] = 1;
+	snap_put(&f.snap[0], &l, "en0");
+	memset(&a, 0, sizeof(a));
+	snprintf(a.ifname, sizeof(a.ifname), "en0");
+	a.ifindex = 6;
+	a.num = 2;
+	sa("192.0.2.53", &a.addr[0], &a.addrlen[0]);
+	sa("198.51.100.53", &a.addr[1], &a.addrlen[1]);
+	captive_trigger_join(t, &a, now);
+	unit_assert(t->edges == 1 && f.reads == 1);
+	unit_assert(strcmp(t->last, "en0 192.0.2.10 would-open") == 0);
+	/* the command raises the edge in every mode, and a command trigger
+	 * has no timer work and does not react to the routing socket */
+	unit_assert(captive_trigger_next(t, now) == -1);
+	captive_trigger_event(t, &ev, now);
+	unit_assert(captive_trigger_next(t, now) == -1);
+	captive_trigger_delete(t);
+
+	/* ---- poll: seed, compare, adapt ---- */
+	memset(&f, 0, sizeof(f));
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_POLL, 250, &ops);
+	f.num = 1; f.rc[0] = 1;
+	snap_put(&f.snap[0], &l, "en0");
+	now = 400000;
+	captive_trigger_seed(t, now);	/* the network we start on: no edge */
+	unit_assert(t->edges == 0 && f.reads == 1);
+	unit_assert(captive_trigger_next(t, now) == CAPTIVE_POLL_STEADY_MS);
+	now += CAPTIVE_POLL_STEADY_MS;
+	captive_trigger_run(t, now);	/* nothing changed: no edge, 1 s */
+	unit_assert(t->edges == 0 && f.reads == 2);
+	unit_assert(captive_trigger_next(t, now) == CAPTIVE_POLL_STEADY_MS);
+	/* the lease changes (the same interface, another network) */
+	f.reads = 0;
+	snap_put(&f.snap[0], &l2, "en0");
+	now += CAPTIVE_POLL_STEADY_MS;
+	captive_trigger_run(t, now);
+	unit_assert(t->edges == 1);
+	/* fast for CAPTIVE_POLL_FAST_MS after a change */
+	unit_assert(captive_trigger_next(t, now) == 250);
+	{
+		long long changed_at = now;
+		now += 250;
+		captive_trigger_run(t, now);
+		unit_assert(t->edges == 1 && captive_trigger_next(t, now) == 250);
+		while(now < changed_at + CAPTIVE_POLL_FAST_MS) {
+			unit_assert(captive_trigger_next(t, now) == 250);
+			now += 250;
+			captive_trigger_run(t, now);
+		}
+		/* 5 s of quiet: the poll that ends the fast phase schedules the
+		 * next one a second later */
+		unit_assert(now == changed_at + CAPTIVE_POLL_FAST_MS);
+		unit_assert(captive_trigger_next(t, now) ==
+			CAPTIVE_POLL_STEADY_MS);
+	}
+	/* the lease goes away (link down) and the same one comes back: new */
+	snap_put(&f.snap[0], NULL, "");
+	now += CAPTIVE_POLL_STEADY_MS;
+	captive_trigger_run(t, now);
+	unit_assert(t->edges == 1 && captive_trigger_next(t, now) == 250);
+	snap_put(&f.snap[0], &l2, "en0");
+	now += 250;
+	captive_trigger_run(t, now);
+	unit_assert(t->edges == 2);
+	/* a tunnel interface's lease is not a join */
+	{
+		struct captive_lease u;
+		mk_lease(&u, "utun4", "192.0.2.99", "192.0.2.98", "", NULL,
+			NULL);
+		snap_put(&f.snap[0], &u, "utun4");
+		now += 250;
+		captive_trigger_run(t, now);
+		unit_assert(t->edges == 2);
+	}
+	/* a failed read is counted and the poll goes on */
+	f.rc[0] = 0;
+	captive_get_join(c, jc);
+	{
+		size_t errs0 = jc[CAPTIVE_JC_READ_ERRORS];
+		now += 1000;
+		captive_trigger_run(t, now);
+		captive_get_join(c, jc);
+		unit_assert(jc[CAPTIVE_JC_READ_ERRORS] == errs0+1);
+		unit_assert(captive_trigger_next(t, now) >= 0);
+	}
+	/* no store at all: the poll stops */
+	f.rc[0] = -1;
+	now += 1000;
+	captive_trigger_run(t, now);
+	unit_assert(captive_trigger_next(t, now) == -1);
+	captive_trigger_delete(t);
+
+	/* ---- poll: a lease that is not all there is waited for ---- */
+	{
+		struct captive_lease inc;
+		memcpy(&inc, &l, sizeof(inc));
+		inc.have_dns = inc.have_dhcp = 0;
+		inc.server_id[0] = 0;
+		inc.num_servers = 0;
+		memset(&f, 0, sizeof(f));
+		t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_POLL, 250, &ops);
+		f.num = 1; f.rc[0] = 1;
+		snap_put(&f.snap[0], NULL, "en0");
+		now = 700000;
+		captive_trigger_seed(t, now);
+		/* IPv4 first, the rest of the lease a read later: one edge,
+		 * with the whole lease */
+		snap_put(&f.snap[0], &inc, "en0");
+		now += CAPTIVE_POLL_STEADY_MS;
+		captive_trigger_run(t, now);
+		unit_assert(t->edges == 0 && captive_trigger_next(t, now) == 250);
+		snap_put(&f.snap[0], &l, "en0");
+		now += 250;
+		captive_trigger_run(t, now);
+		unit_assert(t->edges == 1);
+		unit_assert(strcmp(t->last, "en0 192.0.2.10 would-open") == 0);
+		now += 250;
+		captive_trigger_run(t, now);
+		now += 250;
+		captive_trigger_run(t, now);
+		unit_assert(t->edges == 1);
+		captive_trigger_delete(t);
+		/* a lease that stays IPv4 only (no DHCP entity, a manual
+		 * address) is an edge when it has not changed for two reads,
+		 * and no read error */
+		memset(&f, 0, sizeof(f));
+		t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_POLL, 250, &ops);
+		f.num = 1; f.rc[0] = 1;
+		snap_put(&f.snap[0], NULL, "en0");
+		captive_trigger_seed(t, now);
+		snap_put(&f.snap[0], &inc, "en0");
+		captive_get_join(c, jc);
+		{
+			size_t errs0 = jc[CAPTIVE_JC_READ_ERRORS];
+			now += CAPTIVE_POLL_STEADY_MS;
+			captive_trigger_run(t, now);
+			unit_assert(t->edges == 0);
+			now += 250;
+			captive_trigger_run(t, now);
+			unit_assert(t->edges == 1);
+			now += 250;
+			captive_trigger_run(t, now);
+			unit_assert(t->edges == 1);
+			captive_get_join(c, jc);
+			unit_assert(jc[CAPTIVE_JC_READ_ERRORS] == errs0);
+		}
+		captive_trigger_delete(t);
+	}
+
+	/* ---- the default route lags behind the lease: the reads go on
+	 * until it names an interface (and the one of the lease) ---- */
+	memset(&f, 0, sizeof(f));
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, &ops);
+	f.num = 3; f.rc[0] = f.rc[1] = f.rc[2] = 1;
+	snap_put(&f.snap[0], &l, "");		/* no default route yet */
+	snap_put(&f.snap[1], &l, "utun4");	/* the one that was */
+	snap_put(&f.snap[2], &l, "en0");	/* the new one */
+	now = 800000;
+	ev_addr(&ev, rtm_addr_new, "en0", 6, "192.0.2.10");
+	captive_get_join(c, jc);
+	{
+		size_t skip0 = jc[CAPTIVE_JC_TUNNEL_SKIPPED];
+		captive_trigger_event(t, &ev, now);
+		captive_trigger_run(t, now);
+		unit_assert(f.reads == 1 && t->edges == 0);
+		captive_trigger_run(t, now+20);
+		unit_assert(f.reads == 2 && t->edges == 0);
+		captive_trigger_run(t, now+52);
+		unit_assert(f.reads == 3 && t->edges == 1);
+		unit_assert(strcmp(t->last, "en0 192.0.2.10 would-open") == 0);
+		captive_get_join(c, jc);
+		unit_assert(jc[CAPTIVE_JC_TUNNEL_SKIPPED] == skip0);
+	}
+	captive_trigger_delete(t);
+	/* the default route stays on another interface: the verdict is the
+	 * store's after the last read, and it is no read error */
+	memset(&f, 0, sizeof(f));
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, &ops);
+	f.num = 1; f.rc[0] = 1;
+	snap_put(&f.snap[0], &l, "en1");
+	now += 10000;
+	captive_get_join(c, jc);
+	{
+		size_t skip0 = jc[CAPTIVE_JC_TUNNEL_SKIPPED];
+		size_t errs0 = jc[CAPTIVE_JC_READ_ERRORS];
+		captive_trigger_event(t, &ev, now);
+		for(i=0; i<6; i++) {
+			long long n = captive_trigger_next(t, now);
+			if(n < 0) break;
+			now += n;
+			captive_trigger_run(t, now);
+		}
+		unit_assert(f.reads == 5 && t->edges == 1);
+		unit_assert(strcmp(t->last,
+			"en0 192.0.2.10 secondary-interface") == 0);
+		captive_get_join(c, jc);
+		unit_assert(jc[CAPTIVE_JC_TUNNEL_SKIPPED] == skip0+1 &&
+			jc[CAPTIVE_JC_READ_ERRORS] == errs0);
+	}
+	captive_trigger_delete(t);
+	/* the log line says that the default interface changed */
+	{
+		struct captive_join_info info;
+		char buf[1024];
+		memset(&info, 0, sizeof(info));
+		memcpy(&info.lease, &l, sizeof(l));
+		snprintf(info.default_if, sizeof(info.default_if), "en0");
+		info.default_changed = 1;
+		captive_join_format(&info, cjv_open, buf, sizeof(buf));
+		unit_assert(strstr(buf, "default-interface en0 (changed "
+			"between reads) tunnel-default no;"));
+		info.default_changed = 0;
+		captive_join_format(&info, cjv_open, buf, sizeof(buf));
+		unit_assert(strstr(buf, "default-interface en0 tunnel-default "
+			"no;"));
+	}
+
+	/* ---- an interface that is gone has no name: by number; an alias
+	 * is not the lease ---- */
+	memset(&f, 0, sizeof(f));
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, &ops);
+	f.num = 1; f.rc[0] = 1;
+	snap_put(&f.snap[0], &l, "en0");
+	now = 900000;
+	ev_addr(&ev, rtm_addr_new, "en0", 6, "192.0.2.10");
+	captive_trigger_event(t, &ev, now);
+	captive_trigger_run(t, now);
+	unit_assert(t->edges == 1 && t->num_known == 1);
+	/* the delete of an alias does not forget the lease */
+	now += 2000;
+	ev_addr(&ev, rtm_addr_del, "en0", 6, "192.0.2.99");
+	captive_trigger_event(t, &ev, now);
+	unit_assert(t->num_known == 1);
+	now += 2000;
+	ev_addr(&ev, rtm_addr_new, "en0", 6, "192.0.2.10");
+	captive_trigger_event(t, &ev, now);
+	captive_trigger_run(t, now);
+	unit_assert(t->edges == 1);
+	/* the new address of an alias is not an edge, and the lease is
+	 * still the one known */
+	now += 2000;
+	ev_addr(&ev, rtm_addr_new, "en0", 6, "192.0.2.99");
+	captive_trigger_event(t, &ev, now);
+	for(i=0; i<6; i++) {
+		long long n = captive_trigger_next(t, now);
+		if(n < 0) break;
+		now += n;
+		captive_trigger_run(t, now);
+	}
+	unit_assert(t->edges == 1 && t->num_known == 1);
+	unit_assert(strcmp(t->known[0].addr, "192.0.2.10") == 0 &&
+		strcmp(t->known[0].router, "192.0.2.1") == 0);
+	/* the adapter is unplugged: its name is gone, its number is not */
+	now += 2000;
+	ev_addr(&ev, rtm_addr_del, "", 6, "192.0.2.10");
+	captive_trigger_event(t, &ev, now);
+	unit_assert(t->num_known == 0);
+	now += 2000;
+	ev_addr(&ev, rtm_addr_new, "en0", 6, "192.0.2.10");
+	captive_trigger_event(t, &ev, now);
+	captive_trigger_run(t, now);
+	unit_assert(t->edges == 2 && t->num_known == 1);
+	/* the same for a link that went down and an interface that left */
+	now += 2000;
+	memset(&ev, 0, sizeof(ev));
+	ev.kind = rtm_link; ev.ifindex = 6; ev.have_flags = 1;
+	ev.flags = IFF_UP;
+	captive_trigger_event(t, &ev, now);
+	unit_assert(t->num_known == 0);
+	now += 2000;
+	ev_addr(&ev, rtm_addr_new, "en0", 6, "192.0.2.10");
+	captive_trigger_event(t, &ev, now);
+	captive_trigger_run(t, now);
+	unit_assert(t->edges == 3 && t->num_known == 1);
+	now += 2000;
+	memset(&ev, 0, sizeof(ev));
+	ev.kind = rtm_announce; ev.ifindex = 6; ev.departed = 1;
+	captive_trigger_event(t, &ev, now);
+	unit_assert(t->num_known == 0);
+	captive_trigger_delete(t);
+
+	/* ---- the kernel dropped routing messages: the store is compared
+	 * with what is known ---- */
+	memset(&f, 0, sizeof(f));
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, &ops);
+	f.num = 1; f.rc[0] = 1;
+	snap_put(&f.snap[0], &l, "en0");
+	now = 1000000;
+	captive_trigger_seed(t, now);
+	unit_assert(t->edges == 0 && t->num_known == 1);
+	memset(&ev, 0, sizeof(ev));
+	ev.kind = rtm_overflow;
+	captive_get_join(c, jc);
+	{
+		size_t errs0 = jc[CAPTIVE_JC_READ_ERRORS];
+		captive_trigger_event(t, &ev, now);
+		captive_get_join(c, jc);
+		unit_assert(jc[CAPTIVE_JC_READ_ERRORS] == errs0+1);
+	}
+	unit_assert(captive_trigger_next(t, now) == CAPTIVE_RESYNC_MS);
+	/* a second drop in the same burst does not move it */
+	captive_trigger_event(t, &ev, now+50);
+	unit_assert(captive_trigger_next(t, now+50) == CAPTIVE_RESYNC_MS-50);
+	/* nothing changed: one read, no edge */
+	f.reads = 0;
+	now += CAPTIVE_RESYNC_MS;
+	captive_trigger_run(t, now);
+	unit_assert(f.reads == 1 && t->edges == 0);
+	unit_assert(captive_trigger_next(t, now) == -1);
+	/* the lost event was a new network */
+	snap_put(&f.snap[0], &l2, "en0");
+	now += 5000;
+	captive_trigger_event(t, &ev, now);
+	now += CAPTIVE_RESYNC_MS;
+	captive_trigger_run(t, now);
+	unit_assert(t->edges == 1);
+	unit_assert(strcmp(t->last, "en0 192.0.2.20 would-open") == 0);
+	/* the interface lost its lease: the next one is new again */
+	snap_put(&f.snap[0], NULL, "");
+	now += 5000;
+	captive_trigger_event(t, &ev, now);
+	now += CAPTIVE_RESYNC_MS;
+	captive_trigger_run(t, now);
+	unit_assert(t->edges == 1 && t->num_known == 0);
+	/* a lease that is not all there yet becomes a read job */
+	{
+		struct captive_lease inc;
+		memcpy(&inc, &l, sizeof(inc));
+		inc.have_dns = inc.have_dhcp = 0;
+		snap_put(&f.snap[0], &inc, "en0");
+		now += 5000;
+		captive_trigger_event(t, &ev, now);
+		now += CAPTIVE_RESYNC_MS;
+		captive_trigger_run(t, now);
+		unit_assert(t->edges == 1 && captive_trigger_next(t, now) == 0);
+		snap_put(&f.snap[0], &l, "en0");
+		captive_trigger_run(t, now);
+		unit_assert(t->edges == 2);
+	}
+	/* a route-mode trigger that never read the store has nothing to
+	 * compare with: the first read is the picture, not a join */
+	captive_trigger_delete(t);
+	memset(&f, 0, sizeof(f));
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, &ops);
+	f.num = 1; f.rc[0] = 0;
+	snap_put(&f.snap[0], &l, "en0");
+	captive_trigger_seed(t, now);	/* the read failed */
+	f.rc[0] = 1;
+	captive_trigger_event(t, &ev, now);
+	now += CAPTIVE_RESYNC_MS;
+	captive_trigger_run(t, now);
+	unit_assert(t->edges == 0 && t->num_known == 1);
+	captive_trigger_delete(t);
+
+	/* ---- a slow store read is counted ---- */
+	memset(&f, 0, sizeof(f));
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_COMMAND, 250, &ops);
+	f.num = 1; f.rc[0] = 1;
+	snap_put(&f.snap[0], &l, "en0");
+	captive_get_join(c, jc);
+	{
+		size_t slow0 = jc[CAPTIVE_JC_SLOW_READS];
+		memset(&a, 0, sizeof(a));
+		snprintf(a.ifname, sizeof(a.ifname), "en0");
+		a.ifindex = 6;
+		a.num = 1;
+		sa("192.0.2.53", &a.addr[0], &a.addrlen[0]);
+		captive_trigger_join(t, &a, now);
+		captive_get_join(c, jc);
+		unit_assert(jc[CAPTIVE_JC_SLOW_READS] == slow0);
+		f.delay_ms = CAPTIVE_JOIN_SLOW_MS + 20;
+		captive_trigger_join(t, &a, now);
+		captive_get_join(c, jc);
+		unit_assert(jc[CAPTIVE_JC_SLOW_READS] == slow0+1);
+	}
+	captive_trigger_delete(t);
+
+	captive_delete(c);
+}
+
+/** the join trigger */
+static void
+trigger_test(void)
+{
+	trigger_kind_test();
+	trigger_opt114_test();
+	trigger_lease_test();
+	trigger_misc_test();
+	trigger_config_test();
+#ifdef USE_CAPTIVE_ROUTE
+	trigger_rtm_test();
+#endif
+	trigger_command_test();
+	trigger_engine_test();
+}
+
 void
 captive_test(void)
 {
@@ -675,4 +1930,5 @@ captive_test(void)
 	modules_test();
 	scope_test();
 	bind_test();
+	trigger_test();
 }
