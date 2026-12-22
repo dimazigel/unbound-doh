@@ -971,9 +971,15 @@ do_check_captive(struct replay_runtime* runtime, struct replay_moment* mom,
 }
 
 /** the join trigger's system calls: a replay never opens the routing socket
- * or reads the network store of the host; the store is empty */
+ * or reads the network store of the host; the store is empty. The stand-in
+ * of the routing socket fails, so it is the count of the attempts to open
+ * one that a replay can check (the daemon's own counter of the sockets
+ * created stays 0). */
+static unsigned int captive_route_open_tries = 0;
+
 int captive_sys_route_open(void)
 {
+	captive_route_open_tries++;
 	return -1;
 }
 
@@ -1017,8 +1023,9 @@ do_check_captive_join(struct replay_runtime* runtime,
 	captive_loopback_name(want, sizeof(want));
 	worker_captive_trigger_status(d->workers[0], buf, sizeof(buf));
 	captive_get_join(d->captive, jc);
-	snprintf(line, sizeof(line), "%s, created %u route sockets, %u timers",
-		buf, (unsigned)jc[CAPTIVE_JC_ROUTE_SOCKETS],
+	snprintf(line, sizeof(line), "%s, route socket opens tried %u, "
+		"created %u, timers created %u", buf, captive_route_open_tries,
+		(unsigned)jc[CAPTIVE_JC_ROUTE_SOCKETS],
 		(unsigned)jc[CAPTIVE_JC_TIMERS]);
 	log_info("testbound: CHECK_CAPTIVE_JOIN %s", line);
 	if(strncmp(line, want, strlen(want)) != 0)

@@ -133,8 +133,10 @@
  *	o CHECK_CAPTIVE_EXACT text - fails unless the whole state line equals
  *		text (@LOOPBACK@ stands for the name of the loopback interface).
  *	o CHECK_CAPTIVE_JOIN text - fails unless the join trigger's line
- *		(captive-join: ..., then ", created N route sockets, N timers",
- *		the totals since the start) starts with text. "CAPTIVE join
+ *		(captive-join: ..., then ", route socket opens tried N, created N,
+ *		timers created N", the totals since the start; the stand-in
+ *		of the routing socket fails, so tried counts the attempts
+ *		and created stays 0) starts with text. "CAPTIVE join
  *		IFACE ADDR ..." is the command by hand.
  *	o FLUSH_MESSAGE name type class - flushes entry in message cache.
  *	o EXPIRE_MESSAGE name type class - expires entry in message cache.

@@ -1,0 +1,29 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	captive-join: log-only
+	captive-join-trigger: route
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test that captive-join: log-only with the route trigger does try to open the routing socket and does create the timer (the positive control of captive_join_off)
+
+; Needs a system with a routing socket (USE_CAPTIVE_ROUTE); without one the
+; trigger falls back to another mode and this replay does not apply.
+; The stand-in of the routing socket in testbound fails, so the socket is
+; tried once and not listened to; the timer is made with the trigger.
+STEP 1 CHECK_CAPTIVE_JOIN captive-join: log-only, trigger route, route socket 0, timer 1, 0 edges, route socket opens tried 1, created 0, timers created 1
+
+; the control command is accepted by the trigger and logs an edge
+STEP 2 CAPTIVE join @LOOPBACK@ 192.0.2.53
+STEP 3 CHECK_CAPTIVE_JOIN captive-join: log-only, trigger route, route socket 0, timer 1, 1 edges, last @LOOPBACK@ unknown would-open, route socket opens tried 1, created 0, timers created 1
+
+; it only logs: cafe mode is not entered
+STEP 4 CHECK_CAPTIVE captive: off
+
+SCENARIO_END

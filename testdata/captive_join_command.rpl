@@ -14,16 +14,16 @@ CONFIG_END
 SCENARIO_BEGIN Test the join trigger by hand (captive-join: log-only, trigger command): it logs and counts an edge, creates no routing socket and no timer, and changes nothing else
 
 ; the command trigger has no routing socket and no timer, and no edge yet
-STEP 1 CHECK_CAPTIVE_JOIN captive-join: log-only, trigger command, route socket 0, timer 0, 0 edges, created 0 route sockets, 0 timers
+STEP 1 CHECK_CAPTIVE_JOIN captive-join: log-only, trigger command, route socket 0, timer 0, 0 edges, route socket opens tried 0, created 0, timers created 0
 
 ; an edge by hand: the store of the replay is empty, so the lease has only
 ; the interface and the servers that were given
 STEP 2 CAPTIVE join @LOOPBACK@ 192.0.2.53 198.51.100.53
-STEP 3 CHECK_CAPTIVE_JOIN captive-join: log-only, trigger command, route socket 0, timer 0, 1 edges, last @LOOPBACK@ unknown would-open, created 0 route sockets, 0 timers
+STEP 3 CHECK_CAPTIVE_JOIN captive-join: log-only, trigger command, route socket 0, timer 0, 1 edges, last @LOOPBACK@ unknown would-open, route socket opens tried 0, created 0, timers created 0
 
 ; a second one counts again (a command is always an edge)
 STEP 4 CAPTIVE join @LOOPBACK@ 192.0.2.54
-STEP 5 CHECK_CAPTIVE_JOIN captive-join: log-only, trigger command, route socket 0, timer 0, 2 edges, last @LOOPBACK@ unknown would-open, created 0 route sockets, 0 timers
+STEP 5 CHECK_CAPTIVE_JOIN captive-join: log-only, trigger command, route socket 0, timer 0, 2 edges, last @LOOPBACK@ unknown would-open, route socket opens tried 0, created 0, timers created 0
 
 ; it only logged: cafe mode is not entered, and queries go on as before
 STEP 6 CHECK_CAPTIVE captive: off
@@ -58,6 +58,6 @@ ENTRY_BEGIN
 	SECTION ANSWER
 		one.example. 60 IN A 192.0.2.80
 ENTRY_END
-STEP 11 CHECK_CAPTIVE_JOIN captive-join: log-only, trigger command, route socket 0, timer 0, 2 edges, last @LOOPBACK@ unknown would-open, created 0 route sockets, 0 timers
+STEP 11 CHECK_CAPTIVE_JOIN captive-join: log-only, trigger command, route socket 0, timer 0, 2 edges, last @LOOPBACK@ unknown would-open, route socket opens tried 0, created 0, timers created 0
 
 SCENARIO_END
