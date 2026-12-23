@@ -1,0 +1,105 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	outbound-msg-retry: 2
+stub-zone:
+	name: "example.com"
+	stub-addr: 198.51.100.3
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: the server of the stub zone is a recursive one for the probe name: the clients in the zone get what they get without the probe
+STEP 1 JOIN @LOOPBACK@ 192.0.2.53
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.3
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 3 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 60 IN A 203.0.113.5
+ENTRY_END
+STEP 4 CHECK_OUT_QUERY ADDRESS 198.51.100.3
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 5 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 60 IN A 203.0.113.5
+ENTRY_END
+STEP 6 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: open
+STEP 7 CHECK_NO_OUT_QUERY
+STEP 8 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example.com. IN A
+ENTRY_END
+; the infra cache does not say that the server is a recursive one: this
+; query has no RD, and what the server has in its cache is not taken for the
+; answer. With the mark of the probe it would have RD, and this reply would be
+; the answer
+STEP 9 CHECK_OUT_QUERY ADDRESS 198.51.100.3
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		www.example.com. IN A
+ENTRY_END
+STEP 10 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RA NOERROR
+	SECTION QUESTION
+		www.example.com. IN A
+	SECTION ANSWER
+		www.example.com. 60 IN A 203.0.113.10
+ENTRY_END
+STEP 11 CHECK_OUT_QUERY ADDRESS 198.51.100.3
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		www.example.com. IN A
+ENTRY_END
+STEP 12 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR AA RA NOERROR
+	SECTION QUESTION
+		www.example.com. IN A
+	SECTION ANSWER
+		www.example.com. 60 IN A 203.0.113.11
+ENTRY_END
+STEP 13 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.com. IN A
+	SECTION ANSWER
+		www.example.com. 60 IN A 203.0.113.11
+ENTRY_END
+STEP 14 CHECK_NO_OUT_QUERY
+SCENARIO_END

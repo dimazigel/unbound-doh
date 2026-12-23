@@ -1,0 +1,104 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	outbound-msg-retry: 1
+	do-ip6: no
+	root-hints:
+TEMPFILE_NAME join_probe_shared_sub_client.txt
+TEMPFILE_CONTENTS join_probe_shared_sub_client.txt
+.	3600 IN NS a.root-servers.net.
+a.root-servers.net.	3600 IN A 198.51.100.200
+TEMPFILE_END
+stub-zone:
+	name: "example.com"
+	stub-host: ns.example.net
+forward-zone:
+	name: "example.net"
+	forward-addr: 198.51.100.1
+	forward-first: yes
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: the join probe that needs the same sub-lookup (the address of a stub-host) as a client's lookup that is under way gets one of its own, which does not fall back; the client's does
+RANGE_BEGIN 7 11
+	ADDRESS 198.51.100.200
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR AA NOERROR
+	SECTION QUESTION
+		. IN NS
+	SECTION ANSWER
+		. 3600 IN NS a.root-servers.net.
+	SECTION ADDITIONAL
+		a.root-servers.net. 3600 IN A 198.51.100.200
+ENTRY_END
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR AA NOERROR
+	SECTION QUESTION
+		ns.example.net. IN A
+	SECTION ANSWER
+		ns.example.net. 3600 IN A 198.51.100.7
+ENTRY_END
+RANGE_END
+; a client needs the address of the stub zone's server
+STEP 1 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example.com. IN A
+ENTRY_END
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		ns.example.net. IN A
+ENTRY_END
+; the join probe needs it too: it gets a lookup of its own
+STEP 3 JOIN @LOOPBACK@ 192.0.2.53
+; the probe's (the newest query) times out: it does not fall back, no verdict
+STEP 4 TIMEOUT
+STEP 5 CHECK_NO_OUT_QUERY MATCHING
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		. IN NS
+ENTRY_END
+STEP 6 CHECK_CAPTIVE_WINDOW detect: join, waiting
+; the client's goes on: it falls back
+STEP 7 TIMEOUT
+STEP 8 CHECK_OUT_QUERY ADDRESS 198.51.100.7
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		www.example.com. IN A
+ENTRY_END
+STEP 9 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR AA NOERROR
+	SECTION QUESTION
+		www.example.com. IN A
+	SECTION ANSWER
+		www.example.com. 60 IN A 203.0.113.20
+ENTRY_END
+STEP 10 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.com. IN A
+	SECTION ANSWER
+		www.example.com. 60 IN A 203.0.113.20
+ENTRY_END
+STEP 11 CHECK_NO_OUT_QUERY
+SCENARIO_END

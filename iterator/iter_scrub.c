@@ -1220,7 +1220,9 @@ scrub_sanitize(sldns_buffer* pkt, struct msg_parse* msg,
 				/* store in cache! Since it is relevant
 				 * (from normalize) it will be picked up 
 				 * from the cache to be used later */
-				store_rrset(pkt, msg, env, rrset);
+				/* the join probe stores nothing */
+				if(!qstate || !qstate->join_probe)
+					store_rrset(pkt, msg, env, rrset);
 				remove_rrset("sanitize: storing potential "
 				"poison RRset:", pkt, msg, prev, &rrset);
 				continue;
@@ -1269,8 +1271,9 @@ scrub_sanitize(sldns_buffer* pkt, struct msg_parse* msg,
 			rrset->flags = PACKED_RRSET_UNVERIFIED_GLUE;
 			rrset->hash = pkt_hash_rrset(pkt, rrset->dname, rrset->type, rrset->rrset_class, rrset->flags);
 			/* cafe mode: nothing the captive resolver says is
-			 * stored */
-			if(!qstate || !qstate->captive_used)
+			 * stored, and nothing of the join probe */
+			if(!qstate || (!qstate->captive_used &&
+				!qstate->join_probe))
 				store_rrset(pkt, msg, env, rrset);
 			remove_rrset("sanitize: storing potential "
 			"unverified glue reference RRset:", pkt, msg, prev, &rrset);

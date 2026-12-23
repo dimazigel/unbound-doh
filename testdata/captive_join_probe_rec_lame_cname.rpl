@@ -1,0 +1,90 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	outbound-msg-retry: 2
+stub-zone:
+	name: "example.com"
+	stub-addr: 198.51.100.3
+stub-zone:
+	name: "example.net"
+	stub-addr: 198.51.100.4
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: the server of the first stub zone is a recursive one, and a CNAME leads the join probe to another stub zone: its server is asked without RD first
+STEP 1 JOIN @LOOPBACK@ 192.0.2.53
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.3
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 3 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 60 IN A 203.0.113.5
+ENTRY_END
+STEP 4 CHECK_OUT_QUERY ADDRESS 198.51.100.3
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 5 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 60 IN CNAME target.example.net.
+ENTRY_END
+; the query to the other server has no RD, so this reply is not taken; with RD
+; it would be the answer
+STEP 6 CHECK_OUT_QUERY ADDRESS 198.51.100.4
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		target.example.net. IN A
+ENTRY_END
+STEP 7 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RA NOERROR
+	SECTION QUESTION
+		target.example.net. IN A
+	SECTION ANSWER
+		target.example.net. 60 IN A 203.0.113.6
+ENTRY_END
+STEP 8 CHECK_OUT_QUERY ADDRESS 198.51.100.4
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		target.example.net. IN A
+ENTRY_END
+STEP 9 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		target.example.net. IN A
+	SECTION ANSWER
+		target.example.net. 60 IN A 203.0.113.6
+ENTRY_END
+STEP 10 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: open
+STEP 11 CHECK_NO_OUT_QUERY
+SCENARIO_END

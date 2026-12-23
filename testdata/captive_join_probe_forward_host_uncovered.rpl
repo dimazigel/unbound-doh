@@ -1,0 +1,32 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	outbound-msg-retry: 1
+	do-ip6: no
+	root-hints:
+TEMPFILE_NAME join_probe_forward_host_uncovered.txt
+TEMPFILE_CONTENTS join_probe_forward_host_uncovered.txt
+.	3600 IN NS a.root-servers.net.
+a.root-servers.net.	3600 IN A 198.51.100.200
+TEMPFILE_END
+forward-zone:
+	name: "example.com"
+	forward-host: ns.example.net
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: the forward zone of the probe name has a server by name (forward-host), and no forward or stub zone covers that name: nothing is sent, not to the root servers either
+STEP 1 JOIN @LOOPBACK@ 192.0.2.53
+STEP 2 CHECK_NO_OUT_QUERY
+STEP 3 CHECK_CAPTIVE_WINDOW detect: join, waiting
+; nor by the retry
+STEP 4 TIME_PASSES ELAPSE 1
+STEP 5 CHECK_NO_OUT_QUERY
+STEP 6 CHECK_CAPTIVE_WINDOW detect: join, waiting
+SCENARIO_END

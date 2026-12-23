@@ -1,0 +1,204 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	outbound-msg-retry: 1
+	infra-host-ttl: 86400
+	serve-expired: yes
+	serve-expired-client-timeout: 0
+	prefetch: no
+	cache-refresh: yes
+	cache-refresh-quiet: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: v0.example.com
+forward-zone:
+	name: "example.com."
+	forward-first: yes
+	forward-addr: 192.0.2.53
+forward-zone:
+	name: "."
+	forward-addr: 192.0.2.1
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: the cache refresher is not told of the answer to the join probe: a name with the answer of a fallback stays in its backoff
+; example.com. is forwarded to 192.0.2.53 with forward-first: yes, "." to
+; 192.0.2.1. 192.0.2.53 has an error for the name, so clients get what "."
+; has (TTL 86400), and the refreshes at t=50, 90, 150 and 250 fail. The next
+; one is due at t=540. The answer to the probe is not stored: it does not take
+; the place of the fallback's, and must not end the backoff.
+
+RANGE_BEGIN 0 1000
+	ADDRESS 192.0.2.1
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		v0.example.com. IN A
+	SECTION ANSWER
+		v0.example.com. 86400 IN A 203.0.113.10
+ENTRY_END
+RANGE_END
+RANGE_BEGIN 0 37
+	ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		v0.example.com. IN A
+ENTRY_END
+RANGE_END
+RANGE_BEGIN 38 1000
+	ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		v0.example.com. IN A
+	SECTION ANSWER
+		v0.example.com. 3600 IN A 198.51.100.10
+ENTRY_END
+RANGE_END
+
+STEP 1 TIME_PASSES ELAPSE 10
+STEP 2 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		v0.example.com. IN A
+ENTRY_END
+STEP 3 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype rcode answer
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		v0.example.com. IN A
+	SECTION ANSWER
+		v0.example.com. 60 IN A 203.0.113.10
+ENTRY_END
+STEP 4 TIME_PASSES ELAPSE 10
+STEP 5 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		v0.example.com. IN A
+ENTRY_END
+STEP 6 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype rcode answer
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		v0.example.com. IN A
+	SECTION ANSWER
+		v0.example.com. 60 IN A 203.0.113.10
+ENTRY_END
+STEP 7 TIME_PASSES ELAPSE 10
+STEP 8 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		v0.example.com. IN A
+ENTRY_END
+STEP 9 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype rcode answer
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		v0.example.com. IN A
+	SECTION ANSWER
+		v0.example.com. 60 IN A 203.0.113.10
+ENTRY_END
+STEP 10 TIME_PASSES ELAPSE 10
+STEP 11 TIME_PASSES ELAPSE 10
+STEP 12 TIME_PASSES ELAPSE 10
+STEP 13 TIME_PASSES ELAPSE 10
+STEP 14 TIME_PASSES ELAPSE 10
+STEP 15 TIME_PASSES ELAPSE 10
+STEP 16 TIME_PASSES ELAPSE 10
+STEP 17 TIME_PASSES ELAPSE 10
+STEP 18 TIME_PASSES ELAPSE 10
+STEP 19 TIME_PASSES ELAPSE 10
+STEP 20 TIME_PASSES ELAPSE 10
+STEP 21 TIME_PASSES ELAPSE 10
+STEP 22 TIME_PASSES ELAPSE 10
+STEP 23 TIME_PASSES ELAPSE 10
+STEP 24 TIME_PASSES ELAPSE 10
+STEP 25 TIME_PASSES ELAPSE 10
+STEP 26 TIME_PASSES ELAPSE 10
+STEP 27 TIME_PASSES ELAPSE 10
+STEP 28 TIME_PASSES ELAPSE 10
+STEP 29 TIME_PASSES ELAPSE 10
+STEP 30 TIME_PASSES ELAPSE 10
+STEP 31 TIME_PASSES ELAPSE 10
+STEP 32 TIME_PASSES ELAPSE 10
+STEP 33 TIME_PASSES ELAPSE 10
+STEP 34 TIME_PASSES ELAPSE 10
+STEP 35 TIME_PASSES ELAPSE 10
+STEP 36 TIME_PASSES ELAPSE 10
+STEP 37 CHECK_REFRESH_STAT sent 4
+; t=300: the zone's server answers again, and the join probe is answered by it
+STEP 38 JOIN @LOOPBACK@ 192.0.2.153
+STEP 39 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: open
+STEP 40 TIME_PASSES ELAPSE 10
+STEP 41 TIME_PASSES ELAPSE 10
+STEP 42 TIME_PASSES ELAPSE 10
+STEP 43 TIME_PASSES ELAPSE 10
+STEP 44 TIME_PASSES ELAPSE 10
+STEP 45 TIME_PASSES ELAPSE 10
+; the backoff goes on: no refresh, and the clients keep the answer they have
+STEP 46 CHECK_REFRESH_STAT sent 4
+STEP 47 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		v0.example.com. IN A
+ENTRY_END
+STEP 48 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype rcode answer
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		v0.example.com. IN A
+	SECTION ANSWER
+		v0.example.com. 60 IN A 203.0.113.10
+ENTRY_END
+STEP 49 TIME_PASSES ELAPSE 10
+STEP 50 TIME_PASSES ELAPSE 10
+STEP 51 TIME_PASSES ELAPSE 10
+STEP 52 TIME_PASSES ELAPSE 10
+STEP 53 TIME_PASSES ELAPSE 10
+STEP 54 TIME_PASSES ELAPSE 10
+STEP 55 TIME_PASSES ELAPSE 10
+STEP 56 TIME_PASSES ELAPSE 10
+STEP 57 TIME_PASSES ELAPSE 10
+STEP 58 TIME_PASSES ELAPSE 10
+STEP 59 TIME_PASSES ELAPSE 10
+STEP 60 TIME_PASSES ELAPSE 10
+STEP 61 TIME_PASSES ELAPSE 10
+STEP 62 TIME_PASSES ELAPSE 10
+STEP 63 TIME_PASSES ELAPSE 10
+STEP 64 TIME_PASSES ELAPSE 10
+STEP 65 TIME_PASSES ELAPSE 10
+STEP 66 TIME_PASSES ELAPSE 10
+; t=540: the refresh comes at its own time, as with captive-join: no
+STEP 67 CHECK_REFRESH_STAT sent 5
+STEP 68 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		v0.example.com. IN A
+ENTRY_END
+STEP 69 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype rcode answer
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		v0.example.com. IN A
+	SECTION ANSWER
+		v0.example.com. 60 IN A 198.51.100.10
+ENTRY_END
+SCENARIO_END

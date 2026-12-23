@@ -374,7 +374,9 @@ int mesh_new_callback(struct mesh_area* mesh, struct query_info* qinfo,
 /**
  * The join probe of the join window (captive-join): a lookup that only a
  * callback waits for, through the normal upstreams. Unique, no cache lookup,
- * and marked join_probe (module_qstate.join_probe) before it first runs.
+ * no cache store, and marked join_probe (module_qstate.join_probe) before it
+ * first runs. Its subqueries have the mark too, store nothing either, and are
+ * shared with no other lookup.
  * The callback is called with SERVFAIL and no message when the mesh is
  * cleared (mesh_delete_all), a callback that frees its argument must
  * expect that once.
@@ -641,7 +643,9 @@ void mesh_state_cleanup(struct mesh_state* mstate);
 void mesh_delete_all(struct mesh_area* mesh);
 
 /**
- * Find a mesh state in the mesh area. Pass relevant flags.
+ * Find a mesh state in the mesh area. Pass relevant flags. A lookup of the
+ * join probe (module_qstate.join_probe) is not found: no other lookup shares
+ * it.
  *
  * @param mesh: the mesh area to look in.
  * @param cinfo: if non-NULL client specific info that may affect IP-based
@@ -756,7 +760,7 @@ size_t mesh_get_mem(struct mesh_area* mesh);
 
 /**
  * Find cycle; see if the given mesh is in the targets sub, or sub-sub, ...
- * trees.
+ * trees. For a lookup of the join probe the dependency is one too.
  * If the sub-sub structure is too large, it returns 'a cycle'=2.
  * @param qstate: given mesh querystate.
  * @param qinfo: query info for dependency.

@@ -1,0 +1,41 @@
+# #-- tcp_query_copy.test --#
+# source the master var file when it's there
+[ -f ../.tpkg.var.master ] && source ../.tpkg.var.master
+# use .tpkg.var.test for in test variable passing
+[ -f .tpkg.var.test ] && source .tpkg.var.test
+. ../common.sh
+
+echo "> a query that is not answered has the one TCP connection"
+dig @127.0.0.1 -p $UNBOUND_PORT +tries=1 +time=1 slow.example.com A > slow.out 2>&1 &
+SLOW_DIG=$!
+for i in 1 2 3 4 5 6 7 8 9 10; do
+	if grep "setup packet to write" unbound.log >/dev/null; then break; fi
+	sleep 0.1
+done
+grep "setup packet to write" unbound.log >/dev/null || {
+	echo "Not OK: no query to the slow server"; cat unbound.log; exit 1; }
+
+echo "> a query to another server takes it"
+dig @127.0.0.1 -p $UNBOUND_PORT +tries=1 +time=2 www.example.net A > outfile 2>&1
+cat outfile
+wait $SLOW_DIG
+echo "> queries at the server"
+cat fwd.log
+grep "reuse_tcp_close_oldest" unbound.log >/dev/null || {
+	echo "Not OK: no connection was closed"; exit 1; }
+# the lookup asks again if its query was lost, so look at each query that was
+# sent: slow.example.com is 34 bytes and www.example.net 33, and 11 more with
+# EDNS. The content of the buffer of another lookup is 2 to 13 bytes shorter
+echo "> length of the queries that were sent"
+grep "setup packet to write len" unbound.log | sed -e 's/.* len \([0-9]*\) .*/\1/' | sort | uniq -c
+if grep "setup packet to write len" unbound.log | grep -v -E " len (33|34|44|45) " >/dev/null; then
+	echo "Not OK: a query was sent with other content"
+	exit 1
+fi
+if grep "203.0.113.7" outfile >/dev/null; then
+	echo "OK"
+else
+	echo "Not OK: no answer from the other server"
+	exit 1
+fi
+exit 0

@@ -3262,6 +3262,54 @@ dead_fire_test(void)
 	config_delete(cfg);
 }
 
+/** a lookup of the join probe finds a cycle among the probe's lookups, and
+ * other lookups do not find those */
+static void
+join_probe_cycle_test(void)
+{
+	struct config_file* cfg = config_create();
+	struct module_env env;
+	struct module_stack stack;
+	struct alloc_cache super, alloc;
+	struct mesh_state* p, *s;
+	struct crq q;
+	time_t now = 1000;
+	unit_show_feature("join probe lookups in the mesh cycle test");
+	unit_assert(cfg);
+	alloc_init(&super, NULL, 0);
+	alloc_init(&alloc, &super, 1);
+	memset(&env, 0, sizeof(env));
+	memset(&stack, 0, sizeof(stack));
+	env.cfg = cfg;
+	env.alloc = &alloc;
+	env.now = &now;
+	env.mesh = mesh_create(&stack, &env);
+	unit_assert(env.mesh);
+	mkq(&q, "ns.example.org.", LDNS_RR_TYPE_A);
+	p = mesh_state_create(&env, &q.qi, NULL, BIT_RD, 0, 0);
+	unit_assert(p);
+	p->s.join_probe = 1;
+	unit_assert(rbtree_insert(&env.mesh->all, &p->node));
+	env.mesh->num_detached_states++;
+	/* a client's lookup of the same name does not wait for it */
+	s = mesh_state_create(&env, &q.qi, NULL, BIT_RD, 0, 0);
+	unit_assert(s);
+	unit_assert(!mesh_area_find(env.mesh, NULL, &q.qi, BIT_RD, 0, 0));
+	unit_assert(!mesh_detect_cycle(&s->s, &q.qi, BIT_RD, 0, 0));
+	/* it would wait for itself */
+	unit_assert(mesh_detect_cycle(&p->s, &q.qi, BIT_RD, 0, 0) == 1);
+	/* both are in the mesh, each finds its own */
+	unit_assert(rbtree_insert(&env.mesh->all, &s->node));
+	env.mesh->num_detached_states++;
+	unit_assert(mesh_area_find(env.mesh, NULL, &q.qi, BIT_RD, 0, 0) == s);
+	unit_assert(mesh_detect_cycle(&s->s, &q.qi, BIT_RD, 0, 0) == 1);
+	unit_assert(mesh_detect_cycle(&p->s, &q.qi, BIT_RD, 0, 0) == 1);
+	mesh_delete(env.mesh);
+	alloc_clear(&alloc);
+	alloc_clear(&super);
+	config_delete(cfg);
+}
+
 /** a refresh that joins a lookup in progress learns how far that one got:
  * its first hop was sent, or was answered with a CNAME */
 static void
@@ -11347,6 +11395,7 @@ cache_refresh_test(void)
 	dead_outcome_test();
 	dead_fire_test();
 	dead_join_test();
+	join_probe_cycle_test();
 	dead_due_test();
 	net_silent_test();
 	net_clock_back_test();

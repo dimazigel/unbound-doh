@@ -154,11 +154,37 @@
  *      with num-threads above 1 the workers are processes that do not
  *      share it: there captive-join is off (checkconf refuses it).
  *  J10. The join probe is a lookup of the first probe name (type A, CD set,
- *      no cache lookup) through the configured upstreams and nobody else (no
- *      fallback to iteration, plain DNS never): the upstream servers are
- *      asked in the join state and in the normal state, scoped like every
- *      other socket of the state, and not in cafe mode: the worker starts
- *      no probe then, and for a probe that is under way when its window
+ *      no cache lookup) through the configured upstreams and nobody else: the
+ *      servers of the forward or stub zone that covers the name. That holds
+ *      for each step of it, also for the target of a CNAME and for the
+ *      address of a forward-host or stub-host, which is taken from the
+ *      cache if it is there: a name that no such zone covers (a stub zone
+ *      for the root does not count) is not asked, and the probe fails if it
+ *      needs it. It takes its servers from the configuration only: no
+ *      fallback to iteration, no stub priming, no referral, no cached
+ *      delegation, no auth zone, no root hints. It is not validated (its
+ *      verdict needs no DNSSEC, and a key that could not be fetched for it
+ *      would be a bad key for the clients). It and its sub-lookups store
+ *      nothing, no message, no rrset and no failure, in no module's cache
+ *      (no_cache_store from the start; a module that stores by itself
+ *      looks at join_probe), and the cache refresher is not told of its
+ *      answer: with the log-only shadow the caches hold for the clients what
+ *      they hold without it. What is learned about the servers (the infra
+ *      cache: timing, that EDNS works, backoff) stays, but a server that is
+ *      lame for the probe, or recursive and not authoritative, or that
+ *      answers it only without EDNS, is not marked so (the probe keeps the
+ *      second for itself, join_rd in the iterator, and asks again with RD),
+ *      and its queries are not counted for the ratelimit. The sub-lookups
+ *      are shared with no other lookup (they have join_probe in the key of
+ *      the mesh state), and no query of the probe to a server is shared
+ *      either (join_probe in the key of the serviced query). TCP, TLS and
+ *      HTTPS connections are shared, as those of any lookup, and it counts
+ *      for the limits as any lookup does (with all of outgoing-num-tcp in
+ *      use a new TCP or TLS connection closes the oldest one, and a query on
+ *      that one can fail). The upstream servers are asked in the join state and in the normal state,
+ *      scoped like every other socket of the state, and not in cafe mode:
+ *      the worker starts no probe then, and for a probe that is under way
+ *      when its window
  *      becomes cafe mode (a login verdict, or a command; neither drops the
  *      lookups in flight of a state that was on) the iterator starts no
  *      further send: it ends with no verdict and no retry. If it

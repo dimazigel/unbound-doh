@@ -2997,9 +2997,10 @@ worker_captive_join_probe_cb(void* arg, int rcode, sldns_buffer* buf,
 
 /** whether a configured upstream covers the name: a forward zone or a stub
  * zone (not the root hints: the root servers are no configured upstream).
- * Without one the iterator would take the delegation from the root hints
- * and walk the name down from the root servers in plain DNS, which the join
- * probe must not do on a network that is not known yet.
+ * Without one the join probe has nobody to ask, and is not started. The
+ * iterator makes the same test for each name that the probe leads to (a CNAME
+ * target, the name of a server), and sends nothing for one that is not
+ * covered (iter_join_probe_stub).
  * @param worker: the worker.
  * @param name: the probe name, wire format.
  * @return 1 if a forward or a stub zone covers the name. */
@@ -3044,7 +3045,8 @@ worker_join_cafe_on(struct worker* worker)
  * name, type A, CD set, no cache lookup, through the configured upstreams
  * (a forward or stub zone that covers the name, DoH or not) and nobody
  * else: join_probe makes the iterator send it in the normal state and in
- * the join state, and never fall back to plain iteration. Without a
+ * the join state, and only to the servers of such a zone, also after a CNAME
+ * and for its sub-lookups. It is not validated. Without a
  * forward or stub zone for the name no probe is sent, the window runs to
  * its hold time. In cafe mode that is not the window's own no probe is
  * started here (the first one and the retry both start here), and the

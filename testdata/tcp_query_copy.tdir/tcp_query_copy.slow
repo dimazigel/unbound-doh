@@ -1,0 +1,11 @@
+; does not answer in the time of the test
+$ORIGIN example.com.
+$TTL 60
+
+ENTRY_BEGIN
+MATCH opcode
+REPLY QR RD RA NOERROR
+ADJUST copy_id copy_query sleep=20
+SECTION QUESTION
+slow	IN	A
+ENTRY_END

@@ -810,9 +810,16 @@ struct module_qstate {
 	/** the join window (captive-join): this is the join probe, a lookup
 	 * of the first probe name through the normal upstreams (DoH). It is
 	 * not cafe mode's: never sent to the captive resolver, sent in the
-	 * normal state and in the join state and not in cafe mode, never
-	 * falls back to the root servers, and nothing waits for it but its
-	 * callback. Inherited by its subqueries */
+	 * normal state and in the join state and not in cafe mode. It asks
+	 * only the servers of the configured forward or stub zone that covers
+	 * the name, also after a CNAME: no fallback, no referral, no root
+	 * servers; with no such zone it fails. It is not validated, nothing
+	 * of it is stored (no_cache_store is set too), and nothing waits for
+	 * it but its callback. Inherited by its subqueries, and part of the
+	 * key of a mesh state and of a serviced query (to a server): neither
+	 * is shared with another lookup. No server is
+	 * marked lame or without EDNS by it, or its queries counted for the
+	 * ratelimit */
 	int join_probe;
 	/** the join window: a client's question for a probe name that was
 	 * decided in the window. Its failure is no answer: no reply, the

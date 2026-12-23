@@ -312,6 +312,12 @@ error_response_cache(struct module_qstate* qstate, int id, int rcode)
 {
 	struct reply_info err;
 	struct msgreply_entry* msg;
+	if(qstate->join_probe) {
+		/* nothing of the join probe is stored, and it may ask less
+		 * than a client's lookup may: its failure is none of the
+		 * name. The subnet cache is not told of it either */
+		return error_response(qstate, id, rcode);
+	}
 	if(qstate->no_cache_store) {
 		qstate->error_response_cache = 1;
 		return error_response(qstate, id, rcode);
@@ -1712,6 +1718,51 @@ iter_captive_restart(struct module_qstate* qstate, struct iter_qstate* iq,
 	return next_state(iq, INIT_REQUEST_STATE);
 }
 
+/** the join window: the delegation point of a lookup of the join probe
+ * (join_probe) whose name no forward zone covers: a copy of the one that is
+ * configured for the stub zone that covers it. Not primed, and nothing else
+ * is looked at: no cached delegation, no auth zone, no root hints, as those
+ * lead to servers that are not configured, in plain DNS on a network that is
+ * not known yet. With no such stub zone the lookup fails and nothing is sent.
+ * A lookup comes here at its start and after each CNAME.
+ * @param qstate: query state.
+ * @param iq: iterator query state, its qchase is the name.
+ * @param id: module id.
+ * @return true to go on in QUERYTARGETS_STATE; false if it failed. */
+static int
+iter_join_probe_stub(struct module_qstate* qstate, struct iter_qstate* iq,
+	int id)
+{
+	struct iter_hints_stub* stub;
+	int nolock = 0;
+	stub = hints_lookup_stub(qstate->env->hints, iq->qchase.qname,
+		iq->qchase.qclass, NULL, nolock);
+	if(!stub) {
+		verbose(VERB_ALGO, "the join probe: no forward or stub zone "
+			"covers the name, nothing sent");
+		errinf(qstate, "the join probe: no forward or stub zone "
+			"covers the name, nothing sent");
+		return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
+	}
+	iq->dp = delegpt_copy(stub->dp, qstate->region);
+	lock_rw_unlock(&qstate->env->hints->lock);
+	if(!iq->dp) {
+		log_err("alloc failure for stub dp");
+		errinf(qstate, "malloc failure for stub zone");
+		return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
+	}
+	iq->join_dp = iq->dp;
+	iq->join_rd = 0;
+	/* its verdict needs no DNSSEC: an answer without signatures is one,
+	 * and not that of a DNSSEC lame server */
+	iq->dnssec_expected = 0;
+	/* sent to an authority server */
+	iq->chase_flags &= ~BIT_RD;
+	log_nametypeclass(VERB_DETAIL, "use stub", iq->dp->name,
+		LDNS_RR_TYPE_NS, iq->qchase.qclass);
+	return next_state(iq, QUERYTARGETS_STATE);
+}
+
 /** cafe mode: the TTLs of an answer from the captive resolver are capped.
  * The answer and its rrsets are copies in the region, never stored.
  * Called in processFinished and in each exit of an RPZ forged answer */
@@ -1991,11 +2042,19 @@ processInitRequest(struct module_qstate* qstate, struct iter_qstate* iq,
 		}
 		iq->refetch_glue = 0;
 		iq->minimisation_state = DONOT_MINIMISE_STATE;
+		if(qstate->join_probe) {
+			iq->join_dp = iq->dp;
+			iq->join_rd = 0;
+		}
 		/* the request has been forwarded.
 		 * forwarded requests need to be immediately sent to the 
 		 * next state, QUERYTARGETS. */
 		return next_state(iq, QUERYTARGETS_STATE);
 	}
+
+	/* the join probe: a configured stub zone, or nothing */
+	if(qstate->join_probe)
+		return iter_join_probe_stub(qstate, iq, id);
 
 	/* Resolver Algorithm Step 2 -- find the "best" servers. */
 
@@ -3172,6 +3231,15 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 		errinf(qstate, "failed to get a delegation (eg. prime failure)");
 		return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
 	}
+	if(qstate->join_probe && iq->dp != iq->join_dp) {
+		/* every send of the lookup passes here, with this delegation
+		 * point, and every fetch of an address for it. A referral, the
+		 * one way to another one, ends the lookup before it comes here
+		 * (processQueryResponse), so this is a guard */
+		errinf(qstate, "the join probe: not the servers of a "
+			"configured zone, nothing sent");
+		return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
+	}
 	if(!ie->supports_ipv6)
 		delegpt_no_ipv6(iq->dp);
 	if(!ie->supports_ipv4 && !ie->nat64.use_nat64)
@@ -3346,6 +3414,11 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 		/* cafe mode: the captive resolver is asked. Its dp is named
 		 * ".", and a root mirror was passed over for the name when the
 		 * lookup was given it (iter_captive_authzone) */
+		auth_fallback = 1;
+	} else if(iq->join_dp && iq->dp == iq->join_dp) {
+		/* the join probe: the servers of the forward or stub zone are
+		 * asked. An auth zone of the same name says nothing about the
+		 * network */
 		auth_fallback = 1;
 	} else if(auth_zones_lookup(qstate->env->auth_zones, &iq->qinfo_out,
 		qstate->region, &iq->response, &auth_fallback, iq->dp->name,
@@ -3578,6 +3651,10 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 		qstate->prefetch_leeway);
 	if(refresh_probe)
 		iter_refresh_turn_done(iq->dp);
+	/* the join probe: what the infra cache says of a recursion lame server
+	 * for other lookups */
+	if(iq->join_rd)
+		iq->chase_to_rd = 1;
 
 	/* If no usable target was selected... */
 	if(!target) {
@@ -3714,9 +3791,10 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 	}
 
 	/* Do not check ratelimit for forwarding queries or if we already got a
-	 * pass. */
+	 * pass. Nor for the join probe, it would use up what the clients may
+	 * ask of the zone; it sends few queries. */
 	sq_check_ratelimit = ((!(iq->chase_flags & BIT_RD) &&
-		!iq->ratelimit_ok));
+		!iq->ratelimit_ok && !qstate->join_probe));
 	iq->ratelimit_incremented = 0;
 	/* We have a valid target. */
 	if(verbosity >= VERB_QUERY) {
@@ -3744,7 +3822,10 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 		((iq->chase_to_rd||(iq->chase_flags&BIT_RD)!=0)&&
 		!qstate->blacklist&&(!iter_qname_indicates_dnssec(qstate->env,
 		&iq->qinfo_out)||target->attempts==1)?0:BIT_CD),
-		iq->dnssec_expected, iq->caps_fallback || is_caps_whitelisted(
+		/* the join probe: that the server has no EDNS is not noted,
+		 * the answers to the clients would have no signatures */
+		iq->dnssec_expected || qstate->join_probe,
+		iq->caps_fallback || is_caps_whitelisted(
 		ie, iq), sq_check_ratelimit, &target->addr, target->addrlen,
 		iq->dp->name, iq->dp->namelen,
 		(iq->dp->tcp_upstream || qstate->env->cfg->tcp_upstream),
@@ -3843,8 +3924,11 @@ iter_note_refresh_answered(struct module_qstate* qstate,
 	struct reply_info* rep = iq->response->rep;
 	size_t i;
 	/* a forward-first fallback asks other servers, and with a forwarded
-	 * root zone it sets RD too; the captive resolver is no upstream */
-	if(qstate->refresh_fallback || qstate->captive_used)
+	 * root zone it sets RD too; the captive resolver is no upstream. The
+	 * answer to the join probe is not stored, so it does not take the
+	 * place of one in the cache: the refresher is not told of it */
+	if(qstate->refresh_fallback || qstate->captive_used ||
+		qstate->join_probe)
 		return;
 	/* sent with RD to a forward zone's servers (an iterative lookup has
 	 * no RD), from the network. An auth zone is the only source without
@@ -4199,6 +4283,15 @@ processQueryResponse(struct module_qstate* qstate, struct iter_qstate* iq,
 		 * delegation point, and back to the QUERYTARGETS_STATE. */
 		verbose(VERB_DETAIL, "query response was REFERRAL");
 
+		if(qstate->join_probe) {
+			/* the servers that a stub zone's server refers to are
+			 * not configured. Before anything of it is looked
+			 * up */
+			errinf(qstate, "the join probe: a referral, not "
+				"followed");
+			return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
+		}
+
 		/* if hardened, only store referral if we asked for it */
 		/* not one that a fallback follows: a delegation below a
 		 * stub-first zone is used before the stub, and later lookups
@@ -4459,7 +4552,10 @@ processQueryResponse(struct module_qstate* qstate, struct iter_qstate* iq,
 		if(!dname_subdomain_c(iq->qchase.qname, iq->dp->name)) {
 			log_err("mark lame: mismatch in qname and dpname");
 			/* throwaway this reply below */
-		} else if(qstate->reply) {
+		} else if(qstate->reply && !qstate->join_probe) {
+			/* not for the join probe: the server may be lame for
+			 * the probe name only, and with the mark the lookups
+			 * of the clients would not ask it */
 			/* need addr for lameness cache, but we may have
 			 * gotten this from cache, so test to be sure */
 			if(!infra_set_lame(qstate->env->infra_cache,
@@ -4477,6 +4573,12 @@ processQueryResponse(struct module_qstate* qstate, struct iter_qstate* iq,
 		if(!dname_subdomain_c(iq->qchase.qname, iq->dp->name)) {
 			log_err("mark rec_lame: mismatch in qname and dpname");
 			/* throwaway this reply below */
+		} else if(qstate->join_probe) {
+			/* the probe asks again with RD. Not marked in the
+			 * infra cache: the lookups of the clients in this
+			 * zone would be sent with RD too, and could get
+			 * another answer */
+			iq->join_rd = 1;
 		} else if(qstate->reply) {
 			/* need addr for lameness cache, but we may have
 			 * gotten this from cache, so test to be sure */

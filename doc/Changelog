@@ -1,3 +1,44 @@
+23 December 2026: unbound-doh fork
+	- Cafe mode, the join probe asks only the servers of the configured
+	  forward or stub zone that covers the name, in every step. It could
+	  reach the root servers, or another server that is not configured,
+	  in plain DNS: by a CNAME to a name that no zone covers, a stub-host
+	  or forward-host whose address had to be looked up, a referral from
+	  a stub server, a cached delegation, the priming of a stub zone or
+	  the root, and the DNSKEY and DS lookups of the validator. Now it
+	  takes its servers from the configuration only, also after a CNAME
+	  and in its sub-lookups, and a name that no zone covers is not
+	  looked up. The address of a forward-host or stub-host that is in
+	  the cache is used. An auth zone of the same name does not answer
+	  it. The probe is not validated: a key that could not be fetched for
+	  it was stored as a bad key, and the lookups of the clients failed
+	  on it. Nothing that the probe gets is stored in a cache, also
+	  not by the dns64, subnetcache, cachedb and ipsecmod modules: its
+	  answer could replace one that a client had, and a client got it
+	  without validation or without its client subnet. The cache
+	  refresher is not told of its answer, and a server that is lame
+	  for it, or recursive and not authoritative, is not marked so for
+	  the clients: their lookups would be sent with RD. An answer without
+	  signatures from the server of a stub zone with a trust anchor is an
+	  answer to the probe. That a server answers it only without EDNS is
+	  not noted: the answers to the clients had no signatures then. Its
+	  queries are not counted for the ratelimit. The sub-lookups
+	  of the probe are no longer shared with those of the clients: a
+	  client could get one with no fallback, and the probe one that
+	  falls back to plain DNS. Its queries to the servers are not shared
+	  either: on a network that drops packets a client waited for the
+	  retransmit timer of the probe. TCP, TLS and HTTPS connections are
+	  shared, as those of any lookup, and the probe counts for the limits
+	  as any lookup does.
+	  The replays captive_join_probe_*, the unit tests of the serviced
+	  query, and captive_join_probe.tdir.
+	- Fix that a query over TCP or TLS was sent with the content of
+	  another one, when all of outgoing-num-tcp were in use: the oldest
+	  connection was closed before the query was copied, and a lookup
+	  that lost its query there wrote its next one in the same buffer.
+	  Any lookup could cause it, also the join probe. The test is
+	  tcp_query_copy.tdir.
+
 22 December 2026: unbound-doh fork
 	- Cafe mode, the join trigger (log-only). New options
 	  captive-join: no|log-only (default no), captive-join-trigger:

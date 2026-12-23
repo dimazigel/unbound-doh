@@ -184,6 +184,13 @@ mesh_state_compare(const void* ap, const void* bp)
 	if(!a->s.is_valrec && b->s.is_valrec)
 		return 1;
 
+	/* a lookup of the join probe is no other lookup's, and the other way
+	 * round: it asks only the configured upstreams and has no fallback */
+	if(a->s.join_probe && !b->s.join_probe)
+		return -1;
+	if(!a->s.join_probe && b->s.join_probe)
+		return 1;
+
 	if((a->s.query_flags&BIT_RD) && !(b->s.query_flags&BIT_RD))
 		return -1;
 	if(!(a->s.query_flags&BIT_RD) && (b->s.query_flags&BIT_RD))
@@ -796,10 +803,12 @@ mesh_new_callback_int(struct mesh_area* mesh, struct query_info* qinfo,
 			mesh_state_make_unique(s);
 		s->s.rpz_passthru = rpz_passthru;
 		if(join_probe) {
-			/* before the first mesh_run, so that the iterator
-			 * sees it from its first step */
+			/* before the insert (it is part of the key) and the
+			 * first mesh_run, so that the iterator sees it from
+			 * its first step */
 			s->s.join_probe = 1;
 			s->s.no_cache_lookup = 1;
+			s->s.no_cache_store = 1;
 		}
 		if(edns->opt_list_in) {
 			s->s.edns_opts_front_in = edns_opt_copy_region(edns->opt_list_in,
@@ -1542,13 +1551,51 @@ void mesh_detach_subs(struct module_qstate* qstate)
 	rbtree_init(&qstate->mesh_info->sub_set, &mesh_state_ref_compare);
 }
 
+/**
+ * Find a mesh state that is not unique: mesh_area_find, and also for the
+ * lookups of the join probe.
+ * @param mesh: the mesh area to look in.
+ * @param cinfo: if non-NULL client specific info that may affect IP-based
+ * 	actions that apply to the query result.
+ * @param qinfo: what query
+ * @param qflags: if RD / CD bit is set or not.
+ * @param prime: if it is a priming query.
+ * @param valrec: if it is a validation-recursion query.
+ * @param join_probe: if it is a lookup of the join probe.
+ * @return: mesh state or NULL if not found.
+ */
+static struct mesh_state*
+mesh_area_find_int(struct mesh_area* mesh, struct respip_client_info* cinfo,
+	struct query_info* qinfo, uint16_t qflags, int prime, int valrec,
+	int join_probe)
+{
+	struct mesh_state key;
+	struct mesh_state* result;
+
+	key.node.key = &key;
+	key.s.is_priming = prime;
+	key.s.is_valrec = valrec;
+	key.s.join_probe = join_probe;
+	key.s.qinfo = *qinfo;
+	key.s.query_flags = qflags;
+	/* We are searching for a similar mesh state when we DO want to
+	 * aggregate the state. Thus unique is set to NULL. (default when we
+	 * desire aggregation).*/
+	key.unique = NULL;
+	key.s.client_info = cinfo;
+
+	result = (struct mesh_state*)rbtree_search(&mesh->all, &key);
+	return result;
+}
+
 int mesh_add_sub(struct module_qstate* qstate, struct query_info* qinfo,
 	struct respip_client_info* cinfo, uint16_t qflags, int prime,
 	int valrec, struct module_qstate** newq, struct mesh_state** sub)
 {
 	/* find it, if not, create it */
 	struct mesh_area* mesh = qstate->env->mesh;
-	*sub = mesh_area_find(mesh, cinfo, qinfo, qflags, prime, valrec);
+	*sub = mesh_area_find_int(mesh, cinfo, qinfo, qflags, prime, valrec,
+		qstate->join_probe);
 	if(!*sub) {
 #ifdef UNBOUND_DEBUG
 		struct rbnode_type* n;
@@ -1563,8 +1610,12 @@ int mesh_add_sub(struct module_qstate* qstate, struct query_info* qinfo,
 		/* inherit RPZ passthru from the parent so respip on the sub
 		 * sees the same client-IP/qname PASSTHRU decision */
 		(*sub)->s.rpz_passthru = qstate->rpz_passthru;
-		/* the join probe's subqueries are not cafe mode's either */
+		/* the join probe's subqueries are the probe's too: not cafe
+		 * mode's, not shared with other lookups, and not stored.
+		 * Part of the key: set before the insert */
 		(*sub)->s.join_probe = qstate->join_probe;
+		if(qstate->join_probe)
+			(*sub)->s.no_cache_store = 1;
 #ifdef UNBOUND_DEBUG
 		n =
 #else
@@ -2350,22 +2401,8 @@ struct mesh_state* mesh_area_find(struct mesh_area* mesh,
 	struct respip_client_info* cinfo, struct query_info* qinfo,
 	uint16_t qflags, int prime, int valrec)
 {
-	struct mesh_state key;
-	struct mesh_state* result;
-
-	key.node.key = &key;
-	key.s.is_priming = prime;
-	key.s.is_valrec = valrec;
-	key.s.qinfo = *qinfo;
-	key.s.query_flags = qflags;
-	/* We are searching for a similar mesh state when we DO want to
-	 * aggregate the state. Thus unique is set to NULL. (default when we
-	 * desire aggregation).*/
-	key.unique = NULL;
-	key.s.client_info = cinfo;
-
-	result = (struct mesh_state*)rbtree_search(&mesh->all, &key);
-	return result;
+	return mesh_area_find_int(mesh, cinfo, qinfo, qflags, prime, valrec,
+		0);
 }
 
 struct mesh_state* mesh_area_find_unique(struct mesh_area* mesh,
@@ -2378,6 +2415,7 @@ struct mesh_state* mesh_area_find_unique(struct mesh_area* mesh,
 	key.node.key = &key;
 	key.s.is_priming = prime;
 	key.s.is_valrec = valrec;
+	key.s.join_probe = 0;
 	key.s.qinfo = *qinfo;
 	key.s.query_flags = qflags;
 	key.unique = (struct mesh_state*)unique_info;
@@ -2831,7 +2869,8 @@ mesh_detect_cycle(struct module_qstate* qstate, struct query_info* qinfo,
 {
 	struct mesh_area* mesh = qstate->env->mesh;
 	struct mesh_state* dep_m = NULL;
-	dep_m = mesh_area_find(mesh, NULL, qinfo, flags, prime, valrec);
+	dep_m = mesh_area_find_int(mesh, NULL, qinfo, flags, prime, valrec,
+		qstate->join_probe);
 	return dep_m?mesh_detect_cycle_found(qstate, dep_m):0;
 }
 

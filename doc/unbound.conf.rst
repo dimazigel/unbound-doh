@@ -4374,6 +4374,34 @@ These options are part of the ``server:`` section.
     runs to its hold time) when the window opens, and once more a second
     later if it failed (a negative reply is not retried) and the window has
     time left.
+    It asks the servers of that zone and nobody else.
+    A CNAME in the answer is followed if a forward or stub zone covers its
+    target, and the address of a ``forward-host`` or ``stub-host`` is taken
+    from the cache, or looked up if one covers that name.
+    For a name that none covers nothing is looked up, and the probe fails if it
+    needs that name.
+    A stub zone for the root does not count, it is taken for the root hints.
+    A referral from a stub server is not followed, and a cached delegation,
+    an auth zone and the root hints are not used.
+    The answer to the probe is not validated with DNSSEC, and no DNSKEY or DS
+    is fetched for it.
+    Nothing that the probe gets is stored in a cache, no answer, no address and
+    no failure: the clients keep the answers that they have, and a client that
+    asks for the name gets a lookup of its own, which is validated.
+    What is learned about the servers (the infra cache: their timing, that they
+    support EDNS and the backoff from one that does not answer) is kept, except
+    that a server is not marked lame for the clients, as one that must be asked
+    with recursion, or as one without EDNS.
+    The queries of the probe are not counted for ``ratelimit``.
+    The cache refresher is not told of the answer.
+    No client lookup shares a lookup of the probe, or a query that the probe has
+    sent to a server.
+    In everything else it is one more lookup of the daemon: it counts for
+    ``num-queries-per-thread``, ``outgoing-range`` and ``outgoing-num-tcp``, and
+    over TCP, TLS and HTTPS it uses the same connections as the clients' lookups
+    do, so one of those may wait for a connection that the probe has opened.
+    As with any lookup, a new TCP or TLS connection closes the oldest one when
+    all of ``outgoing-num-tcp`` are in use, and a query on that one can fail.
     The join probe is a question to the upstream servers, and cafe mode sends
     none to them: while cafe mode that a command entered is on
     (``unbound-control captive SECS ADDR``, by hand or by a script), a new

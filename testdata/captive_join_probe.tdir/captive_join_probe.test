@@ -1,0 +1,57 @@
+# #-- captive_join_probe.test --#
+# source the master var file when it's there
+[ -f ../.tpkg.var.master ] && source ../.tpkg.var.master
+# use .tpkg.var.test for in test variable passing
+[ -f .tpkg.var.test ] && source .tpkg.var.test
+. ../common.sh
+
+PRE="../.."
+
+fail () {
+	echo "Not OK: $1"
+	echo "> uc.out"
+	cat uc.out
+	echo "> queries at the server"
+	cat stub.log
+	exit 1
+}
+
+# unbound-control
+uc () {
+	$PRE/unbound-control -c ub.conf "$@" > uc.out 2>&1
+}
+
+# the interface of the default route: where the network store is read (macOS)
+# a join of another one opens no window
+IFACE=`route -n get default 2>/dev/null | awk '/interface:/ {print $2}'`
+if test -z "$IFACE"; then
+	IFACE=lo
+	if ifconfig lo0 >/dev/null 2>&1; then IFACE=lo0; fi
+fi
+
+echo "> a join: the probe is answered without EDNS"
+uc captive join $IFACE 192.0.2.53 || fail "captive join"
+for i in 1 2 3 4 5 6 7 8 9 10; do
+	uc captive || fail "captive"
+	if grep "last window (log-only) ended: open" uc.out >/dev/null; then
+		break
+	fi
+	sleep 0.2
+done
+grep "last window (log-only) ended: open" uc.out >/dev/null || \
+	fail "no verdict from the probe"
+
+echo "> the server is not noted as one without EDNS"
+uc dump_infra || fail "dump_infra"
+grep "example.com. " uc.out >/dev/null || fail "the server is not in the infra cache"
+grep "edns -1" uc.out >/dev/null && fail "the server is noted as one without EDNS"
+
+echo "> the probe is not counted for the ratelimit, a client's lookup is"
+uc ratelimit_list +a || fail "ratelimit_list"
+grep "^example.com. " uc.out >/dev/null && fail "the probe is counted"
+dig @127.0.0.1 -p $UNBOUND_PORT +tries=1 +time=5 www.example.com A > dig.out 2>&1
+uc ratelimit_list +a || fail "ratelimit_list"
+grep "^example.com. " uc.out >/dev/null || fail "the client's lookup is not counted"
+
+echo "> ok"
+exit 0

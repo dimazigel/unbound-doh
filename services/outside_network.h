@@ -575,6 +575,10 @@ struct serviced_query {
 	 * When set, ssl_upstream is also set and tls_auth_name is the
 	 * HTTP host. Allocated in the region. */
 	char* https_path;
+	/** the join window: this is a query of the join probe or of one of its
+	 * sub-lookups (module_qstate.join_probe). Part of the key: no other
+	 * lookup waits for it, or for its retransmit timer */
+	int join_probe;
 	/** where to send it */
 	struct sockaddr_storage addr;
 	/** length of addr field in use. */

@@ -676,8 +676,9 @@ handle_event_moddone(struct module_qstate* qstate, int id)
 		return generate_type_A_query(qstate, id);
 	}
 
-	/* Store the response in cache. */
-	if( (!iq || !iq->started_no_cache_store) &&
+	/* Store the response in cache. Not one of the join probe: its
+	 * sub-lookups start at the iterator and have no iq here. */
+	if( (!iq || !iq->started_no_cache_store) && !qstate->join_probe &&
 		!qstate->rpz_applied && !qstate->rpz_passthru &&
 		!qstate->is_subnet_answer &&
 		qstate->return_msg &&

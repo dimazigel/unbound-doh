@@ -1,0 +1,30 @@
+; something on the network that does not take EDNS: FORMERR to a query with
+; it, an answer to one without
+$ORIGIN example.com.
+$TTL 60
+
+ENTRY_BEGIN
+MATCH opcode qname qtype noedns
+REPLY QR AA NOERROR
+ADJUST copy_id
+SECTION QUESTION
+probe	IN	A
+SECTION ANSWER
+probe	IN	A	203.0.113.5
+ENTRY_END
+
+ENTRY_BEGIN
+MATCH opcode qname qtype
+REPLY QR FORMERR
+ADJUST copy_id
+SECTION QUESTION
+probe	IN	A
+ENTRY_END
+
+ENTRY_BEGIN
+MATCH opcode
+REPLY QR AA NOERROR
+ADJUST copy_id copy_query
+SECTION QUESTION
+www	IN	A
+ENTRY_END

@@ -19,9 +19,10 @@ forward-zone:
 	forward-first: yes
 CONFIG_END
 
-SCENARIO_BEGIN Test the join window: the join probe on a validating resolver: its DNSKEY fetch is a lookup of the probe and goes to the upstream, not held, and with forward-first on the zone it does not fall back to plain iteration; the window closes as open
+SCENARIO_BEGIN Test the join window: the join probe on a validating resolver is not validated: no DNSKEY is fetched for it, its answer closes the window as open
 
-; The signed records of example.com (www A 10.20.30.40 and the DNSKEY) are
+; The signed records of example.com (www A 10.20.30.40, and the DNSKEY in the
+; other captive_join_probe_* replays that point here) are
 ; those of upstream Unbound's validator replays (val_positive and others):
 ; the same owner, type and data, and the same RRSIGs, which are DSA
 ; signatures over exactly these records and verify. The DNSKEY has a TTL of
@@ -54,26 +55,9 @@ ENTRY_BEGIN
 		www.example.com. 3600 IN A 10.20.30.40
 		www.example.com.        3600    IN      RRSIG   A 3 3 3600 20070926134150 20070829134150 2854 example.com. MC0CFC99iE9K5y2WNgI0gFvBWaTi9wm6AhUAoUqOpDtG5Zct+Qr9F3mSdnbc6V4= ;{id = 2854}
 ENTRY_END
-; the validator needs the key of the zone: its fetch goes to the upstream
-STEP 5 CHECK_OUT_QUERY ADDRESS 198.51.100.1
-ENTRY_BEGIN
-	MATCH qname qtype opcode
-	SECTION QUESTION
-		example.com. IN DNSKEY
-ENTRY_END
-STEP 6 CHECK_CAPTIVE_WINDOW detect: join, waiting
-STEP 7 REPLY
-ENTRY_BEGIN
-	MATCH opcode qtype qname
-	ADJUST copy_id
-	REPLY QR RD RA NOERROR
-	SECTION QUESTION
-		example.com. IN DNSKEY
-	SECTION ANSWER
-		example.com.    30    IN      DNSKEY  256 3 3 ALXLUsWqUrY3JYER3T4TBJII s70j+sDS/UT2QRp61SE7S3E EXopNXoFE73JLRmvpi/UrOO/Vz4Se 6wXv/CYCKjGw06U4WRgR YXcpEhJROyNapmdIKSx hOzfLVE1gqA0PweZR8d tY3aNQSRn3sPpwJr6Mi /PqQKAMMrZ9ckJpf1+b QMOOvxgzz2U1GS18b3y ZKcgTMEaJzd/GZYzi/B N2DzQ0MsrSwYXfsNLFO Bbs8PJMW4LYIxeeOe6rUgkWOF 7CC9Dh/dduQ1QrsJhmZAEFfd6ByYV+ ;{id = 2854 (zsk), size = 1688b}
-		example.com.    3600    IN      RRSIG   DNSKEY 3 2 3600 20070926134802 20070829134802 2854 example.com. MCwCFG1yhRNtTEa3Eno2zhVVuy2EJX3wAhQeLyUp6+UXcpC5qGNu9tkrTEgPUg== ;{id = 2854}
-ENTRY_END
-STEP 8 CHECK_CAPTIVE captive: off
-STEP 9 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: open
-STEP 10 CHECK_NO_OUT_QUERY
+; no fetch of the DNSKEY: the answer is the verdict
+STEP 5 CHECK_NO_OUT_QUERY
+STEP 6 CHECK_CAPTIVE captive: off
+STEP 7 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: open
+STEP 8 CHECK_NO_OUT_QUERY
 SCENARIO_END
