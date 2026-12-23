@@ -1,0 +1,61 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	outbound-msg-retry: 2
+	root-hints:
+TEMPFILE_NAME join_probe_rec_lame.txt
+TEMPFILE_CONTENTS join_probe_rec_lame.txt
+.	3600 IN NS a.root-servers.net.
+a.root-servers.net.	3600 IN A 198.51.100.200
+TEMPFILE_END
+stub-zone:
+	name: "example.com"
+	stub-addr: 198.51.100.3
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: the server of the stub zone is a recursive one: the join probe asks it again with RD and gets its verdict
+STEP 1 JOIN @LOOPBACK@ 192.0.2.53
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.3
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+; recursive and not authoritative: the lookup notes it for itself, not in the
+; infra cache, and its next query has RD: the answer is taken then
+STEP 3 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 60 IN A 203.0.113.5
+ENTRY_END
+STEP 4 CHECK_OUT_QUERY ADDRESS 198.51.100.3
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 5 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 60 IN A 203.0.113.5
+ENTRY_END
+STEP 6 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: open
+STEP 7 CHECK_NO_OUT_QUERY
+SCENARIO_END

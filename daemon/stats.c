@@ -393,6 +393,12 @@ server_stats_compile(struct worker* worker, struct ub_stats_info* s, int reset)
 	s->svr.captive_join_read_errors = 0;
 	s->svr.captive_join_retries = 0;
 	s->svr.captive_join_slow_reads = 0;
+	s->svr.captive_join_windows = 0;
+	s->svr.captive_join_open = 0;
+	s->svr.captive_join_login = 0;
+	s->svr.captive_join_timeout = 0;
+	s->svr.captive_join_held = 0;
+	s->svr.captive_join_probe_answered = 0;
 	if(worker->env.captive && worker->thread_num == 0) {
 		size_t jc[CAPTIVE_JC_NUM];
 		captive_get_join(worker->env.captive, jc);
@@ -404,6 +410,14 @@ server_stats_compile(struct worker* worker, struct ub_stats_info* s, int reset)
 		s->svr.captive_join_retries = (long long)jc[CAPTIVE_JC_RETRIES];
 		s->svr.captive_join_slow_reads =
 			(long long)jc[CAPTIVE_JC_SLOW_READS];
+		s->svr.captive_join_windows = (long long)jc[CAPTIVE_JC_JOINS];
+		s->svr.captive_join_open = (long long)jc[CAPTIVE_JC_OPEN];
+		s->svr.captive_join_login = (long long)jc[CAPTIVE_JC_LOGIN];
+		s->svr.captive_join_timeout =
+			(long long)jc[CAPTIVE_JC_TIMEOUT];
+		s->svr.captive_join_held = (long long)jc[CAPTIVE_JC_HELD];
+		s->svr.captive_join_probe_answered =
+			(long long)jc[CAPTIVE_JC_PROBE_ANSWERED];
 	}
 	/* values from outside network */
 	s->svr.unwanted_replies = (long long)worker->back->unwanted_replies;
@@ -634,6 +648,13 @@ void server_stats_add(struct ub_stats_info* total, struct ub_stats_info* a)
 	total->svr.captive_join_read_errors += a->svr.captive_join_read_errors;
 	total->svr.captive_join_retries += a->svr.captive_join_retries;
 	total->svr.captive_join_slow_reads += a->svr.captive_join_slow_reads;
+	total->svr.captive_join_windows += a->svr.captive_join_windows;
+	total->svr.captive_join_open += a->svr.captive_join_open;
+	total->svr.captive_join_login += a->svr.captive_join_login;
+	total->svr.captive_join_timeout += a->svr.captive_join_timeout;
+	total->svr.captive_join_held += a->svr.captive_join_held;
+	total->svr.captive_join_probe_answered +=
+		a->svr.captive_join_probe_answered;
 	total->svr.num_queries_missed_cache += a->svr.num_queries_missed_cache;
 	total->svr.num_queries_prefetch += a->svr.num_queries_prefetch;
 	total->svr.num_queries_timed_out += a->svr.num_queries_timed_out;

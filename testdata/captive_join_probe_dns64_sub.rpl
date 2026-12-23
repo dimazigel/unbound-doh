@@ -1,0 +1,110 @@
+; config options
+server:
+	module-config: "dns64 validator iterator"
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.sub.example.com
+	outbound-msg-retry: 1
+	do-ip6: no
+stub-zone:
+	name: "example.com"
+	stub-host: ns.example.net
+forward-zone:
+	name: "example.net"
+	forward-addr: 198.51.100.2
+auth-zone:
+	name: "sub.example.com"
+	for-upstream: yes
+	for-downstream: no
+	zonefile:
+TEMPFILE_NAME join_probe_dns64_sub1.zone
+TEMPFILE_CONTENTS join_probe_dns64_sub1.zone
+$ORIGIN sub.example.com.
+@	3600 IN SOA ns.example.com. host.example.com. 1 3600 900 86400 3600
+@	3600 IN NS ns.example.com.
+probe	3600 IN A 203.0.113.77
+TEMPFILE_END
+auth-zone:
+	name: "example.net"
+	for-upstream: yes
+	for-downstream: no
+	zonefile:
+TEMPFILE_NAME join_probe_dns64_sub2.zone
+TEMPFILE_CONTENTS join_probe_dns64_sub2.zone
+$ORIGIN example.net.
+@	3600 IN SOA ns.example.com. host.example.com. 1 3600 900 86400 3600
+@	3600 IN NS ns.example.com.
+ns	3600 IN A 203.0.113.78
+TEMPFILE_END
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: with the dns64 module, which stores by itself, what the configured servers answer to the join probe and its sub-lookup is not stored: a client gets the data of the auth zones
+STEP 1 JOIN @LOOPBACK@ 192.0.2.53
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.2
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		ns.example.net. IN A
+ENTRY_END
+STEP 3 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		ns.example.net. IN A
+	SECTION ANSWER
+		ns.example.net. 3600 IN A 198.51.100.7
+ENTRY_END
+; the answer is used, stored or not
+STEP 4 CHECK_OUT_QUERY ADDRESS 198.51.100.7
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.sub.example.com. IN A
+ENTRY_END
+STEP 5 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR AA NXDOMAIN
+	SECTION QUESTION
+		probe.sub.example.com. IN A
+ENTRY_END
+STEP 6 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		probe.sub.example.com. IN A
+ENTRY_END
+STEP 7 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.sub.example.com. IN A
+	SECTION ANSWER
+		probe.sub.example.com. 3600 IN A 203.0.113.77
+ENTRY_END
+STEP 8 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		ns.example.net. IN A
+ENTRY_END
+STEP 9 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		ns.example.net. IN A
+	SECTION ANSWER
+		ns.example.net. 3600 IN A 203.0.113.78
+ENTRY_END
+STEP 10 CHECK_NO_OUT_QUERY
+SCENARIO_END

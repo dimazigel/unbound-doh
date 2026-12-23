@@ -575,6 +575,10 @@ struct serviced_query {
 	 * When set, ssl_upstream is also set and tls_auth_name is the
 	 * HTTP host. Allocated in the region. */
 	char* https_path;
+	/** the join window: this is a query of the join probe or of one of its
+	 * sub-lookups (module_qstate.join_probe). Part of the key: no other
+	 * lookup waits for it, or for its retransmit timer */
+	int join_probe;
 	/** where to send it */
 	struct sockaddr_storage addr;
 	/** length of addr field in use. */
@@ -1298,6 +1302,16 @@ int serviced_tcp_callback(struct comm_point* c, void* arg, int error,
  * @param outnet: outside network.
  */
 void outnet_doh_drain_all(struct outside_network* outnet);
+
+/**
+ * The network changed (the join window of cafe mode, a new network): no
+ * connection that was opened before is a path in the new one. The idle
+ * ones are closed: pooled TCP and DoT connections with no query on them,
+ * and the HTTP/2 connections as outnet_doh_drain_all does. A query in
+ * flight finishes on its connection or fails by itself.
+ * @param outnet: outside network.
+ */
+void outnet_network_changed(struct outside_network* outnet);
 
 /** callback for the http comm point of a DNS-over-HTTPS query */
 int outnet_doh_cb(struct comm_point* c, void* arg, int error,

@@ -1,0 +1,119 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.sub.example.com
+	outbound-msg-retry: 1
+	root-hints:
+TEMPFILE_NAME join_probe_referral.txt
+TEMPFILE_CONTENTS join_probe_referral.txt
+.	3600 IN NS a.root-servers.net.
+a.root-servers.net.	3600 IN A 198.51.100.200
+TEMPFILE_END
+stub-zone:
+	name: "example.com"
+	stub-addr: 198.51.100.3
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: a referral from the stub zone's server is not followed by the join probe and not stored, no verdict; a client's lookup follows it as always
+STEP 1 JOIN @LOOPBACK@ 192.0.2.53
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.3
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.sub.example.com. IN A
+ENTRY_END
+; the server refers to another one, which is not configured: it is not asked
+STEP 3 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR NOERROR
+	SECTION QUESTION
+		probe.sub.example.com. IN A
+	SECTION AUTHORITY
+		sub.example.com. 3600 IN NS ns.sub.example.com.
+	SECTION ADDITIONAL
+		ns.sub.example.com. 3600 IN A 198.51.100.9
+ENTRY_END
+STEP 4 CHECK_NO_OUT_QUERY
+STEP 5 CHECK_CAPTIVE_WINDOW detect: join, waiting
+; nothing of the referral is stored: a client's lookup starts at the stub
+; zone's server and gets it itself
+STEP 6 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.sub.example.com. IN A
+ENTRY_END
+STEP 7 CHECK_OUT_QUERY ADDRESS 198.51.100.3
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		www.sub.example.com. IN A
+ENTRY_END
+STEP 8 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR NOERROR
+	SECTION QUESTION
+		www.sub.example.com. IN A
+	SECTION AUTHORITY
+		sub.example.com. 3600 IN NS ns.sub.example.com.
+	SECTION ADDITIONAL
+		ns.sub.example.com. 3600 IN A 198.51.100.9
+ENTRY_END
+STEP 9 CHECK_OUT_QUERY ADDRESS 198.51.100.9
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		www.sub.example.com. IN A
+ENTRY_END
+STEP 10 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR AA NOERROR
+	SECTION QUESTION
+		www.sub.example.com. IN A
+	SECTION ANSWER
+		www.sub.example.com. 60 IN A 203.0.113.20
+ENTRY_END
+STEP 11 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.sub.example.com. IN A
+	SECTION ANSWER
+		www.sub.example.com. 60 IN A 203.0.113.20
+ENTRY_END
+STEP 12 CHECK_NO_OUT_QUERY
+; the referral was a failure of the probe and no negative reply: it is asked
+; once more
+STEP 13 TIME_PASSES ELAPSE 1
+STEP 14 CHECK_OUT_QUERY ADDRESS 198.51.100.3
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.sub.example.com. IN A
+ENTRY_END
+STEP 15 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR AA NOERROR
+	SECTION QUESTION
+		probe.sub.example.com. IN A
+	SECTION ANSWER
+		probe.sub.example.com. 60 IN A 203.0.113.5
+ENTRY_END
+STEP 16 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: open
+STEP 17 CHECK_NO_OUT_QUERY
+SCENARIO_END

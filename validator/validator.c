@@ -424,6 +424,17 @@ needs_validation(struct module_qstate* qstate, int ret_rc,
 		return 0;
 	}
 
+	if(qstate->join_probe) {
+		/* The verdict of the join probe needs no DNSSEC. A fetch of a
+		 * key or a DS for it that fails, or that may not be sent,
+		 * would store a bad key in the key cache, and the lookups of
+		 * the clients would fail on it. The answer is not stored, a
+		 * client that asks for the name gets its own, validated. */
+		verbose(VERB_ALGO, "not validating response, is the join "
+			"probe");
+		return 0;
+	}
+
 	if(ret_rc != LDNS_RCODE_NOERROR || !ret_msg)
 		rcode = ret_rc;
 	else 	rcode = (int)FLAGS_GET_RCODE(ret_msg->rep->flags);

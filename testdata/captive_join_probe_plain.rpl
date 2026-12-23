@@ -1,0 +1,147 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-join-names: probe2.example.com
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: a probe name that the cache does not have goes to the lease's servers in plain DNS, as in cafe mode (the lease's server, with a retry to it when it is silent); the answer is relayed with the TTL capped at 10 s and not stored, and the join probe asks the upstream, not the lease's servers
+STEP 1 JOIN_REAL on
+STEP 2 JOIN @LOOPBACK@ 192.0.2.53
+STEP 3 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com IN A
+ENTRY_END
+; the join probe gets no answer worth a verdict (NXDOMAIN): the window goes on
+STEP 4 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		probe.example.com IN A
+	SECTION AUTHORITY
+		example.com. 60 IN SOA ns.example.com. host.example.com. 1 3600 600 86400 60
+ENTRY_END
+STEP 5 CHECK_CAPTIVE captive: on 192.0.2.53, 4 s left, 0 asked, 0 held, interface @LOOPBACK@
+; a client asks a probe name: the server of the lease is asked (not the
+; upstream)
+STEP 6 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		probe2.example.com IN A
+ENTRY_END
+STEP 7 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe2.example.com IN A
+ENTRY_END
+; it is silent: the retry goes to the same server
+STEP 8 TIMEOUT
+STEP 9 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe2.example.com IN A
+ENTRY_END
+STEP 10 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe2.example.com IN A
+	SECTION ANSWER
+		probe2.example.com. 600 IN A 203.0.113.9
+ENTRY_END
+STEP 11 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe2.example.com IN A
+	SECTION ANSWER
+		probe2.example.com. 10 IN A 203.0.113.9
+ENTRY_END
+STEP 12 CHECK_NO_OUT_QUERY
+STEP 13 CHECK_CAPTIVE_WINDOW detect: join, waiting | interface @LOOPBACK@, join 3.0 s left, servers 192.0.2.53, 0 held, 1 probe names, 0 cached; joins 1 open 0 login 0 timeout 0 held 0 probe_answered 1 tunnel_skipped 0
+; it was not stored: asked again, it goes to the lease's server again
+STEP 14 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		probe2.example.com IN A
+ENTRY_END
+STEP 15 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe2.example.com IN A
+ENTRY_END
+STEP 16 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe2.example.com IN A
+	SECTION ANSWER
+		probe2.example.com. 600 IN A 203.0.113.9
+ENTRY_END
+STEP 17 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe2.example.com IN A
+	SECTION ANSWER
+		probe2.example.com. 10 IN A 203.0.113.9
+ENTRY_END
+; the window closes (open): the name was not stored by the captive path, so it goes to the upstream
+STEP 18 JOIN_VERDICT open
+STEP 19 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		probe2.example.com IN A
+ENTRY_END
+STEP 20 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe2.example.com IN A
+ENTRY_END
+STEP 21 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe2.example.com IN A
+	SECTION ANSWER
+		probe2.example.com. 60 IN A 203.0.113.10
+ENTRY_END
+STEP 22 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe2.example.com IN A
+	SECTION ANSWER
+		probe2.example.com. 60 IN A 203.0.113.10
+ENTRY_END
+STEP 23 CHECK_NO_OUT_QUERY
+SCENARIO_END

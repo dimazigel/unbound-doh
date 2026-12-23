@@ -1,0 +1,70 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	outbound-msg-retry: 1
+	root-hints:
+TEMPFILE_NAME join_probe_cname_uncovered_real.txt
+TEMPFILE_CONTENTS join_probe_cname_uncovered_real.txt
+.	3600 IN NS a.root-servers.net.
+a.root-servers.net.	3600 IN A 198.51.100.200
+TEMPFILE_END
+forward-zone:
+	name: "example.com"
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: the join probe is answered with a CNAME to a name that no forward or stub zone covers: the target is asked of nobody (never of the root servers), the probe gives no verdict and the window goes on to its hold time (a real window)
+STEP 1 JOIN_REAL on
+STEP 2 JOIN @LOOPBACK@ 192.0.2.53
+STEP 3 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+; the target is in no forward or stub zone: nobody is asked for it, and there
+; is no verdict
+STEP 4 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 0 IN CNAME cdn.example.net.
+ENTRY_END
+STEP 5 CHECK_NO_OUT_QUERY
+STEP 6 CHECK_CAPTIVE_WINDOW detect: join, waiting
+; the retry of the probe ends the same way
+STEP 7 TIME_PASSES ELAPSE 1
+STEP 8 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 9 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 0 IN CNAME cdn.example.net.
+ENTRY_END
+STEP 10 CHECK_NO_OUT_QUERY
+STEP 11 CHECK_CAPTIVE_WINDOW detect: join, waiting
+STEP 12 TIME_PASSES ELAPSE 2
+STEP 13 CHECK_NO_OUT_QUERY
+STEP 14 CHECK_CAPTIVE captive: off
+STEP 15 CHECK_CAPTIVE_WINDOW detect: on, unknown | join: last window ended: timeout, unknown after 3000 ms
+SCENARIO_END

@@ -1,0 +1,111 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	serve-expired: yes
+	serve-expired-client-timeout: 0
+	prefetch: no
+	discard-timeout: 0
+	cache-refresh: yes
+	cache-refresh-quiet: 600
+	cache-refresh-rate: 60
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-join-cached: hold
+	access-control: 127.0.0.0/8 allow_snoop
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: the gate sits before the cache refresher counts a question, so a held question is no demand and tracks no name; a question that does not ask for recursion is not held (it can leak nothing) and is answered from the cache (the client may snoop)
+; a name is cached before the window
+STEP 1 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		c.example. IN A
+ENTRY_END
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		c.example. IN A
+ENTRY_END
+STEP 3 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		c.example. IN A
+	SECTION ANSWER
+		c.example. 3000 IN A 192.0.2.11
+ENTRY_END
+STEP 4 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		c.example. IN A
+	SECTION ANSWER
+		c.example. 3000 IN A 192.0.2.11
+ENTRY_END
+STEP 5 CHECK_REFRESH_TRACKED 1
+STEP 6 JOIN_REAL on
+STEP 7 JOIN @LOOPBACK@ 192.0.2.53
+STEP 8 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com IN A
+ENTRY_END
+STEP 9 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		probe.example.com IN A
+	SECTION AUTHORITY
+		example.com. 60 IN SOA ns.example.com. host.example.com. 1 3600 600 86400 60
+ENTRY_END
+; a question for another name is held: no reply, nothing sent, not tracked
+STEP 10 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		d.example. IN A
+ENTRY_END
+STEP 11 CHECK_NO_OUT_QUERY
+STEP 12 CHECK_REFRESH_TRACKED 1
+STEP 13 CHECK_REFRESH_STAT sent 0
+; the cached name, with captive-join-cached: hold, is held for a question that asks for recursion
+STEP 14 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		c.example. IN A
+ENTRY_END
+STEP 15 CHECK_NO_OUT_QUERY
+; and answered from the cache for one that does not: it can leak nothing
+STEP 16 QUERY
+ENTRY_BEGIN
+	REPLY
+	SECTION QUESTION
+		c.example. IN A
+ENTRY_END
+STEP 17 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		c.example. IN A
+	SECTION ANSWER
+		c.example. 3000 IN A 192.0.2.11
+ENTRY_END
+STEP 18 CHECK_NO_OUT_QUERY
+STEP 19 CHECK_CAPTIVE_WINDOW detect: join, waiting | interface @LOOPBACK@, join 3.0 s left, servers 192.0.2.53, 2 held, 0 probe names, 0 cached; joins 1 open 0 login 0 timeout 0 held 2 probe_answered 0 tunnel_skipped 0
+SCENARIO_END

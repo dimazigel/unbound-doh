@@ -1,0 +1,105 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-join-names: probe2.example.com
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: with the default captive-join-follow-cname: no the CNAME target of a probe name's answer is held, like any other name
+STEP 1 JOIN_REAL on
+STEP 2 JOIN @LOOPBACK@ 192.0.2.53
+STEP 3 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com IN A
+ENTRY_END
+STEP 4 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		probe.example.com IN A
+	SECTION AUTHORITY
+		example.com. 60 IN SOA ns.example.com. host.example.com. 1 3600 600 86400 60
+ENTRY_END
+; a client asks a probe name; the lease's server answers with a CNAME and the address of its target
+STEP 5 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		probe2.example.com IN A
+ENTRY_END
+STEP 6 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe2.example.com IN A
+ENTRY_END
+STEP 7 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe2.example.com IN A
+	SECTION ANSWER
+		probe2.example.com. 600 IN CNAME cdn.example.net.
+ENTRY_END
+; the lookup follows the CNAME itself, at the lease's server, for the same client question
+STEP 8 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		cdn.example.net IN A
+ENTRY_END
+STEP 9 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		cdn.example.net IN A
+	SECTION ANSWER
+		cdn.example.net. 600 IN A 203.0.113.30
+ENTRY_END
+STEP 10 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe2.example.com IN A
+	SECTION ANSWER
+		probe2.example.com. 10 IN CNAME cdn.example.net.
+		cdn.example.net. 10 IN A 203.0.113.30
+ENTRY_END
+STEP 11 CHECK_NO_OUT_QUERY
+; the client asks for the target on its own
+STEP 12 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		cdn.example.net IN A
+ENTRY_END
+; with the default (no) it is no name of the window: held, no reply
+STEP 13 CHECK_NO_OUT_QUERY
+; a name that is not in the answer is held in both
+STEP 14 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		other.example.net IN A
+ENTRY_END
+STEP 15 CHECK_NO_OUT_QUERY
+STEP 16 CHECK_CAPTIVE_WINDOW detect: join, waiting | interface @LOOPBACK@, join 3.0 s left, servers 192.0.2.53, 2 held, 1 probe names, 0 cached; joins 1 open 0 login 0 timeout 0 held 2 probe_answered 1 tunnel_skipped 0
+SCENARIO_END

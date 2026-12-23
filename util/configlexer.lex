@@ -364,6 +364,11 @@ captive-scope{COLON}		{ YDVAR(1, VAR_CAPTIVE_SCOPE) }
 captive-join{COLON}		{ YDVAR(1, VAR_CAPTIVE_JOIN) }
 captive-join-trigger{COLON}	{ YDVAR(1, VAR_CAPTIVE_JOIN_TRIGGER) }
 captive-join-poll{COLON}	{ YDVAR(1, VAR_CAPTIVE_JOIN_POLL) }
+captive-join-hold{COLON}	{ YDVAR(1, VAR_CAPTIVE_JOIN_HOLD) }
+captive-join-cached{COLON}	{ YDVAR(1, VAR_CAPTIVE_JOIN_CACHED) }
+captive-join-names{COLON}	{ YDVAR(1, VAR_CAPTIVE_JOIN_NAMES) }
+captive-join-follow-cname{COLON}	{ YDVAR(1, VAR_CAPTIVE_JOIN_FOLLOW_CNAME) }
+captive-join-fanout{COLON}	{ YDVAR(1, VAR_CAPTIVE_JOIN_FANOUT) }
 cache-refresh{COLON}		{ YDVAR(1, VAR_CACHE_REFRESH) }
 cache-refresh-rate{COLON}	{ YDVAR(1, VAR_CACHE_REFRESH_RATE) }
 cache-refresh-max-inflight{COLON} { YDVAR(1, VAR_CACHE_REFRESH_MAX_INFLIGHT) }

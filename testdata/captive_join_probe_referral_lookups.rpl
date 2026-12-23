@@ -1,0 +1,50 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	outbound-msg-retry: 1
+	do-ip6: no
+	harden-referral-path: yes
+	root-hints:
+TEMPFILE_NAME join_probe_referral_lookups.txt
+TEMPFILE_CONTENTS join_probe_referral_lookups.txt
+.	3600 IN NS a.root-servers.net.
+a.root-servers.net.	3600 IN A 198.51.100.200
+TEMPFILE_END
+stub-zone:
+	name: "example.com"
+	stub-addr: 198.51.100.3
+	stub-first: yes
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: with harden-referral-path: yes nothing of a referral that the join probe gets is looked up, also in a stub-first zone
+STEP 1 JOIN @LOOPBACK@ 192.0.2.53
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.3
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+; without the join probe's stop at a referral the NS set of the zone that it
+; refers to is looked up, at the server that it refers to
+STEP 3 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION AUTHORITY
+		probe.example.com. 3600 IN NS ns.probe.example.com.
+	SECTION ADDITIONAL
+		ns.probe.example.com. 3600 IN A 198.51.100.9
+ENTRY_END
+STEP 4 CHECK_NO_OUT_QUERY
+STEP 5 CHECK_CAPTIVE_WINDOW detect: join, waiting
+SCENARIO_END

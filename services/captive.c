@@ -41,6 +41,7 @@
  */
 #include "config.h"
 #include "services/captive.h"
+#include "services/captive_trigger.h"
 #include "services/modstack.h"
 #include "iterator/iter_delegpt.h"
 #include "iterator/iter_utils.h"
@@ -48,6 +49,9 @@
 #include "util/net_help.h"
 #include "util/regional.h"
 #include "util/log.h"
+#include "util/config_file.h"
+#include "util/data/dname.h"
+#include "sldns/str2wire.h"
 #include "util/data/packed_rrset.h"
 #include "sldns/sbuffer.h"
 #include "sldns/rrdef.h"
@@ -65,8 +69,12 @@
 static void
 captive_hint_locked(struct captive* c)
 {
-	c->scope_hint = (c->on && c->ifindex != 0 && c->scope) ? 1 : 0;
+	CAPTIVE_HINT_STORE(&c->scope_hint, (c->on && c->ifindex != 0 &&
+		c->scope) ? 1 : 0);
 }
+
+static void captive_window_close_locked(struct captive* c, int why,
+	int login, int replace, struct captive_window_end* out);
 
 struct captive*
 captive_create(void)
@@ -421,6 +429,51 @@ captive_parse(char* str, struct captive_args* a, char* err, size_t errlen)
 	return captive_cmd_set;
 }
 
+int
+captive_args_add_server(struct captive_args* a, const char* text)
+{
+	struct sockaddr_storage addr;
+	socklen_t addrlen = 0;
+	if(a->num >= CAPTIVE_MAX_ADDRS)
+		return 0;
+	/* a server of a lease is an address, with the port 53 */
+	if(strchr(text, '#') || !extstrtoaddr(text, &addr, &addrlen,
+		UNBOUND_DNS_PORT))
+		return 0;
+	if(addr_is_any(&addr, addrlen) || captive_addr_unusable(&addr, addrlen)
+		|| captive_addr_mapped(&addr, addrlen))
+		return 0;
+	if(captive_addr_linklocal(&addr, addrlen)) {
+		struct sockaddr_in6* in6 = (struct sockaddr_in6*)&addr;
+		/* the interface of the lease is the scope of its link-local
+		 * server */
+		if(in6->sin6_scope_id == 0)
+			in6->sin6_scope_id = a->ifindex;
+		if(in6->sin6_scope_id == 0)
+			return 0;
+	}
+	if(captive_has_addr(a->addr, a->addrlen, a->num, &addr, addrlen))
+		return 0;
+	memmove(&a->addr[a->num], &addr, addrlen);
+	a->addrlen[a->num] = addrlen;
+	a->num++;
+	return 1;
+}
+
+int
+captive_join_probe_name(struct captive* c, uint8_t* buf, size_t* len)
+{
+	int r = 0;
+	lock_basic_lock(&c->lock);
+	if(c->join_num_names > 0 && *len >= c->join_namelen[0]) {
+		memmove(buf, c->join_name[0], c->join_namelen[0]);
+		*len = c->join_namelen[0];
+		r = 1;
+	}
+	lock_basic_unlock(&c->lock);
+	return r;
+}
+
 const char*
 captive_unsupported_module(struct module_stack* mods)
 {
@@ -434,11 +487,34 @@ captive_unsupported_module(struct module_stack* mods)
 	return NULL;
 }
 
-/** the state is in effect. Lock held */
+/** the clock of the join window, NULL: the system's */
+static long long (*captive_clock_fn)(void) = NULL;
+
+void
+captive_set_clock(long long (*fn)(void))
+{
+	captive_clock_fn = fn;
+}
+
+long long
+captive_join_now_ms(void)
+{
+	return captive_clock_fn ? (*captive_clock_fn)() : captive_now_ms();
+}
+
+/** the state is in effect. Lock held. A real join window is also over when
+ * its deadline on the monotonic clock has passed: a step of the wall clock
+ * cannot lengthen it, and it ends even if worker 0 never runs its timer */
 static int
 captive_on_locked(struct captive* c, time_t now)
 {
-	return c->on && now < c->until;
+	if(!c->on || now >= c->until)
+		return 0;
+	if(c->mode == captive_mode_join && c->window.open &&
+		!c->window.shadow && c->window.deadline_ms != 0 &&
+		captive_join_now_ms() >= c->window.deadline_ms)
+		return 0;
+	return 1;
 }
 
 /** the addresses are those of the state, in any order: the list of the
@@ -489,6 +565,15 @@ captive_set(struct captive* c, struct captive_args* a, time_t now)
 	c->ifindex = a->ifindex;
 	memmove(c->ifname, a->ifname, sizeof(c->ifname));
 	c->until = now + a->secs;
+	/* a command during a join window makes it cafe mode: the window
+	 * ends. The one of log-only ends too: its join probe asks the normal
+	 * upstreams, which cafe mode does not allow, so it can get no verdict
+	 * any more (left open it would count as one that timed out) */
+	c->mode = captive_mode_cafe;
+	if(c->window.open)
+		captive_window_close_locked(c, (int)cje_off, 0, 0, NULL);
+	c->join_unknown = 0;
+	c->join_cafe = 0;
 	captive_hint_locked(c);
 	lock_basic_unlock(&c->lock);
 	return r;
@@ -501,6 +586,12 @@ captive_leave(struct captive* c, time_t now)
 	lock_basic_lock(&c->lock);
 	r = captive_on_locked(c, now);
 	c->on = 0;
+	c->mode = captive_mode_normal;
+	/* a window of either kind ends, and the network is not unknown */
+	if(c->window.open)
+		captive_window_close_locked(c, (int)cje_off, 0, 0, NULL);
+	c->join_unknown = 0;
+	c->join_cafe = 0;
 	captive_hint_locked(c);
 	lock_basic_unlock(&c->lock);
 	return r;
@@ -709,7 +800,7 @@ captive_scope_for(struct captive* c, time_t now,
 	int scope = 0;
 	/* the usual state (no cafe mode, or no scoping) takes no lock: this
 	 * runs for every socket and every upstream dispatch */
-	if(!c->scope_hint)
+	if(!CAPTIVE_HINT_LOAD(&c->scope_hint))
 		return 0;
 	lock_basic_lock(&c->lock);
 	if(captive_on_locked(c, now)) {
@@ -782,4 +873,543 @@ captive_get_join(struct captive* c, size_t* out)
 	lock_basic_lock(&c->lock);
 	memmove(out, c->join_count, sizeof(c->join_count));
 	lock_basic_unlock(&c->lock);
+}
+
+/* ---- the join window ---- */
+
+/** the connectivity check hosts that operating systems and browsers publish
+ * (public protocol constants, not private data): Apple's captive portal
+ * check, the Ubuntu and NetworkManager hosts, Android and Chrome OS, Mozilla
+ * Firefox, GNOME's NetworkManager and Windows' network connectivity status
+ * indicator. The first is the one the join probe asks */
+static const char* const captive_builtin_names[] = {
+	"captive.apple.com",
+	"connectivity-check.ubuntu.com",
+	"connectivitycheck.gstatic.com",
+	"clients3.google.com",
+	"detectportal.firefox.com",
+	"nmcheck.gnome.org",
+	"www.msftconnecttest.com"
+};
+
+const char* const*
+captive_join_builtin_names(int* num)
+{
+	*num = (int)(sizeof(captive_builtin_names)/
+		sizeof(captive_builtin_names[0]));
+	return captive_builtin_names;
+}
+
+void
+captive_join_configure(struct captive* c, struct config_file* cfg)
+{
+	struct config_strlist* p;
+	int i, n;
+	const char* const* b;
+	lock_basic_lock(&c->lock);
+	c->join_real = (cfg->captive_join == CFG_CAPTIVE_JOIN_YES);
+	c->join_serve = (cfg->captive_join_cached == CFG_CAPTIVE_CACHED_SERVE);
+	c->join_hold_ms = (long long)cfg->captive_join_hold * 1000;
+	c->join_follow_cname = cfg->captive_join_follow_cname;
+	c->join_num_names = 0;
+	c->join_num_derived = 0;
+	for(p = cfg->captive_join_names; p &&
+		c->join_num_names < CAPTIVE_JOIN_NAMES_MAX; p = p->next) {
+		size_t len = CAPTIVE_NAME_MAX;
+		/* the parser refuses the root; it would let in every
+		 * question for it */
+		if(sldns_str2wire_dname_buf(p->str,
+			c->join_name[c->join_num_names], &len) != 0 ||
+			len <= 1)
+			continue;
+		c->join_namelen[c->join_num_names++] = len;
+	}
+	if(c->join_num_names == 0) {
+		b = captive_join_builtin_names(&n);
+		for(i=0; i<n && c->join_num_names < CAPTIVE_JOIN_NAMES_MAX;
+			i++) {
+			size_t len = CAPTIVE_NAME_MAX;
+			if(sldns_str2wire_dname_buf(b[i],
+				c->join_name[c->join_num_names], &len) != 0)
+				continue;
+			c->join_namelen[c->join_num_names++] = len;
+		}
+	}
+	lock_basic_unlock(&c->lock);
+}
+
+int
+captive_join_is_real(struct captive* c)
+{
+	int r;
+	lock_basic_lock(&c->lock);
+	r = c->join_real;
+	lock_basic_unlock(&c->lock);
+	return r;
+}
+
+int
+captive_current(struct captive* c, time_t now, unsigned int* gen, int* mode)
+{
+	int r;
+	lock_basic_lock(&c->lock);
+	r = captive_on_locked(c, now);
+	if(gen)
+		*gen = c->gen;
+	if(mode)
+		*mode = r ? c->mode : (int)captive_mode_normal;
+	lock_basic_unlock(&c->lock);
+	return r;
+}
+
+/** the name is a probe name or one added in this window. Lock held */
+static int
+captive_join_allows_locked(struct captive* c, uint8_t* qname, size_t qlen)
+{
+	int i;
+	for(i=0; i<c->join_num_names; i++) {
+		if(c->join_namelen[i] == qlen &&
+			query_dname_compare(c->join_name[i], qname) == 0)
+			return 1;
+	}
+	for(i=0; i<c->join_num_derived; i++) {
+		if(c->join_derivedlen[i] == qlen &&
+			query_dname_compare(c->join_derived[i], qname) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+int
+captive_join_allows(struct captive* c, uint8_t* qname, size_t qlen)
+{
+	int r;
+	lock_basic_lock(&c->lock);
+	r = captive_join_allows_locked(c, qname, qlen);
+	lock_basic_unlock(&c->lock);
+	return r;
+}
+
+void
+captive_join_derive(struct captive* c, uint8_t* name, size_t len)
+{
+	lock_basic_lock(&c->lock);
+	if(c->join_follow_cname && c->window.open && len > 0 &&
+		len <= CAPTIVE_NAME_MAX &&
+		c->join_num_derived < CAPTIVE_JOIN_DERIVED_MAX &&
+		!captive_join_allows_locked(c, name, len)) {
+		memmove(c->join_derived[c->join_num_derived], name, len);
+		c->join_derivedlen[c->join_num_derived++] = len;
+	}
+	lock_basic_unlock(&c->lock);
+}
+
+/** the servers of the lease as text, for the status */
+static void
+captive_servers_text(struct captive_args* a, char* buf, size_t len)
+{
+	int i;
+	size_t n = 0;
+	buf[0] = 0;
+	for(i=0; i<a->num && n < len; i++) {
+		char t[128];
+		addr_to_str(&a->addr[i], a->addrlen[i], t, sizeof(t));
+		n += (size_t)snprintf(buf+n, len-n, "%s%s", i?" ":"", t);
+	}
+}
+
+/** a window ends: how, for the status; the window is closed. Lock held.
+ * @param why: enum captive_join_end.
+ * @param login: 1 for a login verdict (why is not used for the words).
+ * @param replace: 1 if the caller opens the next window before it lets go
+ *	of the lock: the window hint then stays set. It is read without the
+ *	lock, so clearing it here and setting it again a few lines later
+ *	would let another thread's gate see no window in between and let a
+ *	question of the new network through. */
+static void
+captive_window_close_locked(struct captive* c, int why, int login,
+	int replace, struct captive_window_end* out)
+{
+	struct captive_window* w = &c->window;
+	struct captive_window_end e;
+	memset(&e, 0, sizeof(e));
+	e.valid = 1;
+	e.shadow = w->shadow;
+	e.why = why;
+	e.login = login;
+	e.ms = captive_join_now_ms() - w->start_ms;
+	e.answered = w->answered;
+	e.held = w->held;
+	e.served = w->served;
+	memmove(&c->last_end, &e, sizeof(e));
+	if(out)
+		memmove(out, &e, sizeof(e));
+	w->open = 0;
+	if(!replace)
+		CAPTIVE_HINT_STORE(&c->window_hint, 0);
+}
+
+unsigned int
+captive_join_enter(struct captive* c, struct captive_args* a, time_t now,
+	int page_required)
+{
+	unsigned int seq;
+	int i;
+	lock_basic_lock(&c->lock);
+	/* an open window of any kind is replaced: a new network */
+	if(c->window.open)
+		captive_window_close_locked(c, (int)cje_replaced, 0, 1, NULL);
+	/* a new generation: the lookups under the old state start over */
+	c->gen++;
+	c->on = 1;
+	c->mode = captive_mode_join;
+	c->join_cafe = 0;
+	/* the wall clock end: the hold time and a second; the monotonic
+	 * deadline (hold + CAPTIVE_JOIN_SLACK_MS) is the one that counts */
+	c->until = now + (time_t)((c->join_hold_ms + 999) / 1000) + 1;
+	c->asked = 0;
+	c->held = 0;
+	c->num = a->num;
+	for(i=0; i<a->num; i++) {
+		memmove(&c->addr[i], &a->addr[i], a->addrlen[i]);
+		c->addrlen[i] = a->addrlen[i];
+	}
+	c->ifindex = a->ifindex;
+	memmove(c->ifname, a->ifname, sizeof(c->ifname));
+	c->join_unknown = 0;
+	c->join_num_derived = 0;
+	CAPTIVE_HINT_STORE(&c->net_gen, c->net_gen + 1);
+	seq = ++c->join_seq;
+	memset(&c->window, 0, sizeof(c->window));
+	c->window.open = 1;
+	c->window.seq = seq;
+	c->window.start_ms = captive_join_now_ms();
+	c->window.end_ms = c->window.start_ms + c->join_hold_ms;
+	c->window.deadline_ms = c->window.end_ms + CAPTIVE_JOIN_SLACK_MS;
+	c->window.page_required = page_required;
+	memmove(c->window.ifname, a->ifname, sizeof(c->window.ifname));
+	captive_servers_text(a, c->window.servers, sizeof(c->window.servers));
+	CAPTIVE_HINT_STORE(&c->window_hint, 1);
+	c->join_count[CAPTIVE_JC_JOINS]++;
+	captive_hint_locked(c);
+	lock_basic_unlock(&c->lock);
+	return seq;
+}
+
+unsigned int
+captive_join_shadow_open(struct captive* c, const char* ifname,
+	const char* servers, int page_required)
+{
+	unsigned int seq;
+	lock_basic_lock(&c->lock);
+	if(c->window.open && !c->window.shadow) {
+		lock_basic_unlock(&c->lock);
+		return 0;
+	}
+	if(c->window.open)
+		captive_window_close_locked(c, (int)cje_replaced, 0, 1, NULL);
+	seq = ++c->join_seq;
+	memset(&c->window, 0, sizeof(c->window));
+	c->window.open = 1;
+	c->window.shadow = 1;
+	c->window.seq = seq;
+	c->window.start_ms = captive_join_now_ms();
+	c->window.end_ms = c->window.start_ms + c->join_hold_ms;
+	c->window.page_required = page_required;
+	snprintf(c->window.ifname, sizeof(c->window.ifname), "%s",
+		ifname?ifname:"");
+	snprintf(c->window.servers, sizeof(c->window.servers), "%s",
+		servers?servers:"");
+	c->join_num_derived = 0;
+	CAPTIVE_HINT_STORE(&c->window_hint, 1);
+	c->join_count[CAPTIVE_JC_JOINS]++;
+	lock_basic_unlock(&c->lock);
+	return seq;
+}
+
+/** a real window ends: back to normal. Lock held */
+static void
+captive_real_end_locked(struct captive* c, int unknown)
+{
+	c->on = 0;
+	c->mode = captive_mode_normal;
+	c->join_unknown = unknown;
+	c->join_cafe = 0;
+	captive_hint_locked(c);
+}
+
+int
+captive_join_end(struct captive* c, time_t ATTR_UNUSED(now), unsigned int seq,
+	enum captive_join_end why, struct captive_window_end* out)
+{
+	struct captive_window* w;
+	lock_basic_lock(&c->lock);
+	w = &c->window;
+	if(!w->open || (seq != 0 && w->seq != seq)) {
+		lock_basic_unlock(&c->lock);
+		return 0;
+	}
+	if(why == cje_doh) {
+		w->doh_answered = 1;
+		if(w->page_required) {
+			/* a page verdict is needed: the window goes on */
+			lock_basic_unlock(&c->lock);
+			return 0;
+		}
+		why = cje_open;
+	}
+	if(why == cje_open)
+		c->join_count[CAPTIVE_JC_OPEN]++;
+	else if(why == cje_timeout)
+		c->join_count[CAPTIVE_JC_TIMEOUT]++;
+	captive_window_close_locked(c, (int)why, 0, 0, out);
+	if(!w->shadow)
+		captive_real_end_locked(c, why == cje_timeout);
+	lock_basic_unlock(&c->lock);
+	return 1;
+}
+
+int
+captive_join_to_cafe(struct captive* c, time_t now, unsigned int seq,
+	struct captive_window_end* out)
+{
+	struct captive_window* w;
+	lock_basic_lock(&c->lock);
+	w = &c->window;
+	if(!w->open || (seq != 0 && w->seq != seq) ||
+		(!w->shadow && !captive_on_locked(c, now))) {
+		lock_basic_unlock(&c->lock);
+		return 0;
+	}
+	c->join_count[CAPTIVE_JC_LOGIN]++;
+	captive_window_close_locked(c, -1, 1, 0, out);
+	if(!w->shadow) {
+		/* the same generation: a lookup of a probe name that is under
+		 * way is not restarted; nothing is dropped */
+		c->mode = captive_mode_cafe;
+		c->until = now + CAPTIVE_LOGIN_SECS;
+		c->join_unknown = 0;
+		c->join_cafe = 1;
+		captive_hint_locked(c);
+	}
+	lock_basic_unlock(&c->lock);
+	return 1;
+}
+
+int
+captive_join_expire(struct captive* c, time_t now,
+	struct captive_window_end* out, int* shadow)
+{
+	int sh = 0, r = 0;
+	(void)now;
+	lock_basic_lock(&c->lock);
+	if(c->window.open && captive_join_now_ms() >= c->window.end_ms) {
+		sh = c->window.shadow;
+		c->join_count[CAPTIVE_JC_TIMEOUT]++;
+		captive_window_close_locked(c, (int)cje_timeout, 0, 0, out);
+		if(!sh)
+			captive_real_end_locked(c, 1);
+		r = 1;
+	}
+	lock_basic_unlock(&c->lock);
+	if(shadow)
+		*shadow = sh;
+	return r;
+}
+
+long long
+captive_join_next_ms(struct captive* c)
+{
+	long long r = -1;
+	lock_basic_lock(&c->lock);
+	if(c->window.open) {
+		r = c->window.end_ms - captive_join_now_ms();
+		if(r < 0)
+			r = 0;
+	}
+	lock_basic_unlock(&c->lock);
+	return r;
+}
+
+long long
+captive_join_seq_left_ms(struct captive* c, unsigned int seq)
+{
+	long long r = -1;
+	lock_basic_lock(&c->lock);
+	if(c->window.open && c->window.seq == seq) {
+		r = c->window.end_ms - captive_join_now_ms();
+		if(r < 0)
+			r = 0;
+	}
+	lock_basic_unlock(&c->lock);
+	return r;
+}
+
+void
+captive_join_gate(struct captive* c, time_t now, uint8_t* qname, size_t qlen,
+	struct captive_gate_result* res)
+{
+	struct captive_window* w;
+	res->kind = cgk_none;
+	res->shadow = 0;
+	/* the usual case: no window was opened, or it is over */
+	if(!CAPTIVE_HINT_LOAD(&c->window_hint))
+		return;
+	lock_basic_lock(&c->lock);
+	w = &c->window;
+	if(!w->open || (w->shadow ? captive_join_now_ms() >= w->end_ms :
+		!captive_on_locked(c, now))) {
+		lock_basic_unlock(&c->lock);
+		return;
+	}
+	res->shadow = w->shadow;
+	if(captive_join_allows_locked(c, qname, qlen))
+		res->kind = cgk_probe;
+	else	res->kind = c->join_serve ? cgk_serve : cgk_hold;
+	lock_basic_unlock(&c->lock);
+}
+
+int
+captive_join_window_on(struct captive* c, const char* ifname)
+{
+	int r;
+	lock_basic_lock(&c->lock);
+	r = c->window.open && strcmp(c->window.ifname, ifname) == 0;
+	lock_basic_unlock(&c->lock);
+	return r;
+}
+
+int
+captive_join_serve(struct captive* c)
+{
+	int r;
+	lock_basic_lock(&c->lock);
+	r = c->join_serve;
+	lock_basic_unlock(&c->lock);
+	return r;
+}
+
+void
+captive_join_note(struct captive* c, enum captive_join_note what)
+{
+	lock_basic_lock(&c->lock);
+	switch(what) {
+	case cjn_probe:
+		c->join_count[CAPTIVE_JC_PROBE_ANSWERED]++;
+		c->window.answered++;
+		break;
+	case cjn_held:
+		c->join_count[CAPTIVE_JC_HELD]++;
+		c->window.held++;
+		break;
+	case cjn_served:
+		c->window.served++;
+		break;
+	default: break;
+	}
+	lock_basic_unlock(&c->lock);
+}
+
+int
+captive_join_unknown(struct captive* c)
+{
+	int r;
+	lock_basic_lock(&c->lock);
+	r = c->join_unknown;
+	lock_basic_unlock(&c->lock);
+	return r;
+}
+
+unsigned int
+captive_net_gen(struct captive* c)
+{
+	return CAPTIVE_HINT_LOAD(&c->net_gen);
+}
+
+int
+captive_join_forget(struct captive* c, time_t now, const char* ifname)
+{
+	int match, r;
+	lock_basic_lock(&c->lock);
+	match = !ifname || strcmp(c->ifname, ifname) == 0;
+	if(match)
+		c->join_unknown = 0;
+	/* only cafe mode that a login verdict of a window entered: one set
+	 * by hand (or by a guard) is not ours to end */
+	r = match && c->join_cafe && c->mode == captive_mode_cafe &&
+		captive_on_locked(c, now);
+	lock_basic_unlock(&c->lock);
+	return r;
+}
+
+/** the words of an ended window */
+static const char*
+captive_end_word(const struct captive_window_end* e)
+{
+	if(e->login)
+		return "login page, would enter cafe mode";
+	switch(e->why) {
+	case cje_open: return "open";
+	case cje_timeout: return "timeout, unknown";
+	case cje_link_lost: return "link lost";
+	case cje_tunnel: return "tunnel default";
+	case cje_off: return "off";
+	case cje_replaced: return "replaced by a new network";
+	default: break;
+	}
+	return "open";
+}
+
+void
+captive_join_status(struct captive* c, time_t now, char* buf, size_t len)
+{
+	struct captive_window* w;
+	size_t n = 0;
+	buf[0] = 0;
+	lock_basic_lock(&c->lock);
+	w = &c->window;
+	if(w->open) {
+		long long left = w->end_ms - captive_join_now_ms();
+		if(left < 0)
+			left = 0;
+		n += (size_t)snprintf(buf+n, len-n, "detect: join, %s\n"
+			"interface %s, join %lld.%lld s left%s, servers %s, "
+			"%u held, %u probe names, %u cached",
+			w->doh_answered ? "doh" : "waiting",
+			w->ifname[0]?w->ifname:"unknown", left/1000,
+			(left%1000)/100, w->shadow?" (log-only, nothing is "
+			"held)":"", w->servers[0]?w->servers:"none",
+			(unsigned)w->held, (unsigned)w->answered,
+			(unsigned)w->served);
+	} else if(c->join_unknown && captive_on_locked(c, now) == 0)
+		n += (size_t)snprintf(buf+n, len-n, "detect: on, unknown");
+	else	n += (size_t)snprintf(buf+n, len-n, "detect: off");
+	if(!w->open && c->last_end.valid && n < len)
+		snprintf(buf+n, len-n, "\njoin: last window%s ended: %s after "
+			"%lld ms, %u held, %u probe names, %u cached",
+			c->last_end.shadow?" (log-only)":"",
+			captive_end_word(&c->last_end), c->last_end.ms,
+			(unsigned)c->last_end.held,
+			(unsigned)c->last_end.answered,
+			(unsigned)c->last_end.served);
+	lock_basic_unlock(&c->lock);
+}
+
+int
+captive_join_consistent(struct captive* c)
+{
+	int r;
+	lock_basic_lock(&c->lock);
+	r = 1;
+	if(c->mode == captive_mode_normal && c->on)
+		r = 0;
+	if(c->mode != captive_mode_normal && !c->on)
+		r = 0;
+	if(c->window.open && !c->window.shadow &&
+		c->mode != captive_mode_join)
+		r = 0;
+	if(CAPTIVE_HINT_LOAD(&c->window_hint) != c->window.open)
+		r = 0;
+	lock_basic_unlock(&c->lock);
+	return r;
 }

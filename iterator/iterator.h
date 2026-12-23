@@ -500,6 +500,15 @@ struct iter_qstate {
 	 * lookup was given, or NULL. A lookup that asked it may send only
 	 * to it, and only there is TLS left out */
 	struct delegpt* captive_dp;
+	/** the join window: the delegation point that a lookup of the join
+	 * probe (join_probe) was given from the configuration, a copy of the
+	 * one of the forward or stub zone, or NULL. It may send only to it */
+	struct delegpt* join_dp;
+	/** the join window: a server of join_dp is recursive and not
+	 * authoritative for the name (REC_LAME), so the lookup asks again
+	 * with RD. Kept here and not in the infra cache, where it would
+	 * change what the clients' lookups send. For this join_dp only */
+	int join_rd;
 	/** cafe mode: a query of this lookup to the captive resolver was
 	 * handed to the network (it may still have failed on the host) */
 	int captive_tried;

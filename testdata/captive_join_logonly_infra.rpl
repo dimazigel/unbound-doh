@@ -1,0 +1,41 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	outbound-msg-retry: 1
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: a window of log-only does no cleanup when it ends: the backoff of the upstream in the infra cache stays (a real window clears it), exactly as it is with captive-join: no, the question after it gets the same SERVFAIL and nothing is sent (the control is captive_join_logonly_infra_no)
+STEP 1 INFRA_RTT 198.51.100.1 . 120000
+STEP 2 INFRA_RTT 198.51.100.1 . -1
+STEP 3 INFRA_RTT 198.51.100.1 . -1
+STEP 4 INFRA_RTT 198.51.100.1 . -1
+STEP 5 INFRA_RTT 198.51.100.1 . -1
+STEP 6 JOIN @LOOPBACK@ 192.0.2.53
+STEP 7 CHECK_CAPTIVE captive: off
+STEP 8 JOIN_VERDICT open
+STEP 9 CHECK_CAPTIVE captive: off
+STEP 10 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example.com IN A
+ENTRY_END
+STEP 11 CHECK_NO_OUT_QUERY
+STEP 12 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype rcode
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		www.example.com IN A
+ENTRY_END
+SCENARIO_END

@@ -1,0 +1,68 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	outbound-msg-retry: 1
+	captive-join-hold: 7
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: a hold time of 7 s (captive-join-hold) is the window: it says 7.0 s left, still holds at 6 s and ends as unknown at 7 s, and the retry of the join probe still comes a second after its failure
+STEP 1 JOIN_REAL on
+STEP 2 JOIN @LOOPBACK@ 192.0.2.53
+STEP 3 CHECK_CAPTIVE captive: on 192.0.2.53, 8 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 4 CHECK_CAPTIVE_WINDOW detect: join, waiting | interface @LOOPBACK@, join 7.0 s left
+STEP 5 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 6 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 7 TIME_PASSES ELAPSE 1
+STEP 8 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 9 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 10 TIME_PASSES ELAPSE 5
+STEP 11 CHECK_CAPTIVE captive: on 192.0.2.53
+STEP 12 CHECK_CAPTIVE_WINDOW detect: join, waiting | interface @LOOPBACK@, join 1.0 s left
+;a question that is held for the whole of the hold time: dropped, no reply
+STEP 13 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example.com IN A
+ENTRY_END
+STEP 14 CHECK_NO_OUT_QUERY
+STEP 15 TIME_PASSES ELAPSE 0.9
+STEP 16 CHECK_CAPTIVE captive: on 192.0.2.53
+STEP 17 TIME_PASSES ELAPSE 0.1
+STEP 18 CHECK_CAPTIVE captive: off
+STEP 19 CHECK_CAPTIVE_WINDOW detect: on, unknown | join: last window ended: timeout, unknown after 7000 ms, 1 held
+SCENARIO_END

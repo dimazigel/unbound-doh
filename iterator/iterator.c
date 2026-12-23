@@ -284,6 +284,17 @@ error_response(struct module_qstate* qstate, int id, int rcode)
 	qstate->return_rcode = rcode;
 	qstate->return_msg = NULL;
 	qstate->ext_state[id] = module_finished;
+	/* the join window: a failure of a probe name's lookup is no answer
+	 * (a SERVFAIL would make the client's resolver back off from the
+	 * server for a while): no reply, the client asks again. While the
+	 * window is open mesh_join_servfail_drop does the same for every
+	 * SERVFAIL of a client; this one is for the lookup whose window
+	 * ended before it failed, which that test no longer sees. No replay
+	 * reaches it: a lookup of an ended window starts over at its next
+	 * send and drops the mark, so it stays as a guard for a window that
+	 * another thread ends between two steps of the lookup */
+	if(qstate->captive_join)
+		qstate->is_drop = 1;
 	return 0;
 }
 
@@ -301,6 +312,12 @@ error_response_cache(struct module_qstate* qstate, int id, int rcode)
 {
 	struct reply_info err;
 	struct msgreply_entry* msg;
+	if(qstate->join_probe) {
+		/* nothing of the join probe is stored, and it may ask less
+		 * than a client's lookup may: its failure is none of the
+		 * name. The subnet cache is not told of it either */
+		return error_response(qstate, id, rcode);
+	}
 	if(qstate->no_cache_store) {
 		qstate->error_response_cache = 1;
 		return error_response(qstate, id, rcode);
@@ -1473,13 +1490,43 @@ iter_captive_init(struct module_qstate* qstate, struct iter_qstate* iq,
 	struct captive* c = qstate->env->captive;
 	time_t now = *qstate->env->now;
 	unsigned int gen = 0;
-	int on = captive_active(c, now, &gen), client, rc = 0;
+	int mode = captive_mode_normal;
+	int on, client, rc = 0, join;
 	struct delegpt* dp;
+	/* the join probe asks the normal upstreams (DoH): it is the
+	 * question of the window, not a lookup of cafe mode, and is never
+	 * sent to the captive resolver. Whether it may send is decided at
+	 * each send (iter_captive_fits) */
+	if(qstate->join_probe)
+		return 0;
+	on = captive_current(c, now, &gen, &mode);
+	join = on && mode == captive_mode_join;
 	if(qstate->captive_used && (!on || gen != qstate->captive_gen))
 		return 3;
 	qstate->captive_epoch = CAPTIVE_EPOCH(on, gen);
 	if(!on || iter_captive_authzone(qstate, iq))
 		return 0;
+	if(join && qstate->captive_ok && (qstate->query_flags&BIT_RD) &&
+		!captive_join_allows(c, qstate->qinfo.qname,
+		qstate->qinfo.qname_len)) {
+		/* the join window: a client's question for a name that is no
+		 * probe name. The worker holds it before it gets here; this is
+		 * the lookup that was under way (another thread joined it, or
+		 * the window opened after it began) or one the cache could
+		 * not answer after all. With serve a cached answer wins, as
+		 * in cafe mode */
+		if(*msg && captive_join_serve(c)) {
+			rc = FLAGS_GET_RCODE((*msg)->rep->flags);
+			if(rc != LDNS_RCODE_NXDOMAIN && rc != LDNS_RCODE_SERVFAIL)
+				return 0;
+		}
+		captive_join_note(c, cjn_held);
+		errinf(qstate, "held in the join window, no reply");
+		verbose(VERB_ALGO, "captive: join window, held, no reply");
+		/* no reply: the client asks again */
+		qstate->is_drop = 1;
+		return 2;
+	}
 	if(*msg) {
 		rc = FLAGS_GET_RCODE((*msg)->rep->flags);
 		if(rc != LDNS_RCODE_NXDOMAIN && rc != LDNS_RCODE_SERVFAIL)
@@ -1496,6 +1543,21 @@ iter_captive_init(struct module_qstate* qstate, struct iter_qstate* iq,
 		*msg = NULL;
 	}
 	if(!client) {
+		if(join && qstate->captive_ok &&
+			(qstate->query_flags&BIT_RD)) {
+			/* a client's question for a probe name that is not
+			 * a name of the default upstream (a split-DNS zone
+			 * has its own forwarders): held with no reply, as
+			 * the per-name test does, never a SERVFAIL (the mesh
+			 * drops it too while the window is open; this keeps
+			 * it so if another thread ends the window before the
+			 * reply: a replay runs one thread, and cannot tell
+			 * the two apart) */
+			captive_join_note(c, cjn_held);
+			qstate->is_drop = 1;
+			errinf(qstate, "held in the join window, no reply");
+			return 2;
+		}
 		captive_count(c, 1);
 		errinf(qstate, "held in cafe mode, nothing sent");
 		verbose(VERB_ALGO, "captive: held, nothing sent");
@@ -1503,6 +1565,13 @@ iter_captive_init(struct module_qstate* qstate, struct iter_qstate* iq,
 	}
 	if(!(dp = captive_delegpt(c, now, qstate->region, &gen))) {
 		errinf(qstate, "cafe mode ended, or malloc failure");
+		/* the join window may have ended between the state read above
+		 * and here (the hold timer, the deadline, a verdict, all of
+		 * them on another thread): the question of a client of the
+		 * window still gets no SERVFAIL, no reply, the client asks
+		 * again. A replay runs one thread and cannot reach it */
+		if(join)
+			qstate->is_drop = 1;
 		return 2;
 	}
 	/* the addresses may have been replaced since captive_active */
@@ -1515,6 +1584,9 @@ iter_captive_init(struct module_qstate* qstate, struct iter_qstate* iq,
 	qstate->no_cache_store = 1;
 	qstate->captive_used = 1;
 	qstate->captive_gen = gen;
+	/* in the join window this is a probe name: a failure is no reply */
+	if(join)
+		qstate->captive_join = 1;
 	captive_count(c, 0);
 	verbose(VERB_ALGO, "captive: asking the captive resolver");
 	return 1;
@@ -1522,18 +1594,33 @@ iter_captive_init(struct module_qstate* qstate, struct iter_qstate* iq,
 
 /** cafe mode: whether a lookup may send a query. One that asked the
  * captive resolver needs the state on with its generation, and sends only
- * to the captive resolver; any other one needs the state off.
+ * to the captive resolver; any other one needs the state off. The join
+ * probe sends to the normal upstreams in the normal state and in the join
+ * state, and not in cafe mode: a command or a login verdict may have made
+ * cafe mode of its window while it was under way, and neither drops it.
  * @return 1 if it fits; 0 if the state changed since the iterator decided
  *	where the lookup goes (captive_epoch): it starts over; -1 if it asked
  *	the captive resolver and would send elsewhere; -2 if it took the
  *	normal way under the state on (an auth zone answered the name at the
- *	decision) and would send: the same state gives the same decision,
- *	so it does not start over. */
+ *	decision, or it is the join probe and cafe mode is on) and would
+ *	send: the same state gives the same decision, so it does not start
+ *	over. */
 static int
 iter_captive_fits(struct module_qstate* qstate, struct iter_qstate* iq)
 {
 	unsigned int gen = 0;
-	int on = captive_active(qstate->env->captive, *qstate->env->now,
+	int on;
+	if(qstate->join_probe) {
+		/* every send that the iterator starts for the probe passes
+		 * here, the first one and the one after a timeout, on any
+		 * thread */
+		int mode = captive_mode_normal;
+		if(captive_current(qstate->env->captive, *qstate->env->now,
+			NULL, &mode) && mode != captive_mode_join)
+			return -2;
+		return 1;
+	}
+	on = captive_active(qstate->env->captive, *qstate->env->now,
 		&gen);
 	if(qstate->captive_used) {
 		if(!on || gen != qstate->captive_gen)
@@ -1568,6 +1655,7 @@ iter_captive_restart(struct module_qstate* qstate, struct iter_qstate* iq,
 		qstate->no_cache_store = 0;
 	qstate->captive_used = 0;
 	qstate->captive_gen = 0;
+	qstate->captive_join = 0;
 	iq->captive_dp = NULL;
 	iq->captive_tried = 0;
 	iq->captive_left = 0;
@@ -1628,6 +1716,51 @@ iter_captive_restart(struct module_qstate* qstate, struct iter_qstate* iq,
 		return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
 	}
 	return next_state(iq, INIT_REQUEST_STATE);
+}
+
+/** the join window: the delegation point of a lookup of the join probe
+ * (join_probe) whose name no forward zone covers: a copy of the one that is
+ * configured for the stub zone that covers it. Not primed, and nothing else
+ * is looked at: no cached delegation, no auth zone, no root hints, as those
+ * lead to servers that are not configured, in plain DNS on a network that is
+ * not known yet. With no such stub zone the lookup fails and nothing is sent.
+ * A lookup comes here at its start and after each CNAME.
+ * @param qstate: query state.
+ * @param iq: iterator query state, its qchase is the name.
+ * @param id: module id.
+ * @return true to go on in QUERYTARGETS_STATE; false if it failed. */
+static int
+iter_join_probe_stub(struct module_qstate* qstate, struct iter_qstate* iq,
+	int id)
+{
+	struct iter_hints_stub* stub;
+	int nolock = 0;
+	stub = hints_lookup_stub(qstate->env->hints, iq->qchase.qname,
+		iq->qchase.qclass, NULL, nolock);
+	if(!stub) {
+		verbose(VERB_ALGO, "the join probe: no forward or stub zone "
+			"covers the name, nothing sent");
+		errinf(qstate, "the join probe: no forward or stub zone "
+			"covers the name, nothing sent");
+		return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
+	}
+	iq->dp = delegpt_copy(stub->dp, qstate->region);
+	lock_rw_unlock(&qstate->env->hints->lock);
+	if(!iq->dp) {
+		log_err("alloc failure for stub dp");
+		errinf(qstate, "malloc failure for stub zone");
+		return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
+	}
+	iq->join_dp = iq->dp;
+	iq->join_rd = 0;
+	/* its verdict needs no DNSSEC: an answer without signatures is one,
+	 * and not that of a DNSSEC lame server */
+	iq->dnssec_expected = 0;
+	/* sent to an authority server */
+	iq->chase_flags &= ~BIT_RD;
+	log_nametypeclass(VERB_DETAIL, "use stub", iq->dp->name,
+		LDNS_RR_TYPE_NS, iq->qchase.qclass);
+	return next_state(iq, QUERYTARGETS_STATE);
 }
 
 /** cafe mode: the TTLs of an answer from the captive resolver are capped.
@@ -1909,11 +2042,19 @@ processInitRequest(struct module_qstate* qstate, struct iter_qstate* iq,
 		}
 		iq->refetch_glue = 0;
 		iq->minimisation_state = DONOT_MINIMISE_STATE;
+		if(qstate->join_probe) {
+			iq->join_dp = iq->dp;
+			iq->join_rd = 0;
+		}
 		/* the request has been forwarded.
 		 * forwarded requests need to be immediately sent to the 
 		 * next state, QUERYTARGETS. */
 		return next_state(iq, QUERYTARGETS_STATE);
 	}
+
+	/* the join probe: a configured stub zone, or nothing */
+	if(qstate->join_probe)
+		return iter_join_probe_stub(qstate, iq, id);
 
 	/* Resolver Algorithm Step 2 -- find the "best" servers. */
 
@@ -2473,6 +2614,16 @@ processLastResort(struct module_qstate* qstate, struct iter_qstate* iq,
 				"reached, no reply");
 			qstate->is_drop = 1;
 		} else	errinf(qstate, "the captive resolver did not answer");
+		return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
+	}
+
+	if(qstate->join_probe) {
+		/* the join probe asks the configured upstreams (DoH) and
+		 * nobody else: no forward-first fallback, no root servers,
+		 * nothing in plain text to the network that is being joined
+		 * and is not known yet */
+		errinf(qstate, "the join probe: the configured upstreams did "
+			"not answer, no fallback");
 		return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
 	}
 
@@ -3080,6 +3231,15 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 		errinf(qstate, "failed to get a delegation (eg. prime failure)");
 		return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
 	}
+	if(qstate->join_probe && iq->dp != iq->join_dp) {
+		/* every send of the lookup passes here, with this delegation
+		 * point, and every fetch of an address for it. A referral, the
+		 * one way to another one, ends the lookup before it comes here
+		 * (processQueryResponse), so this is a guard */
+		errinf(qstate, "the join probe: not the servers of a "
+			"configured zone, nothing sent");
+		return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
+	}
 	if(!ie->supports_ipv6)
 		delegpt_no_ipv6(iq->dp);
 	if(!ie->supports_ipv4 && !ie->nat64.use_nat64)
@@ -3254,6 +3414,11 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 		/* cafe mode: the captive resolver is asked. Its dp is named
 		 * ".", and a root mirror was passed over for the name when the
 		 * lookup was given it (iter_captive_authzone) */
+		auth_fallback = 1;
+	} else if(iq->join_dp && iq->dp == iq->join_dp) {
+		/* the join probe: the servers of the forward or stub zone are
+		 * asked. An auth zone of the same name says nothing about the
+		 * network */
 		auth_fallback = 1;
 	} else if(auth_zones_lookup(qstate->env->auth_zones, &iq->qinfo_out,
 		qstate->region, &iq->response, &auth_fallback, iq->dp->name,
@@ -3449,7 +3614,9 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 				LDNS_RCODE_SERVFAIL);
 		}
 		if(fits == -2) {
-			/* not stored: it is no answer of the normal state */
+			/* not stored: it is no answer of the normal state.
+			 * For the join probe its callback gets SERVFAIL: no
+			 * verdict, and no retry for a window that is closed */
 			errinf(qstate, "held in cafe mode, nothing sent");
 			verbose(VERB_ALGO, "captive: the lookup does not fit "
 				"the state, nothing sent");
@@ -3484,6 +3651,10 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 		qstate->prefetch_leeway);
 	if(refresh_probe)
 		iter_refresh_turn_done(iq->dp);
+	/* the join probe: what the infra cache says of a recursion lame server
+	 * for other lookups */
+	if(iq->join_rd)
+		iq->chase_to_rd = 1;
 
 	/* If no usable target was selected... */
 	if(!target) {
@@ -3620,9 +3791,10 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 	}
 
 	/* Do not check ratelimit for forwarding queries or if we already got a
-	 * pass. */
+	 * pass. Nor for the join probe, it would use up what the clients may
+	 * ask of the zone; it sends few queries. */
 	sq_check_ratelimit = ((!(iq->chase_flags & BIT_RD) &&
-		!iq->ratelimit_ok));
+		!iq->ratelimit_ok && !qstate->join_probe));
 	iq->ratelimit_incremented = 0;
 	/* We have a valid target. */
 	if(verbosity >= VERB_QUERY) {
@@ -3650,7 +3822,10 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 		((iq->chase_to_rd||(iq->chase_flags&BIT_RD)!=0)&&
 		!qstate->blacklist&&(!iter_qname_indicates_dnssec(qstate->env,
 		&iq->qinfo_out)||target->attempts==1)?0:BIT_CD),
-		iq->dnssec_expected, iq->caps_fallback || is_caps_whitelisted(
+		/* the join probe: that the server has no EDNS is not noted,
+		 * the answers to the clients would have no signatures */
+		iq->dnssec_expected || qstate->join_probe,
+		iq->caps_fallback || is_caps_whitelisted(
 		ie, iq), sq_check_ratelimit, &target->addr, target->addrlen,
 		iq->dp->name, iq->dp->namelen,
 		(iq->dp->tcp_upstream || qstate->env->cfg->tcp_upstream),
@@ -3749,8 +3924,11 @@ iter_note_refresh_answered(struct module_qstate* qstate,
 	struct reply_info* rep = iq->response->rep;
 	size_t i;
 	/* a forward-first fallback asks other servers, and with a forwarded
-	 * root zone it sets RD too; the captive resolver is no upstream */
-	if(qstate->refresh_fallback || qstate->captive_used)
+	 * root zone it sets RD too; the captive resolver is no upstream. The
+	 * answer to the join probe is not stored, so it does not take the
+	 * place of one in the cache: the refresher is not told of it */
+	if(qstate->refresh_fallback || qstate->captive_used ||
+		qstate->join_probe)
 		return;
 	/* sent with RD to a forward zone's servers (an iterative lookup has
 	 * no RD), from the network. An auth zone is the only source without
@@ -4105,6 +4283,15 @@ processQueryResponse(struct module_qstate* qstate, struct iter_qstate* iq,
 		 * delegation point, and back to the QUERYTARGETS_STATE. */
 		verbose(VERB_DETAIL, "query response was REFERRAL");
 
+		if(qstate->join_probe) {
+			/* the servers that a stub zone's server refers to are
+			 * not configured. Before anything of it is looked
+			 * up */
+			errinf(qstate, "the join probe: a referral, not "
+				"followed");
+			return error_response(qstate, id, LDNS_RCODE_SERVFAIL);
+		}
+
 		/* if hardened, only store referral if we asked for it */
 		/* not one that a fallback follows: a delegation below a
 		 * stub-first zone is used before the stub, and later lookups
@@ -4365,7 +4552,10 @@ processQueryResponse(struct module_qstate* qstate, struct iter_qstate* iq,
 		if(!dname_subdomain_c(iq->qchase.qname, iq->dp->name)) {
 			log_err("mark lame: mismatch in qname and dpname");
 			/* throwaway this reply below */
-		} else if(qstate->reply) {
+		} else if(qstate->reply && !qstate->join_probe) {
+			/* not for the join probe: the server may be lame for
+			 * the probe name only, and with the mark the lookups
+			 * of the clients would not ask it */
 			/* need addr for lameness cache, but we may have
 			 * gotten this from cache, so test to be sure */
 			if(!infra_set_lame(qstate->env->infra_cache,
@@ -4383,6 +4573,12 @@ processQueryResponse(struct module_qstate* qstate, struct iter_qstate* iq,
 		if(!dname_subdomain_c(iq->qchase.qname, iq->dp->name)) {
 			log_err("mark rec_lame: mismatch in qname and dpname");
 			/* throwaway this reply below */
+		} else if(qstate->join_probe) {
+			/* the probe asks again with RD. Not marked in the
+			 * infra cache: the lookups of the clients in this
+			 * zone would be sent with RD too, and could get
+			 * another answer */
+			iq->join_rd = 1;
 		} else if(qstate->reply) {
 			/* need addr for lameness cache, but we may have
 			 * gotten this from cache, so test to be sure */
@@ -4973,6 +5169,34 @@ processFinished(struct module_qstate* qstate, struct iter_qstate* iq,
 	}
 	if(qstate->captive_used)
 		iter_captive_ttl(iq->response->rep);
+	/* the join window: a probe name's answer that is not a positive
+	 * answer or NODATA (the NXDOMAIN, SERVFAIL or REFUSED of a captive
+	 * resolver that has none) is no reply: the client asks again */
+	if(qstate->captive_join && FLAGS_GET_RCODE(iq->response->rep->flags)
+		!= LDNS_RCODE_NOERROR) {
+		verbose(VERB_ALGO, "captive: join window, a probe name's "
+			"answer is not NOERROR, no reply");
+		qstate->is_drop = 1;
+	}
+	/* captive-join-follow-cname: the CNAME targets of a probe name's
+	 * answer may be asked as separate questions of this window (a
+	 * client asks them one by one); at most CAPTIVE_JOIN_DERIVED_MAX */
+	if(qstate->captive_join && qstate->env->captive &&
+		!qstate->is_drop) {
+		size_t i;
+		for(i=0; i<iq->response->rep->an_numrrsets; i++) {
+			uint8_t* tgt = NULL;
+			size_t tlen = 0;
+			if(ntohs(iq->response->rep->rrsets[i]->rk.type) !=
+				LDNS_RR_TYPE_CNAME)
+				continue;
+			get_cname_target(iq->response->rep->rrsets[i], &tgt,
+				&tlen);
+			if(tgt && tlen > 0)
+				captive_join_derive(qstate->env->captive, tgt,
+					tlen);
+		}
+	}
 	qstate->return_rcode = LDNS_RCODE_NOERROR;
 	qstate->return_msg = iq->response;
 	return 0;

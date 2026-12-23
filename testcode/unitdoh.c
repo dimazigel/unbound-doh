@@ -55,6 +55,9 @@
 #include "util/netevent.h"
 #include "util/ub_event.h"
 #include "util/rtt.h"
+#include "util/alloc.h"
+#include "util/edns.h"
+#include "util/module.h"
 #include "iterator/iterator.h"
 #include <limits.h>
 #ifdef HAVE_UNISTD_H
@@ -301,6 +304,104 @@ static void doh_servicedcmp_test(void)
 	/* plain DNS ignores the auth name */
 	q1.tcp_upstream = 0; q1.tls_auth_name = n1; q2.tls_auth_name = n2;
 	unit_assert(serviced_cmp(&q1, &q2) == 0);
+	/* the join probe's query against another lookup's */
+	q1.join_probe = 1;
+	unit_assert(serviced_cmp(&q1, &q2) == 1);
+	unit_assert(serviced_cmp(&q2, &q1) == -1);
+	q2.join_probe = 1;
+	unit_assert(serviced_cmp(&q1, &q2) == 0);
+}
+
+/** callback of a serviced query that is not called in the test */
+static int
+join_serviced_cb(struct comm_point* ATTR_UNUSED(c), void* ATTR_UNUSED(arg),
+	int ATTR_UNUSED(error), struct comm_reply* ATTR_UNUSED(rep))
+{
+	unit_assert(0);
+	return 0;
+}
+
+/** ask for one question at one server, for a lookup of the join probe or for
+ * another one */
+static struct serviced_query*
+join_serviced_ask(struct outside_network* outnet, struct module_env* env,
+	int join_probe, void* arg)
+{
+	uint8_t name[] = {2, 'n', 's', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
+		3, 'n', 'e', 't', 0};
+	struct query_info qinfo;
+	struct module_qstate qstate;
+	struct sockaddr_storage addr;
+	socklen_t addrlen = (socklen_t)sizeof(addr);
+	int limited = 0, inc = 0;
+	memset(&qinfo, 0, sizeof(qinfo));
+	memset(&qstate, 0, sizeof(qstate));
+	memset(&addr, 0, sizeof(addr));
+	qinfo.qname = name;
+	qinfo.qname_len = sizeof(name);
+	qinfo.qtype = LDNS_RR_TYPE_A;
+	qinfo.qclass = LDNS_RR_CLASS_IN;
+	qstate.env = env;
+	qstate.join_probe = join_probe;
+	unit_assert(ipstrtoaddr("192.0.2.1", 53, &addr, &addrlen));
+	return outnet_serviced_query(outnet, &qinfo, BIT_RD|BIT_CD, EDNS_DO,
+		0, 0, 0, 0, 0, NULL, NULL, &addr, addrlen, name, sizeof(name),
+		&qstate, join_serviced_cb, arg, outnet->udp_buff, env,
+		&limited, &inc);
+}
+
+/** the join probe and the other lookups share no upstream query, whichever
+ * of them is the first */
+static void
+join_serviced_test(void)
+{
+	struct outside_network outnet;
+	struct module_env env;
+	struct config_file* cfg = config_create();
+	struct alloc_cache super, alloc;
+	struct serviced_query* p, *c;
+	int a[4], first;
+	unit_show_func("services/outside_network.c", "outnet_serviced_query "
+		"join probe");
+	unit_assert(cfg);
+	alloc_init(&super, NULL, 0);
+	alloc_init(&alloc, &super, 1);
+	memset(&env, 0, sizeof(env));
+	memset(&outnet, 0, sizeof(outnet));
+	env.cfg = cfg;
+	env.alloc = &alloc;
+	env.edns_strings = edns_strings_create();
+	outnet.base = comm_base_create(0);
+	outnet.udp_buff = sldns_buffer_new(4096);
+	outnet.serviced = rbtree_create(serviced_cmp);
+	unit_assert(env.edns_strings && outnet.base && outnet.udp_buff &&
+		outnet.serviced);
+	unit_assert(edns_strings_apply_cfg(env.edns_strings, cfg));
+	for(first=0; first<2; first++) {
+		/* the probe is the first one, then the client is */
+		p = join_serviced_ask(&outnet, &env, !first, &a[0]);
+		c = join_serviced_ask(&outnet, &env, first, &a[1]);
+		unit_assert(p && c && p != c);
+		unit_assert(outnet.serviced->count == 2);
+		/* each of them is found by its own kind */
+		unit_assert(join_serviced_ask(&outnet, &env, !first, &a[2])
+			== p);
+		unit_assert(join_serviced_ask(&outnet, &env, first, &a[3])
+			== c);
+		unit_assert(outnet.serviced->count == 2);
+		outnet_serviced_query_stop(p, &a[0]);
+		outnet_serviced_query_stop(p, &a[2]);
+		outnet_serviced_query_stop(c, &a[1]);
+		outnet_serviced_query_stop(c, &a[3]);
+		unit_assert(outnet.serviced->count == 0);
+	}
+	free(outnet.serviced);
+	sldns_buffer_free(outnet.udp_buff);
+	comm_base_delete(outnet.base);
+	edns_strings_delete(env.edns_strings);
+	alloc_clear(&alloc);
+	alloc_clear(&super);
+	config_delete(cfg);
 }
 
 /** make a forward-zone config stub for the DoH config tests */
@@ -3126,6 +3227,7 @@ void doh_test(void)
 	doh_h1_read_test();
 #endif
 	doh_servicedcmp_test();
+	join_serviced_test();
 	doh_config_test();
 	doh_ua_config_test();
 	doh_wait_list_test();

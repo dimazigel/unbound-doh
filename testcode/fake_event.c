@@ -188,6 +188,14 @@ repevt_string(enum replay_event_type t)
 	case repevt_check_captive: return "CHECK_CAPTIVE";
 	case repevt_check_captive_exact: return "CHECK_CAPTIVE_EXACT";
 	case repevt_check_captive_join: return "CHECK_CAPTIVE_JOIN";
+	case repevt_join: return "JOIN";
+	case repevt_join_verdict: return "JOIN_VERDICT";
+	case repevt_join_real: return "JOIN_REAL";
+	case repevt_join_leave: return "JOIN_LEAVE";
+	case repevt_join_timer: return "JOIN_TIMER";
+	case repevt_check_join_timer: return "CHECK_JOIN_TIMER";
+	case repevt_check_join_retries: return "CHECK_JOIN_RETRIES";
+	case repevt_check_captive_window: return "CHECK_CAPTIVE_WINDOW";
 	default:		 return "UNKNOWN";
 	}
 }
@@ -989,11 +997,16 @@ int captive_sys_route_read(int ATTR_UNUSED(fd), struct captive_rtm_event* ev)
 	return -1;
 }
 
-/** an empty store: no lease, no default route */
+/** what the store has for the next read, set by the JOIN hook (a lease with
+ * option 114, a default route): without it an empty store, no lease, no
+ * default route */
+static struct captive_snapshot fake_store;
+
+/** the store of the replay */
 static int
 fake_captive_snapshot(void* ATTR_UNUSED(arg), struct captive_snapshot* snap)
 {
-	memset(snap, 0, sizeof(*snap));
+	memmove(snap, &fake_store, sizeof(*snap));
 	return 1;
 }
 
@@ -1030,6 +1043,223 @@ do_check_captive_join(struct replay_runtime* runtime,
 	log_info("testbound: CHECK_CAPTIVE_JOIN %s", line);
 	if(strncmp(line, want, strlen(want)) != 0)
 		fatal_exit("testbound: STEP %d CHECK_CAPTIVE_JOIN: got '%s', "
+			"wanted '%s'", mom->time_step, line, want);
+}
+
+/** the clock of the join window: the time of the replay, in ms */
+static struct replay_runtime* join_clock_runtime;
+static long long
+fake_join_clock(void)
+{
+	return (long long)join_clock_runtime->now_tv.tv_sec*1000 +
+		(long long)join_clock_runtime->now_tv.tv_usec/1000;
+}
+
+/** the join window: a join edge by hand (JOIN iface addr ... [default=IF]
+ * [opt114=urn|URI]); the store of the replay has the lease the options
+ * describe, for this one edge */
+static void
+do_join(struct replay_runtime* runtime, struct replay_moment* mom)
+{
+	struct daemon* d = runtime->daemon;
+	char in[1024], args[1024], err[256], *tok, *save = NULL;
+	struct captive_args a;
+	const char* dflt = NULL;
+	const char* o114 = NULL;
+	char iface[CAPTIVE_IFNAME_MAX] = "";
+	int first = 1, state_only = 0;
+	if(!d || d->num < 1 || !d->workers || !d->captive)
+		fatal_exit("testbound: STEP %d JOIN: no daemon",
+			mom->time_step);
+	(void)strlcpy(in, mom->string?mom->string:"", sizeof(in));
+	captive_loopback_name(in, sizeof(in));
+	(void)strlcpy(args, "join", sizeof(args));
+	for(tok = strtok_r(in, " \t", &save); tok;
+		tok = strtok_r(NULL, " \t", &save)) {
+		if(strncmp(tok, "default=", 8) == 0)
+			dflt = tok+8;
+		else if(strncmp(tok, "opt114=", 7) == 0)
+			o114 = tok+7;
+		else if(strcmp(tok, "state-only") == 0)
+			state_only = 1;
+		else {
+			if(first)
+				(void)strlcpy(iface, tok, sizeof(iface));
+			first = 0;
+			(void)strlcat(args, " ", sizeof(args));
+			(void)strlcat(args, tok, sizeof(args));
+		}
+	}
+	memset(&fake_store, 0, sizeof(fake_store));
+	if(dflt || o114) {
+		struct captive_lease* l = &fake_store.lease[0];
+		if(dflt)
+			(void)strlcpy(fake_store.default_if, dflt,
+				sizeof(fake_store.default_if));
+		(void)strlcpy(l->ifname, iface, sizeof(l->ifname));
+		l->have_ipv4 = l->have_dns = l->have_dhcp = 1;
+		(void)strlcpy(l->addr, "192.0.2.10", sizeof(l->addr));
+		(void)strlcpy(l->router, "192.0.2.1", sizeof(l->router));
+		(void)strlcpy(l->server_id, "192.0.2.1", sizeof(l->server_id));
+		if(o114) {
+			const char* v = strcmp(o114, "urn") == 0 ?
+				"urn:ietf:params:capport:unrestricted" : o114;
+			l->opt114_len = (int)strlen(v);
+			if(l->opt114_len > CAPTIVE_JOIN_OPT114_MAX)
+				l->opt114_len = CAPTIVE_JOIN_OPT114_MAX;
+			memmove(l->opt114, v, (size_t)l->opt114_len);
+		}
+		fake_store.num = 1;
+	}
+	log_info("testbound: join %s", args);
+	if(captive_parse(args, &a, err, sizeof(err)) != captive_cmd_join)
+		fatal_exit("testbound: STEP %d JOIN %s: %s", mom->time_step,
+			mom->string?mom->string:"", err);
+	if(state_only) {
+		/* only the shared state, as another thread sees it: no
+		 * request list is dropped, nothing else is told */
+		(void)captive_join_enter(d->captive, &a, runtime->now_secs, 0);
+	} else if(!worker_captive_join(d->workers[0], &a, err, sizeof(err)))
+		log_info("testbound: join refused: %s", err);
+	memset(&fake_store, 0, sizeof(fake_store));
+}
+
+/** the join window: a verdict by hand */
+static void
+do_join_verdict(struct replay_runtime* runtime, struct replay_moment* mom)
+{
+	struct daemon* d = runtime->daemon;
+	char err[256] = "";
+	int r;
+	if(!d || d->num < 1 || !d->workers || !d->captive || !mom->string)
+		fatal_exit("testbound: STEP %d JOIN_VERDICT: no daemon or no "
+			"word", mom->time_step);
+	r = worker_captive_join_verdict(d->workers[0], mom->string, err,
+		sizeof(err));
+	log_info("testbound: join verdict %s: %s%s", mom->string,
+		r ? "the window ended" : "no window ended", err);
+}
+
+/** the lease of an interface is gone, or (no name) a tunnel took the
+ * default route */
+static void
+do_join_leave(struct replay_runtime* runtime, struct replay_moment* mom)
+{
+	struct daemon* d = runtime->daemon;
+	char in[256];
+	if(!d || d->num < 1 || !d->workers || !d->captive)
+		fatal_exit("testbound: STEP %d JOIN_LEAVE: no daemon",
+			mom->time_step);
+	(void)strlcpy(in, mom->string?mom->string:"", sizeof(in));
+	captive_loopback_name(in, sizeof(in));
+	log_info("testbound: join leave %s", in[0]?in:"(a tunnel)");
+	worker_captive_join_test_leave(d->workers[0], in[0]?in:NULL);
+}
+
+/** the hold timer of the join window is stalled, or runs: tests only */
+static void
+do_join_timer(struct replay_runtime* runtime, struct replay_moment* mom)
+{
+	struct daemon* d = runtime->daemon;
+	int on;
+	if(!d || d->num < 1 || !d->workers || !d->captive || !mom->string)
+		fatal_exit("testbound: STEP %d JOIN_TIMER: no daemon or no "
+			"word", mom->time_step);
+	if(strcmp(mom->string, "on") == 0)
+		on = 1;
+	else if(strcmp(mom->string, "off") == 0)
+		on = 0;
+	else	fatal_exit("testbound: STEP %d JOIN_TIMER: on or off",
+			mom->time_step);
+	log_info("testbound: join timer %s", mom->string);
+	worker_captive_join_test_timer(d->workers[0], on);
+}
+
+/** check whether the hold timer of the join window is set */
+static void
+do_check_join_timer(struct replay_runtime* runtime, struct replay_moment* mom)
+{
+	struct daemon* d = runtime->daemon;
+	int want, is;
+	if(!d || d->num < 1 || !d->workers || !d->captive || !mom->string)
+		fatal_exit("testbound: STEP %d CHECK_JOIN_TIMER: no daemon or "
+			"no word", mom->time_step);
+	if(strcmp(mom->string, "on") == 0)
+		want = 1;
+	else if(strcmp(mom->string, "off") == 0)
+		want = 0;
+	else	fatal_exit("testbound: STEP %d CHECK_JOIN_TIMER: on or off",
+			mom->time_step);
+	is = worker_captive_join_test_timer_set(d->workers[0]);
+	log_info("testbound: CHECK_JOIN_TIMER the hold timer is %s",
+		is?"on":"off");
+	if(is != want)
+		fatal_exit("testbound: STEP %d CHECK_JOIN_TIMER: the hold timer "
+			"of the join window is %s, expected %s", mom->time_step,
+			is?"on":"off", mom->string);
+}
+
+/** check how many retries of the join probe were set */
+static void
+do_check_join_retries(struct replay_runtime* runtime,
+	struct replay_moment* mom)
+{
+	struct daemon* d = runtime->daemon;
+	unsigned int is;
+	if(!d || d->num < 1 || !d->workers || !d->captive || !mom->string)
+		fatal_exit("testbound: STEP %d CHECK_JOIN_RETRIES: no daemon "
+			"or no number", mom->time_step);
+	is = worker_captive_join_test_retries(d->workers[0]);
+	log_info("testbound: CHECK_JOIN_RETRIES %u retries of the join probe "
+		"were set", is);
+	if(is != (unsigned int)atoi(mom->string))
+		fatal_exit("testbound: STEP %d CHECK_JOIN_RETRIES: %u retries "
+			"of the join probe were set, expected %s",
+			mom->time_step, is, mom->string);
+}
+
+/** the join window is real or a shadow: tests only */
+static void
+do_join_real(struct replay_runtime* runtime, struct replay_moment* mom)
+{
+	struct daemon* d = runtime->daemon;
+	if(!d || d->num < 1 || !d->workers || !d->captive || !mom->string)
+		fatal_exit("testbound: STEP %d JOIN_REAL: no daemon or no "
+			"word", mom->time_step);
+	worker_captive_join_test_real(d->workers[0],
+		strcmp(mom->string, "on") == 0);
+	log_info("testbound: the join window is %s", mom->string);
+}
+
+/** check the words and counts of the join window */
+static void
+do_check_captive_window(struct replay_runtime* runtime,
+	struct replay_moment* mom)
+{
+	struct daemon* d = runtime->daemon;
+	char buf[1024], line[1536], want[512], *p;
+	size_t jc[CAPTIVE_JC_NUM];
+	if(!d || !d->captive || !mom->string)
+		fatal_exit("testbound: STEP %d CHECK_CAPTIVE_WINDOW: no daemon "
+			"or no text", mom->time_step);
+	(void)strlcpy(want, mom->string, sizeof(want));
+	captive_loopback_name(want, sizeof(want));
+	captive_join_status(d->captive, runtime->now_secs, buf, sizeof(buf));
+	while((p = strchr(buf, '\n')) != NULL) {
+		memmove(p+3, p+1, strlen(p+1)+1);
+		memmove(p, " | ", 3);
+	}
+	captive_get_join(d->captive, jc);
+	snprintf(line, sizeof(line), "%s; joins %u open %u login %u timeout "
+		"%u held %u probe_answered %u tunnel_skipped %u", buf,
+		(unsigned)jc[CAPTIVE_JC_JOINS], (unsigned)jc[CAPTIVE_JC_OPEN],
+		(unsigned)jc[CAPTIVE_JC_LOGIN], (unsigned)jc[CAPTIVE_JC_TIMEOUT],
+		(unsigned)jc[CAPTIVE_JC_HELD],
+		(unsigned)jc[CAPTIVE_JC_PROBE_ANSWERED],
+		(unsigned)jc[CAPTIVE_JC_TUNNEL_SKIPPED]);
+	log_info("testbound: CHECK_CAPTIVE_WINDOW %s", line);
+	if(strncmp(line, want, strlen(want)) != 0)
+		fatal_exit("testbound: STEP %d CHECK_CAPTIVE_WINDOW: got '%s', "
 			"wanted '%s'", mom->time_step, line, want);
 }
 
@@ -1471,6 +1701,38 @@ do_moment_and_advance(struct replay_runtime* runtime)
 		do_check_captive_join(runtime, runtime->now);
 		advance_moment(runtime);
 		break;
+	case repevt_join:
+		do_join(runtime, runtime->now);
+		advance_moment(runtime);
+		break;
+	case repevt_join_verdict:
+		do_join_verdict(runtime, runtime->now);
+		advance_moment(runtime);
+		break;
+	case repevt_join_real:
+		do_join_real(runtime, runtime->now);
+		advance_moment(runtime);
+		break;
+	case repevt_join_leave:
+		do_join_leave(runtime, runtime->now);
+		advance_moment(runtime);
+		break;
+	case repevt_join_timer:
+		do_join_timer(runtime, runtime->now);
+		advance_moment(runtime);
+		break;
+	case repevt_check_join_timer:
+		do_check_join_timer(runtime, runtime->now);
+		advance_moment(runtime);
+		break;
+	case repevt_check_join_retries:
+		do_check_join_retries(runtime, runtime->now);
+		advance_moment(runtime);
+		break;
+	case repevt_check_captive_window:
+		do_check_captive_window(runtime, runtime->now);
+		advance_moment(runtime);
+		break;
 	case repevt_flush_message:
 		do_flush_message(runtime);
 		advance_moment(runtime);
@@ -1627,6 +1889,11 @@ comm_base_delete(struct comm_base* b)
 		t = nt;
 	}
 	macro_store_delete(runtime->vars);
+	/* the clock of the join window must not outlive the runtime */
+	if(join_clock_runtime == runtime) {
+		captive_set_clock(NULL);
+		join_clock_runtime = NULL;
+	}
 	free(runtime);
 }
 
@@ -1636,6 +1903,9 @@ comm_base_timept(struct comm_base* b, time_t** tt, struct timeval** tv)
 	struct replay_runtime* runtime = (struct replay_runtime*)b;
 	*tt = &runtime->now_secs;
 	*tv = &runtime->now_tv;
+	/* the clock of the join window is the time of the replay */
+	join_clock_runtime = runtime;
+	captive_set_clock(&fake_join_clock);
 }
 
 void
@@ -2171,6 +2441,10 @@ void pending_udp_timer_delay_cb(void *ATTR_UNUSED(arg))
 void outnet_tcptimer(void* ATTR_UNUSED(arg))
 {
 	log_assert(0);
+}
+
+void outnet_network_changed(struct outside_network* ATTR_UNUSED(outnet))
+{
 }
 
 void outnet_doh_drain_all(struct outside_network* ATTR_UNUSED(outnet))

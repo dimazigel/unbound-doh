@@ -887,13 +887,32 @@ There are several commands that the server understands.
     ``captive-join: join edge (log-only): ...`` at verbosity 2 and counts it.
     A DHCP client hook can call it where the system has no trigger of its
     own.
-    It changes nothing else: cafe mode is not entered, no query is held.
+    With ``captive-join: log-only`` the edge opens a shadow window: it judges
+    every question the clients ask (would it answer it: a probe name, a cached
+    name, a local answer; would it hold it), counts them and logs
+    ``captive-join: window opened (log-only)`` and, when it ends,
+    ``window closed (log-only)`` with what it would have done, and the join
+    probe runs.
+    While cafe mode is on the edge opens no shadow window and no join probe
+    is sent (nothing is asked of the upstream servers in cafe mode), and
+    ``captive`` with a time and addresses ends a shadow window that is open.
+    It changes nothing for the clients: cafe mode is not entered, no question
+    is held or dropped.
     It is refused unless
     :ref:`captive-join<unbound.conf.captive-join>` is *log-only*, and it
     runs in thread 0.
     While the trigger is on, ``captive`` without arguments prints a second
     line: ``captive-join: log-only, trigger route, route socket 1, timer 1,
     2 edges, last en0 192.0.2.10 would-open``.
+    The lines after it say what the join window is doing: ``detect: off``,
+    ``detect: join, waiting`` (or ``doh`` once the join probe was answered;
+    then the interface, the time left, the servers of the lease and how many
+    questions were held, let through as probe names and answered from the
+    cache), or ``detect: on, unknown`` (the last real window ended with
+    no verdict; a log-only window leaves ``detect: off`` and tells how it
+    ended only on the next line); and ``join: last window ended: ...``
+    (``join: last window (log-only) ended: ...`` for a log-only window)
+    with how and after how long.
 
 
 @@UAHL@unbound-control.commands@ratelimit_list@@ [``+a``]
@@ -1766,6 +1785,44 @@ Extended Statistics
     Number of store reads of the join trigger that took 50 ms or longer.
     The event loop of thread 0 waits for the network configuration daemon
     of the system while it reads.
+    Counted for the whole server.
+
+
+@@UAHL@unbound-control.stats@num.captive.join@@
+    Number of join windows opened since the start, real or log-only (see
+    :ref:`captive-join<unbound.conf.captive-join>`).
+    Counted for the whole server.
+
+
+@@UAHL@unbound-control.stats@num.captive.join.open@@
+    Number of join windows that ended as open: the join probe was
+    answered over DoH, the test page was reached, or option 114 says the
+    network is not captive.
+    Counted for the whole server.
+
+
+@@UAHL@unbound-control.stats@num.captive.join.login@@
+    Number of join windows that ended as a login page (log-only: that
+    would have entered cafe mode).
+    Counted for the whole server.
+
+
+@@UAHL@unbound-control.stats@num.captive.join.timeout@@
+    Number of join windows that ended with no verdict inside the hold time
+    (unknown: the resolver fails closed to the normal DoH path).
+    Counted for the whole server.
+
+
+@@UAHL@unbound-control.stats@num.captive.join.held@@
+    Number of questions a join window held, that is dropped without a reply
+    so that the client asks again. With ``captive-join: log-only`` it
+    counts the questions that would have been held; none is.
+    Counted for the whole server.
+
+
+@@UAHL@unbound-control.stats@num.captive.join.probe_answered@@
+    Number of questions for a probe name (the built-in connectivity check
+    names and ``captive-join-names``) that a join window let through.
     Counted for the whole server.
 
 

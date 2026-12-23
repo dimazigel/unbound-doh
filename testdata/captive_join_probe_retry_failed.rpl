@@ -1,0 +1,60 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	outbound-msg-retry: 1
+
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: the join probe is asked once more after a failure, and no more: when the retry fails too the window runs to its hold time and ends as unknown, with no third ask
+STEP 1 JOIN_REAL on
+STEP 2 JOIN @LOOPBACK@ 192.0.2.53
+STEP 3 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 4 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 5 TIME_PASSES ELAPSE 1
+STEP 6 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 7 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 8 CHECK_NO_OUT_QUERY
+STEP 9 TIME_PASSES ELAPSE 1.9
+STEP 10 CHECK_NO_OUT_QUERY
+STEP 11 CHECK_CAPTIVE captive: on 192.0.2.53
+STEP 12 TIME_PASSES ELAPSE 0.1
+STEP 13 CHECK_NO_OUT_QUERY
+STEP 14 CHECK_CAPTIVE captive: off
+STEP 15 CHECK_CAPTIVE_WINDOW detect: on, unknown | join: last window ended: timeout, unknown after 3000 ms
+STEP 16 TIME_PASSES ELAPSE 10
+STEP 17 CHECK_NO_OUT_QUERY
+SCENARIO_END

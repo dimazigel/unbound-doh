@@ -1,0 +1,121 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	outbound-msg-retry: 1
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: unbound-control captive off ends the window before it drops the lookups in flight, so the join probe that is dropped with them sets no retry (the count of retries set stays), and a retry that was already due goes with the window: no timer is left set, in a real window and in one of log-only
+
+; a real window, its probe is pending when the operator ends it
+STEP 1 JOIN_REAL on
+STEP 2 JOIN @LOOPBACK@ 192.0.2.53
+STEP 3 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 4 CHECK_JOIN_TIMER on
+STEP 5 CHECK_JOIN_RETRIES 0
+STEP 6 CAPTIVE off
+STEP 7 CHECK_JOIN_TIMER off
+; the probe that was dropped with the lookups in flight found no window: it
+; set no retry, not even one that the same command cleared again
+STEP 8 CHECK_JOIN_RETRIES 0
+STEP 9 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: off after 0 ms, 0 held, 0 probe names, 0 cached; joins 1 open 0 login 0 timeout 0 held 0 probe_answered 0 tunnel_skipped 0
+STEP 10 TIME_PASSES ELAPSE 1.2
+STEP 11 CHECK_NO_OUT_QUERY
+; a real window whose probe failed: the retry is due in a second, the
+; operator ends the window before it
+STEP 12 JOIN @LOOPBACK@ 192.0.2.53
+STEP 13 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 14 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 15 TIME_PASSES ELAPSE 0.5
+STEP 16 CHECK_JOIN_TIMER on
+STEP 17 CHECK_JOIN_RETRIES 1
+STEP 18 CAPTIVE off
+STEP 19 CHECK_JOIN_TIMER off
+STEP 20 CHECK_JOIN_RETRIES 1
+STEP 21 TIME_PASSES ELAPSE 1.2
+STEP 22 CHECK_NO_OUT_QUERY
+; a window of log-only whose probe failed, the same
+STEP 23 JOIN_REAL off
+STEP 24 JOIN @LOOPBACK@ 192.0.2.53
+STEP 25 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 26 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 27 TIME_PASSES ELAPSE 0.5
+STEP 28 CHECK_JOIN_TIMER on
+STEP 29 CHECK_JOIN_RETRIES 2
+STEP 30 CAPTIVE off
+STEP 31 CHECK_JOIN_TIMER off
+STEP 32 CHECK_JOIN_RETRIES 2
+STEP 33 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: off after 500 ms, 0 held, 0 probe names, 0 cached; joins 3 open 0 login 0 timeout 0 held 0 probe_answered 0 tunnel_skipped 0
+STEP 34 TIME_PASSES ELAPSE 1.2
+STEP 35 CHECK_NO_OUT_QUERY
+; everything goes on as normal
+STEP 36 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example.com. IN A
+ENTRY_END
+STEP 37 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		www.example.com. IN A
+ENTRY_END
+STEP 38 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.com. IN A
+	SECTION ANSWER
+		www.example.com. 60 IN A 203.0.113.20
+ENTRY_END
+STEP 39 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.com. IN A
+	SECTION ANSWER
+		www.example.com. 60 IN A 203.0.113.20
+ENTRY_END
+SCENARIO_END

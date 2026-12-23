@@ -112,6 +112,13 @@ struct worker {
 	struct comm_timer* stat_timer;
 	/** timer of the cache refresher, worker 0 only, or NULL */
 	struct comm_timer* refresh_timer;
+	/** the join window is built into this daemon's queries
+	 * (captive-join is not no): the gate of worker_handle_request is
+	 * tested. A copy of the option for the query path, one branch */
+	int join_gate;
+	/** the number of the network (captive_net_gen) that this worker's
+	 * outside network last closed its idle connections for */
+	unsigned int join_net_gen;
 	/** the join trigger (captive-join), worker 0 only, or NULL: with
 	 * captive-join: no it is NULL, and so are the three below */
 	struct captive_trigger* captive_trigger;
@@ -122,6 +129,22 @@ struct worker {
 	/** the timer of the trigger (the retries of a store read, the poll),
 	 * or NULL */
 	struct comm_timer* captive_timer;
+	/** the timer of the join window's hold time (worker 0, with the
+	 * trigger), or NULL */
+	struct comm_timer* captive_join_timer;
+	/** the retry of the join probe (worker 0): the number of the window
+	 * that it is for, or 0 for none, and when it is due (the monotonic
+	 * clock of the join window, ms). The hold timer also wakes for it */
+	unsigned int join_retry_seq;
+	/** when the retry is due */
+	long long join_retry_ms;
+	/** TESTS ONLY (testbound, JOIN_TIMER off): the hold timer is stalled,
+	 * as when this thread is late: it is not set, so that nothing ends
+	 * the window but a command or the deadline of the gate */
+	int join_timer_stalled;
+	/** TESTS ONLY (testbound, CHECK_JOIN_RETRIES): how many times a
+	 * retry of the join probe was set since the start */
+	unsigned int join_retries_set;
 	/** what the system reader of the trigger needs, or NULL */
 	void* captive_sys;
 	/** ratelimit for errors, time value */
@@ -235,9 +258,10 @@ int worker_captive_set(struct worker* worker, struct captive_args* a,
 	char* err, size_t errlen);
 
 /**
- * Leave cafe mode (unbound-control captive off): drop this thread's
- * request list (the lookups that wait on the captive resolver), end the
- * state and the hold of the cache refresher, and clear the infra cache, as
+ * Leave cafe mode (unbound-control captive off): end the state (and with
+ * it an open join window and the retry of its join probe), drop this
+ * thread's request list (the lookups that wait on the captive resolver),
+ * end the hold of the cache refresher, and clear the infra cache, as
  * flush_infra all does, so that the upstream servers that did not answer
  * while the network was closed are asked at once. All bogus entries and
  * bad keys are set expired, as flush_bogus does, also those a validation
@@ -270,5 +294,75 @@ int worker_captive_join(struct worker* worker, struct captive_args* a,
  */
 void worker_captive_trigger_status(struct worker* worker, char* buf,
 	size_t len);
+
+/**
+ * The words of the join window for unbound-control captive, lines separated
+ * by newlines, no newline at the end (captive_join_status). Empty when this
+ * worker has no trigger (captive-join: no).
+ * @param worker: the worker.
+ * @param buf: the buffer.
+ * @param len: its size.
+ */
+void worker_captive_join_status(struct worker* worker, char* buf, size_t len);
+
+/**
+ * A verdict of the join window by hand: for the replay tests (JOIN_VERDICT).
+ * The detector of the test page (not built yet) is to be the caller in the daemon.
+ * @param worker: the worker (worker 0).
+ * @param word: doh (the join probe was answered), open (the network is
+ *	open), login (a login page: cafe mode), none (no verdict, nothing
+ *	changes) or timeout (the hold time is over).
+ * @param err: the error text if refused.
+ * @param errlen: size of err.
+ * @return 0 if refused or no window ended.
+ */
+int worker_captive_join_verdict(struct worker* worker, const char* word,
+	char* err, size_t errlen);
+
+/**
+ * TESTS ONLY (testbound, JOIN_REAL): switch the join window between a real
+ * and a shadow one at run time. Nothing in the daemon calls it, and
+ * captive-join: yes cannot be set in unbound.conf (the parser refuses it,
+ * CFG_CAPTIVE_JOIN_YES is internal): the step that makes the window real
+ * only has to let the parser take yes.
+ * @param worker: the worker.
+ * @param real: 1 for a real window, 0 for a shadow one.
+ */
+void worker_captive_join_test_real(struct worker* worker, int real);
+
+/**
+ * TESTS ONLY (testbound, JOIN_LEAVE): the lease of an interface is gone, as
+ * the join trigger reports it, or a tunnel took the default route.
+ * @param worker: the worker.
+ * @param ifname: the interface, or NULL for a tunnel.
+ */
+void worker_captive_join_test_leave(struct worker* worker,
+	const char* ifname);
+
+/**
+ * TESTS ONLY (testbound, JOIN_TIMER): stall the hold timer of the join
+ * window (off), as when worker 0 is late, or let it run again (on).
+ * @param worker: the worker.
+ * @param on: 0 to stall it (the timer is disabled and not set again), 1 to
+ *	let it run (it is set at the next event of the window).
+ */
+void worker_captive_join_test_timer(struct worker* worker, int on);
+
+/**
+ * TESTS ONLY (testbound, CHECK_JOIN_TIMER): whether the hold timer of the
+ * join window is set. The retry of the join probe is due on the same timer.
+ * @param worker: the worker.
+ * @return 1 if the timer is set, 0 if it is not, or if there is none.
+ */
+int worker_captive_join_test_timer_set(struct worker* worker);
+
+/**
+ * TESTS ONLY (testbound, CHECK_JOIN_RETRIES): how many times a retry of the
+ * join probe was set since the start: once for each probe that failed while
+ * its window was open and had the time for a retry.
+ * @param worker: the worker.
+ * @return the count.
+ */
+unsigned int worker_captive_join_test_retries(struct worker* worker);
 
 #endif /* DAEMON_WORKER_H */

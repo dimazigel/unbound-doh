@@ -1,0 +1,130 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	outbound-msg-retry: 1
+	root-hints:
+TEMPFILE_NAME join_probe_cname_uncovered.txt
+TEMPFILE_CONTENTS join_probe_cname_uncovered.txt
+.	3600 IN NS a.root-servers.net.
+a.root-servers.net.	3600 IN A 198.51.100.200
+TEMPFILE_END
+forward-zone:
+	name: "example.com"
+	forward-addr: 198.51.100.1
+; a stub zone for the root is taken for the root hints, it does not count
+stub-zone:
+	name: "."
+	stub-addr: 198.51.100.77
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: the join probe is answered with a CNAME to a name that no forward or stub zone covers: the target is asked of nobody (never of the root servers), the probe gives no verdict and the window goes on to its hold time
+RANGE_BEGIN 14 18
+	ADDRESS 198.51.100.200
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR AA NOERROR
+	SECTION QUESTION
+		. IN NS
+	SECTION ANSWER
+		. 3600 IN NS a.root-servers.net.
+	SECTION ADDITIONAL
+		a.root-servers.net. 3600 IN A 198.51.100.200
+ENTRY_END
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR AA NOERROR
+	SECTION QUESTION
+		cdn.example.net. IN A
+	SECTION ANSWER
+		cdn.example.net. 60 IN A 203.0.113.20
+ENTRY_END
+RANGE_END
+STEP 1 JOIN @LOOPBACK@ 192.0.2.53
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+; the target is in no forward or stub zone: nobody is asked for it, and there
+; is no verdict
+STEP 3 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 0 IN CNAME cdn.example.net.
+ENTRY_END
+STEP 4 CHECK_NO_OUT_QUERY
+STEP 5 CHECK_CAPTIVE_WINDOW detect: join, waiting
+; the retry of the probe ends the same way
+STEP 6 TIME_PASSES ELAPSE 1
+STEP 7 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 8 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 0 IN CNAME cdn.example.net.
+ENTRY_END
+STEP 9 CHECK_NO_OUT_QUERY
+STEP 10 CHECK_CAPTIVE_WINDOW detect: join, waiting
+STEP 11 TIME_PASSES ELAPSE 2
+STEP 12 CHECK_NO_OUT_QUERY
+STEP 13 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: timeout, unknown after 3000 ms
+; a client's lookup of the name follows the CNAME as always: it stored no
+; failure, and the client goes down from the root servers
+STEP 14 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 15 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 16 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 0 IN CNAME cdn.example.net.
+ENTRY_END
+STEP 17 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 0 IN CNAME cdn.example.net.
+		cdn.example.net. 60 IN A 203.0.113.20
+ENTRY_END
+STEP 18 CHECK_NO_OUT_QUERY
+SCENARIO_END

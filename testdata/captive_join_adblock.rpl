@@ -1,0 +1,73 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-join-names: probe2.example.com
+
+adblock:
+	name: "list1.adblock."
+	zonefile:
+TEMPFILE_NAME captive_join_adblock.list
+TEMPFILE_CONTENTS captive_join_adblock.list
+! the list of this replay
+||ads.blocked.adtest^
+TEMPFILE_END
+
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: an adblock answer is a local answer, it is not held and not counted; a name that is not blocked is held
+STEP 1 JOIN_REAL on
+STEP 2 JOIN @LOOPBACK@ 192.0.2.53
+STEP 3 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com IN A
+ENTRY_END
+STEP 4 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		probe.example.com IN A
+	SECTION AUTHORITY
+		example.com. 3600 IN SOA ns.example.com. host.example.com. 1 3600 600 86400 3600
+ENTRY_END
+; a blocked name is answered by the list, in the window
+STEP 5 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		ads.blocked.adtest. IN A
+ENTRY_END
+STEP 6 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		ads.blocked.adtest. IN A
+	SECTION ANSWER
+		ads.blocked.adtest. 10 IN A 0.0.0.0
+ENTRY_END
+STEP 7 CHECK_NO_OUT_QUERY
+STEP 8 CHECK_CAPTIVE_WINDOW detect: join, waiting | interface @LOOPBACK@, join 3.0 s left, servers 192.0.2.53, 0 held, 0 probe names, 0 cached; joins 1 open 0 login 0 timeout 0 held 0 probe_answered 0 tunnel_skipped 0
+; a name that is not blocked is held
+STEP 9 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example.com IN A
+ENTRY_END
+STEP 10 CHECK_NO_OUT_QUERY
+STEP 11 CHECK_CAPTIVE_WINDOW detect: join, waiting | interface @LOOPBACK@, join 3.0 s left, servers 192.0.2.53, 1 held, 0 probe names, 0 cached; joins 1 open 0 login 0 timeout 0 held 1 probe_answered 0 tunnel_skipped 0
+SCENARIO_END

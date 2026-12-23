@@ -142,6 +142,7 @@ fptr_whitelist_comm_timer(void (*fptr)(void*))
 	else if(fptr == &worker_probe_timer_cb) return 1;
 	else if(fptr == &worker_cache_refresh_timer_cb) return 1;
 	else if(fptr == &worker_captive_timer_cb) return 1;
+	else if(fptr == &worker_captive_join_timer_cb) return 1;
 	else if(fptr == &validate_suspend_timer_cb) return 1;
 #ifdef HAVE_NGTCP2
 	else if(fptr == &doq_timer_cb) return 1;
@@ -657,6 +658,7 @@ int fptr_whitelist_mesh_cb(mesh_cb_func_type fptr)
 	else if(fptr == &auth_xfer_probe_lookup_callback) return 1;
 	else if(fptr == &auth_xfer_transfer_lookup_callback) return 1;
 	else if(fptr == &auth_zonemd_dnskey_lookup_callback) return 1;
+	else if(fptr == &worker_captive_join_probe_cb) return 1;
 	return 0;
 }
 

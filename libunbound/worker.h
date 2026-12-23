@@ -182,6 +182,14 @@ void worker_cache_refresh_timer_cb(void* arg);
 /** the join trigger's timer (captive-join), worker 0 */
 void worker_captive_timer_cb(void* arg);
 
+/** the join window's hold timer (captive-join), worker 0 */
+void worker_captive_join_timer_cb(void* arg);
+
+/** the answer of the join probe (captive-join), a mesh callback */
+void worker_captive_join_probe_cb(void* arg, int rcode,
+	struct sldns_buffer* buf, enum sec_status sec, char* why_bogus,
+	int was_ratelimited);
+
 /** the join trigger's routing socket became readable (captive-join), worker
  * 0. A raw comm point callback. */
 int worker_captive_route_cb(struct comm_point* c, void* arg, int error,

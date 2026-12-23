@@ -1,0 +1,175 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: the link of the interface going away ends a window, cafe mode that a login verdict entered, and the flag of an unknown network
+STEP 1 JOIN_REAL on
+; a window is open, then the lease of its interface is gone
+STEP 2 JOIN @LOOPBACK@ 192.0.2.53
+STEP 3 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com IN A
+ENTRY_END
+STEP 4 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		probe.example.com IN A
+	SECTION AUTHORITY
+		example.com. 60 IN SOA ns.example.com. host.example.com. 1 3600 600 86400 60
+ENTRY_END
+STEP 5 JOIN_LEAVE @LOOPBACK@
+STEP 6 CHECK_CAPTIVE captive: off
+STEP 7 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: link lost after 0 ms
+; a login verdict: cafe mode, the window is closed. The lease of the interface goes away: cafe mode ends, as 'captive off' does
+STEP 8 JOIN @LOOPBACK@ 192.0.2.53
+STEP 9 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com IN A
+ENTRY_END
+STEP 10 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		probe.example.com IN A
+	SECTION AUTHORITY
+		example.com. 60 IN SOA ns.example.com. host.example.com. 1 3600 600 86400 60
+ENTRY_END
+STEP 11 JOIN_VERDICT login
+STEP 12 CHECK_CAPTIVE captive: on 192.0.2.53
+STEP 13 JOIN_LEAVE @LOOPBACK@
+STEP 14 CHECK_CAPTIVE captive: off
+; the same, but a tunnel takes the default route
+STEP 15 JOIN @LOOPBACK@ 192.0.2.53
+STEP 16 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com IN A
+ENTRY_END
+STEP 17 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		probe.example.com IN A
+	SECTION AUTHORITY
+		example.com. 60 IN SOA ns.example.com. host.example.com. 1 3600 600 86400 60
+ENTRY_END
+STEP 18 JOIN_VERDICT login
+STEP 19 CHECK_CAPTIVE captive: on 192.0.2.53
+STEP 20 JOIN_LEAVE
+STEP 21 CHECK_CAPTIVE captive: off
+; the edge of a tunnel (a new lease with a tunnel on the default route) does the same
+STEP 22 JOIN @LOOPBACK@ 192.0.2.53
+STEP 23 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com IN A
+ENTRY_END
+STEP 24 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		probe.example.com IN A
+	SECTION AUTHORITY
+		example.com. 60 IN SOA ns.example.com. host.example.com. 1 3600 600 86400 60
+ENTRY_END
+STEP 25 JOIN_VERDICT login
+STEP 26 CHECK_CAPTIVE captive: on 192.0.2.53
+STEP 27 JOIN @LOOPBACK@ 192.0.2.53 default=utun3
+STEP 28 CHECK_CAPTIVE captive: off
+; cafe mode on another interface is not ended by the link of this one
+STEP 29 JOIN @LOOPBACK@ 192.0.2.53
+STEP 30 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com IN A
+ENTRY_END
+STEP 31 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		probe.example.com IN A
+	SECTION AUTHORITY
+		example.com. 60 IN SOA ns.example.com. host.example.com. 1 3600 600 86400 60
+ENTRY_END
+STEP 32 JOIN_VERDICT login
+STEP 33 JOIN_LEAVE en7
+STEP 34 CHECK_CAPTIVE captive: on 192.0.2.53
+STEP 35 JOIN_LEAVE @LOOPBACK@
+STEP 36 CHECK_CAPTIVE captive: off
+; no verdict in the hold time: the network is unknown. Its link goes away: the flag is cleared
+STEP 37 JOIN @LOOPBACK@ 192.0.2.53
+STEP 38 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com IN A
+ENTRY_END
+STEP 39 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		probe.example.com IN A
+	SECTION AUTHORITY
+		example.com. 60 IN SOA ns.example.com. host.example.com. 1 3600 600 86400 60
+ENTRY_END
+STEP 40 JOIN_VERDICT timeout
+STEP 41 CHECK_CAPTIVE_WINDOW detect: on, unknown | join: last window ended: timeout, unknown
+STEP 42 JOIN_LEAVE en7
+STEP 43 CHECK_CAPTIVE_WINDOW detect: on, unknown
+STEP 44 JOIN_LEAVE @LOOPBACK@
+STEP 45 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: timeout, unknown
+; and by a tunnel, whatever the interface
+STEP 46 JOIN @LOOPBACK@ 192.0.2.53
+STEP 47 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com IN A
+ENTRY_END
+STEP 48 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		probe.example.com IN A
+	SECTION AUTHORITY
+		example.com. 60 IN SOA ns.example.com. host.example.com. 1 3600 600 86400 60
+ENTRY_END
+STEP 49 JOIN_VERDICT timeout
+STEP 50 CHECK_CAPTIVE_WINDOW detect: on, unknown
+STEP 51 JOIN_LEAVE
+STEP 52 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: timeout, unknown
+STEP 53 CHECK_NO_OUT_QUERY
+SCENARIO_END

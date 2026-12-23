@@ -49,6 +49,7 @@
 #include "util/net_help.h"
 #include "util/config_file.h"
 #include "util/regional.h"
+#include "sldns/str2wire.h"
 #include <time.h>
 #ifdef HAVE_NET_IF_H
 #include <net/if.h>
@@ -793,12 +794,16 @@ trigger_lease_test(void)
 	info.tries = 2;
 	info.read_ms = 45;
 	unit_assert(captive_join_decide(&info) == cjv_open);
-	captive_join_format(&info, cjv_open, buf, sizeof(buf));
+	captive_join_format(&info, cjv_open, 3, buf, sizeof(buf));
 	unit_assert(strcmp(buf, "interface en0 index 6 address 192.0.2.10 "
 		"router 192.0.2.1 serverid 192.0.2.1 servers "
 		"192.0.2.53,198.51.100.53 option114 none source route read 2 "
 		"tries 45 ms tunnel-default no; would open the join window "
 		"and hold everything but the probe names for 3 s") == 0);
+	/* the seconds are the option's, not a constant */
+	captive_join_format(&info, cjv_open, 10, buf, sizeof(buf));
+	unit_assert(strstr(buf, "hold everything but the probe names for "
+		"10 s") != NULL);
 	/* the default route: the lease's interface, a virtual one (a
 	 * ZeroTier-like), none: the window opens. A tunnel, another
 	 * physical interface: it does not */
@@ -808,19 +813,19 @@ trigger_lease_test(void)
 	unit_assert(captive_join_decide(&info) == cjv_open);
 	snprintf(info.default_if, sizeof(info.default_if), "utun4");
 	unit_assert(captive_join_decide(&info) == cjv_tunnel);
-	captive_join_format(&info, cjv_tunnel, buf, sizeof(buf));
+	captive_join_format(&info, cjv_tunnel, 3, buf, sizeof(buf));
 	unit_assert(strstr(buf, "default-interface utun4 tunnel-default yes; "
 		"tunnel default: would not open the join window") != NULL);
 	snprintf(info.default_if, sizeof(info.default_if), "en5");
 	unit_assert(captive_join_decide(&info) == cjv_secondary);
-	captive_join_format(&info, cjv_secondary, buf, sizeof(buf));
+	captive_join_format(&info, cjv_secondary, 3, buf, sizeof(buf));
 	unit_assert(strstr(buf, "secondary interface: would not open the "
 		"join window") != NULL);
 	/* no servers */
 	info.default_if[0] = 0;
 	info.lease.num_servers = 0;
 	unit_assert(captive_join_decide(&info) == cjv_open_no_servers);
-	captive_join_format(&info, cjv_open_no_servers, buf, sizeof(buf));
+	captive_join_format(&info, cjv_open_no_servers, 3, buf, sizeof(buf));
 	unit_assert(strstr(buf, "servers none ") != NULL);
 	unit_assert(strstr(buf, "no servers: would open the join window") !=
 		NULL);
@@ -831,13 +836,13 @@ trigger_lease_test(void)
 	info.lease.opt114_len = 30;
 	info.source = cjs_command;
 	info.incomplete = 1;
-	captive_join_format(&info, cjv_open_no_servers, buf, sizeof(buf));
+	captive_join_format(&info, cjv_open_no_servers, 3, buf, sizeof(buf));
 	unit_assert(strstr(buf, "address unknown router unknown serverid "
 		"unknown servers none option114 https://portal.example.com/api "
 		"source command read 0 tries 0 ms incomplete tunnel-default "
 		"no;") != NULL);
 	/* a buffer that is too small is cut, not overrun */
-	captive_join_format(&info, cjv_open, buf, 20);
+	captive_join_format(&info, cjv_open, 3, buf, 20);
 	unit_assert(strlen(buf) < 20);
 }
 
@@ -912,7 +917,7 @@ trigger_config_test(void)
 	unit_assert(cfg->captive_join_poll == 250);
 	unit_assert(cfg_parse_captive_join("no", &v) == 1 && v == 0);
 	unit_assert(cfg_parse_captive_join("log-only", &v) == 1 && v == 1);
-	/* yes is not built in this version: told apart from a typo */
+	/* yes is not switched on in this version: told apart from a typo */
 	unit_assert(cfg_parse_captive_join("yes", &v) == -1);
 	unit_assert(cfg_parse_captive_join("maybe", &v) == 0);
 	unit_assert(cfg_parse_captive_join_trigger("auto", &v) == 1 && v == 0);
@@ -1780,11 +1785,11 @@ trigger_engine_test(void)
 		memcpy(&info.lease, &l, sizeof(l));
 		snprintf(info.default_if, sizeof(info.default_if), "en0");
 		info.default_changed = 1;
-		captive_join_format(&info, cjv_open, buf, sizeof(buf));
+		captive_join_format(&info, cjv_open, 3, buf, sizeof(buf));
 		unit_assert(strstr(buf, "default-interface en0 (changed "
 			"between reads) tunnel-default no;"));
 		info.default_changed = 0;
-		captive_join_format(&info, cjv_open, buf, sizeof(buf));
+		captive_join_format(&info, cjv_open, 3, buf, sizeof(buf));
 		unit_assert(strstr(buf, "default-interface en0 tunnel-default "
 			"no;"));
 	}
@@ -2563,6 +2568,770 @@ trigger_leave_test(void)
 	captive_delete(c);
 }
 
+
+/** the clock of the join tests, ms */
+static long long join_test_ms;
+/** the injected clock */
+static long long
+join_test_clock(void)
+{
+	return join_test_ms;
+}
+
+/** a wire name from text */
+static size_t
+join_wire(const char* name, uint8_t* buf)
+{
+	size_t len = 256;
+	unit_assert(sldns_str2wire_dname_buf(name, buf, &len) == 0);
+	return len;
+}
+
+/** the gate on a name */
+static int
+join_gate_kind(struct captive* c, const char* name, time_t now, int* shadow)
+{
+	uint8_t w[256];
+	size_t l = join_wire(name, w);
+	struct captive_gate_result r;
+	captive_join_gate(c, now, w, l, &r);
+	if(shadow)
+		*shadow = r.shadow;
+	return r.kind;
+}
+
+/** the options of the join window and the pure parts of the gate */
+static void
+join_options_test(void)
+{
+	struct config_file* cfg = config_create();
+	struct captive* c = captive_create();
+	uint8_t w[256];
+	size_t l;
+	int num = 0, i;
+	char* ve = NULL;
+	unit_show_feature("captive join options and names");
+	unit_assert(cfg && c);
+	/* the defaults */
+	unit_assert(cfg->captive_join_hold == 3);
+	unit_assert(cfg->captive_join_cached == CFG_CAPTIVE_CACHED_SERVE);
+	unit_assert(cfg->captive_join_names == NULL);
+	unit_assert(cfg->captive_join_follow_cname == 0);
+	/* the range of the hold time */
+	unit_assert(config_set_option(cfg, "captive-join-hold:", "1"));
+	unit_assert(config_set_option(cfg, "captive-join-hold:", "10"));
+	unit_assert(cfg->captive_join_hold == 10);
+	unit_assert(!config_set_option(cfg, "captive-join-hold:", "0"));
+	unit_assert(!config_set_option(cfg, "captive-join-hold:", "11"));
+	unit_assert(!config_set_option(cfg, "captive-join-hold:", "x"));
+	unit_assert(cfg->captive_join_hold == 10);
+	unit_assert(config_set_option(cfg, "captive-join-hold:", "3"));
+	/* cached */
+	unit_assert(config_set_option(cfg, "captive-join-cached:", "hold"));
+	unit_assert(cfg->captive_join_cached == CFG_CAPTIVE_CACHED_HOLD);
+	unit_assert(!config_set_option(cfg, "captive-join-cached:", "yes"));
+	unit_assert(config_set_option(cfg, "captive-join-cached:", "serve"));
+	unit_assert(cfg->captive_join_cached == CFG_CAPTIVE_CACHED_SERVE);
+	/* fanout (not built) and yes (not switched on) stay refused */
+	unit_assert(!config_set_option(cfg, "captive-join-fanout:", "yes"));
+	unit_assert(config_set_option(cfg, "captive-join-fanout:", "no"));
+	unit_assert(!config_set_option(cfg, "captive-join:", "yes"));
+	unit_assert(cfg->captive_join == CFG_CAPTIVE_JOIN_NO);
+	/* names: a host name, no wildcard, no repeat, at most 32 */
+	unit_assert(!config_set_option(cfg, "captive-join-names:", "*.example.com"));
+	unit_assert(!config_set_option(cfg, "captive-join-names:", ""));
+	/* the root is no probe name: it would let every question for it in
+	 * (the root NS and DNSKEY lookups of a resolver) */
+	unit_assert(!config_set_option(cfg, "captive-join-names:", "."));
+	unit_assert(cfg->captive_join_names == NULL);
+	unit_assert(config_set_option(cfg, "captive-join-names:", "Probe.Example.com"));
+	unit_assert(config_set_option(cfg, "captive-join-names:", "probe.example.com."));
+	unit_assert(config_set_option(cfg, "captive-join-names:", "other.example.com"));
+	unit_assert(config_get_option_collate(cfg, "captive-join-names", &ve) == 0);
+	unit_assert(ve && strstr(ve, "Probe.Example.com") != NULL &&
+		strstr(ve, "other.example.com") != NULL &&
+		strstr(ve, "probe.example.com.") == NULL);
+	free(ve);
+	for(i=0; i<40; i++) {
+		char nm[64];
+		snprintf(nm, sizeof(nm), "n%d.example.com", i);
+		if(i < 30)
+			unit_assert(config_set_option(cfg, "captive-join-names:", nm));
+		else	unit_assert(!config_set_option(cfg, "captive-join-names:", nm));
+	}
+	config_delete(cfg);
+
+	/* the built-in names: given none, the seven connectivity check hosts */
+	cfg = config_create();
+	captive_join_builtin_names(&num);
+	unit_assert(num == 7);
+	captive_join_configure(c, cfg);
+	unit_assert(c->join_num_names == 7);
+	unit_assert(!captive_join_is_real(c));
+	unit_assert(c->join_hold_ms == 3000 && c->join_serve);
+	for(i=0; i<num; i++) {
+		l = join_wire(captive_join_builtin_names(&num)[i], w);
+		unit_assert(captive_join_allows(c, w, l));
+	}
+	/* exact, case-insensitive, trailing dot is the same name */
+	l = join_wire("CAPTIVE.Apple.COM", w);
+	unit_assert(captive_join_allows(c, w, l));
+	l = join_wire("captive.apple.com.", w);
+	unit_assert(captive_join_allows(c, w, l));
+	/* no suffix, no prefix, no parent */
+	l = join_wire("x.captive.apple.com", w);
+	unit_assert(!captive_join_allows(c, w, l));
+	l = join_wire("apple.com", w);
+	unit_assert(!captive_join_allows(c, w, l));
+	l = join_wire("com", w);
+	unit_assert(!captive_join_allows(c, w, l));
+	l = join_wire(".", w);
+	unit_assert(!captive_join_allows(c, w, l));
+	l = join_wire("captive.apple.com.example.org", w);
+	unit_assert(!captive_join_allows(c, w, l));
+	l = join_wire("xcaptive.apple.com", w);
+	unit_assert(!captive_join_allows(c, w, l));
+	config_delete(cfg);
+
+	/* configured names replace the built-in ones */
+	cfg = config_create();
+	unit_assert(config_set_option(cfg, "captive-join-names:", "Probe.example.com"));
+	unit_assert(config_set_option(cfg, "captive-join-cached:", "hold"));
+	unit_assert(config_set_option(cfg, "captive-join-hold:", "7"));
+	cfg->captive_join = CFG_CAPTIVE_JOIN_YES;
+	captive_join_configure(c, cfg);
+	unit_assert(c->join_num_names == 1 && captive_join_is_real(c));
+	unit_assert(c->join_hold_ms == 7000 && !c->join_serve);
+	l = join_wire("probe.example.com", w);
+	unit_assert(captive_join_allows(c, w, l));
+	l = join_wire("captive.apple.com", w);
+	unit_assert(!captive_join_allows(c, w, l));
+	/* a CNAME target is not allowed unless follow-cname is on */
+	l = join_wire("cdn.example.net", w);
+	captive_join_derive(c, w, l);
+	unit_assert(!captive_join_allows(c, w, l));
+	cfg->captive_join_follow_cname = 1;
+	captive_join_configure(c, cfg);
+	{
+		struct captive_args a;
+		memset(&a, 0, sizeof(a));
+		a.num = 1;
+		a.addrlen[0] = (socklen_t)sizeof(struct sockaddr_in);
+		((struct sockaddr_in*)&a.addr[0])->sin_family = AF_INET;
+		captive_join_derive(c, w, l);
+		/* no window: no derived name */
+		unit_assert(!captive_join_allows(c, w, l));
+		captive_join_enter(c, &a, 1000, 0);
+		captive_join_derive(c, w, l);
+		unit_assert(captive_join_allows(c, w, l));
+		/* at most 8, each once */
+		for(i=0; i<12; i++) {
+			char nm[64];
+			uint8_t w2[256];
+			size_t l2;
+			snprintf(nm, sizeof(nm), "d%d.example.net", i);
+			l2 = join_wire(nm, w2);
+			captive_join_derive(c, w2, l2);
+			captive_join_derive(c, w2, l2);
+		}
+		unit_assert(c->join_num_derived == CAPTIVE_JOIN_DERIVED_MAX);
+		/* the next window starts clean */
+		captive_join_enter(c, &a, 1001, 0);
+		unit_assert(c->join_num_derived == 0);
+		unit_assert(!captive_join_allows(c, w, l));
+	}
+	config_delete(cfg);
+	captive_delete(c);
+}
+
+/** the state machine of the join window, with an injected clock */
+static void
+join_machine_test(void)
+{
+	struct captive* c = captive_create();
+	struct config_file* cfg = config_create();
+	struct captive_args a;
+	struct captive_window_end e;
+	time_t now = 100000;
+	unsigned int g0, g1, g2, gg, seq, seq2;
+	int sh = -1, mode = -1;
+	char buf[1024];
+	unit_show_feature("captive join window state machine");
+	unit_assert(c && cfg);
+	captive_set_clock(&join_test_clock);
+	join_test_ms = 5000;
+	cfg->captive_join = CFG_CAPTIVE_JOIN_YES;
+	captive_join_configure(c, cfg);
+	memset(&a, 0, sizeof(a));
+	unit_assert(parse("60 192.0.2.1 if=lo0", &a) == captive_cmd_set ||
+		parse("60 192.0.2.1", &a) == captive_cmd_set);
+	a.secs = 0;
+
+	/* nothing is open: the gate does nothing, no lock needed */
+	unit_assert(c->window_hint == 0);
+	unit_assert(join_gate_kind(c, "captive.apple.com", now, &sh) == cgk_none);
+	unit_assert(join_gate_kind(c, "example.com", now, &sh) == cgk_none);
+	unit_assert(captive_join_consistent(c));
+	unit_assert(!captive_join_unknown(c));
+	captive_join_status(c, now, buf, sizeof(buf));
+	unit_assert(strcmp(buf, "detect: off") == 0);
+	unit_assert(!captive_active(c, now, &g0));
+	unit_assert(captive_join_next_ms(c) == -1);
+	/* events with no window do nothing */
+	unit_assert(!captive_join_end(c, now, 0, cje_open, NULL));
+	unit_assert(!captive_join_to_cafe(c, now, 0, NULL));
+	unit_assert(!captive_join_expire(c, now, NULL, NULL));
+
+	/* a real window: on, a new generation, mode join */
+	seq = captive_join_enter(c, &a, now, 0);
+	unit_assert(seq == 1);
+	unit_assert(captive_active(c, now, &g1) && g1 != g0);
+	unit_assert(captive_current(c, now, &gg, &mode) && mode == captive_mode_join);
+	unit_assert(gg == g1);
+	unit_assert(captive_join_consistent(c));
+	unit_assert(c->window_hint == 1);
+	unit_assert(captive_join_next_ms(c) == 3000);
+	unit_assert(join_gate_kind(c, "captive.apple.com", now, &sh) == cgk_probe);
+	unit_assert(sh == 0);
+	/* serve: another name is checked against the cache by the worker */
+	unit_assert(join_gate_kind(c, "example.com", now, &sh) == cgk_serve);
+	captive_join_note(c, cjn_held);
+	captive_join_note(c, cjn_probe);
+	captive_join_note(c, cjn_served);
+	captive_join_status(c, now, buf, sizeof(buf));
+	unit_assert(strstr(buf, "detect: join, waiting\n") == buf);
+	unit_assert(strstr(buf, "join 3.0 s left") != NULL);
+	unit_assert(strstr(buf, "1 held, 1 probe names, 1 cached") != NULL);
+	/* the hold time is not over at 2999 ms, over at 3000 */
+	join_test_ms = 5000 + 2999;
+	unit_assert(!captive_join_expire(c, now, NULL, NULL));
+	unit_assert(captive_join_next_ms(c) == 1);
+	join_test_ms = 5000 + 3000;
+	unit_assert(captive_join_expire(c, now, &e, &sh));
+	unit_assert(sh == 0 && e.valid && e.why == cje_timeout && e.ms == 3000);
+	unit_assert(e.held == 1 && e.answered == 1 && e.served == 1);
+	/* fail closed: normal again, unknown, the generation is a new one */
+	unit_assert(!captive_active(c, now, NULL));
+	unit_assert(captive_join_unknown(c));
+	unit_assert(captive_join_consistent(c));
+	unit_assert(join_gate_kind(c, "example.com", now, NULL) == cgk_none);
+	captive_join_status(c, now, buf, sizeof(buf));
+	unit_assert(strstr(buf, "detect: on, unknown") == buf);
+	unit_assert(strstr(buf, "timeout, unknown") != NULL);
+	unit_assert(c->join_count[CAPTIVE_JC_TIMEOUT] == 1);
+	unit_assert(c->join_count[CAPTIVE_JC_JOINS] == 1);
+	unit_assert(c->join_count[CAPTIVE_JC_HELD] == 1);
+	unit_assert(c->join_count[CAPTIVE_JC_PROBE_ANSWERED] == 1);
+	/* a second end of the same window does nothing */
+	unit_assert(!captive_join_end(c, now, seq, cje_open, NULL));
+	unit_assert(!captive_join_expire(c, now, NULL, NULL));
+
+	/* the monotonic deadline: a wall clock step back does not lengthen it.
+	 * The hold time (3 s) and the slack (1 s) on the monotonic clock */
+	join_test_ms = 20000;
+	seq = captive_join_enter(c, &a, now, 0);
+	unit_assert(seq == 2 && !captive_join_unknown(c));
+	unit_assert(captive_active(c, now, &g2) && g2 != g1);
+	/* the wall clock stepped back an hour: still the deadline of the
+	 * monotonic clock ends the gate */
+	join_test_ms = 20000 + 3000 + CAPTIVE_JOIN_SLACK_MS - 1;
+	unit_assert(captive_active(c, now - 3600, NULL));
+	join_test_ms = 20000 + 3000 + CAPTIVE_JOIN_SLACK_MS;
+	unit_assert(!captive_active(c, now - 3600, NULL));
+	unit_assert(join_gate_kind(c, "example.com", now - 3600, NULL) == cgk_none);
+	/* and the wall clock stepped forward ends it too */
+	join_test_ms = 30000;
+	seq = captive_join_enter(c, &a, now, 0);
+	unit_assert(captive_active(c, now, NULL));
+	unit_assert(!captive_active(c, now + 3600, NULL));
+	unit_assert(join_gate_kind(c, "example.com", now + 3600, NULL) == cgk_none);
+	/* the window is over by the clock; the timer of worker 0 closes it */
+	unit_assert(captive_join_expire(c, now, NULL, NULL) == 0);
+	join_test_ms = 30000 + 3000;
+	unit_assert(captive_join_expire(c, now, NULL, NULL) == 1);
+
+	/* the open verdict: the window closes, normal, not unknown */
+	join_test_ms = 40000;
+	seq = captive_join_enter(c, &a, now, 0);
+	unit_assert(!captive_join_end(c, now, seq + 7, cje_open, NULL));
+	unit_assert(captive_join_end(c, now, seq, cje_doh, &e));
+	unit_assert(e.why == cje_open);
+	unit_assert(!captive_active(c, now, NULL) && !captive_join_unknown(c));
+	unit_assert(c->join_count[CAPTIVE_JC_OPEN] == 1);
+	unit_assert(captive_join_consistent(c));
+
+	/* a DoH answer while a page is required does not close it */
+	seq = captive_join_enter(c, &a, now, 1);
+	unit_assert(!captive_join_end(c, now, seq, cje_doh, NULL));
+	unit_assert(captive_active(c, now, NULL));
+	captive_join_status(c, now, buf, sizeof(buf));
+	unit_assert(strstr(buf, "detect: join, doh\n") == buf);
+	/* a page verdict of open does close it */
+	unit_assert(captive_join_end(c, now, seq, cje_open, NULL));
+	unit_assert(!captive_active(c, now, NULL));
+
+	/* login: cafe mode with the same generation, 60 s */
+	seq = captive_join_enter(c, &a, now, 0);
+	unit_assert(captive_active(c, now, &g1));
+	unit_assert(captive_join_to_cafe(c, now, seq, &e) && e.login);
+	unit_assert(captive_current(c, now, &gg, &mode));
+	unit_assert(mode == captive_mode_cafe && gg == g1);
+	unit_assert(captive_active(c, now + CAPTIVE_LOGIN_SECS - 1, NULL));
+	unit_assert(!captive_active(c, now + CAPTIVE_LOGIN_SECS, NULL));
+	unit_assert(captive_join_consistent(c));
+	unit_assert(c->join_count[CAPTIVE_JC_LOGIN] == 1);
+	unit_assert(join_gate_kind(c, "example.com", now, NULL) == cgk_none);
+	captive_join_status(c, now, buf, sizeof(buf));
+	unit_assert(strstr(buf, "login page, would enter cafe mode") != NULL);
+	/* the timer finds no window */
+	unit_assert(!captive_join_expire(c, now, NULL, NULL));
+	(void)captive_leave(c, now);
+
+	/* a hop: a new window replaces the open one, new generation, and the
+	 * window of the old one cannot be ended by its number */
+	seq = captive_join_enter(c, &a, now, 0);
+	unit_assert(captive_active(c, now, &g1));
+	seq2 = captive_join_enter(c, &a, now, 0);
+	unit_assert(seq2 == seq + 1);
+	unit_assert(captive_active(c, now, &g2) && g2 != g1);
+	unit_assert(!captive_join_end(c, now, seq, cje_open, NULL));
+	unit_assert(captive_active(c, now, NULL));
+	unit_assert(captive_join_end(c, now, seq2, cje_link_lost, &e));
+	unit_assert(e.why == cje_link_lost);
+	unit_assert(!captive_join_unknown(c));
+	/* a command during a window makes it cafe mode */
+	seq = captive_join_enter(c, &a, now, 0);
+	unit_assert(parse("60 192.0.2.9", &a) == captive_cmd_set);
+	(void)captive_set(c, &a, now);
+	unit_assert(captive_current(c, now, NULL, &mode) &&
+		mode == captive_mode_cafe);
+	unit_assert(!captive_join_end(c, now, seq, cje_open, NULL));
+	unit_assert(captive_join_consistent(c));
+	/* off ends it all */
+	unit_assert(captive_leave(c, now) == 1);
+	unit_assert(!captive_active(c, now, NULL));
+	unit_assert(captive_join_consistent(c));
+	seq = captive_join_enter(c, &a, now, 0);
+	unit_assert(captive_leave(c, now) == 1);
+	unit_assert(!captive_active(c, now, NULL) && c->window.open == 0);
+	unit_assert(captive_join_consistent(c));
+
+	captive_set_clock(NULL);
+	config_delete(cfg);
+	captive_delete(c);
+}
+
+/** a hold time that is not the default: the deadline, the timer, the words,
+ * the time left for a retry of the join probe, and the hint that a window
+ * is open (which the reply path of a client reads instead of taking the
+ * lock) */
+static void
+join_hold_test(void)
+{
+	struct captive* c = captive_create();
+	struct config_file* cfg = config_create();
+	struct captive_args a;
+	struct captive_window_end e;
+	time_t now = 100000;
+	unsigned int seq;
+	char buf[1024];
+	unit_show_feature("captive join window hold time");
+	unit_assert(c && cfg);
+	captive_set_clock(&join_test_clock);
+	join_test_ms = 5000;
+	unit_assert(config_set_option(cfg, "captive-join-hold:", "7"));
+	cfg->captive_join = CFG_CAPTIVE_JOIN_YES;
+	captive_join_configure(c, cfg);
+	unit_assert(c->join_hold_ms == 7000);
+	memset(&a, 0, sizeof(a));
+	unit_assert(parse("60 192.0.2.1", &a) == captive_cmd_set);
+	a.secs = 0;
+	/* no window, no hint: the reply path of a client takes no lock */
+	unit_assert(CAPTIVE_JOIN_WINDOW_HINT(c) == 0);
+	unit_assert(captive_join_seq_left_ms(c, 1) == -1);
+
+	seq = captive_join_enter(c, &a, now, 0);
+	unit_assert(CAPTIVE_JOIN_WINDOW_HINT(c) == 1);
+	unit_assert(captive_join_next_ms(c) == 7000);
+	unit_assert(captive_join_seq_left_ms(c, seq) == 7000);
+	unit_assert(captive_join_seq_left_ms(c, seq + 1) == -1);
+	/* the wall clock end is the hold time and a second, rounded up */
+	unit_assert(captive_active(c, now + 7, NULL));
+	unit_assert(!captive_active(c, now + 8, NULL));
+	captive_join_status(c, now, buf, sizeof(buf));
+	unit_assert(strstr(buf, "join 7.0 s left") != NULL);
+	join_test_ms = 5000 + 6000;
+	unit_assert(!captive_join_expire(c, now, NULL, NULL));
+	captive_join_status(c, now, buf, sizeof(buf));
+	unit_assert(strstr(buf, "join 1.0 s left") != NULL);
+	unit_assert(captive_join_seq_left_ms(c, seq) == 1000);
+	/* the gate holds until the hold time is over, not for 3 s */
+	unit_assert(join_gate_kind(c, "example.com", now, NULL) == cgk_serve);
+	join_test_ms = 5000 + 6999;
+	unit_assert(!captive_join_expire(c, now, NULL, NULL));
+	unit_assert(captive_active(c, now, NULL));
+	join_test_ms = 5000 + 7000;
+	unit_assert(captive_join_expire(c, now, &e, NULL));
+	unit_assert(e.why == cje_timeout && e.ms == 7000);
+	unit_assert(CAPTIVE_JOIN_WINDOW_HINT(c) == 0);
+	unit_assert(captive_join_seq_left_ms(c, seq) == -1);
+	/* the monotonic deadline is the hold time and a second */
+	join_test_ms = 20000;
+	seq = captive_join_enter(c, &a, now, 0);
+	join_test_ms = 20000 + 7000 + CAPTIVE_JOIN_SLACK_MS - 1;
+	unit_assert(captive_active(c, now, NULL));
+	join_test_ms = 20000 + 7000 + CAPTIVE_JOIN_SLACK_MS;
+	unit_assert(!captive_active(c, now, NULL));
+	/* the hint stays set until the window is closed, and then clears */
+	unit_assert(CAPTIVE_JOIN_WINDOW_HINT(c) == 1);
+	unit_assert(captive_join_expire(c, now, NULL, NULL));
+	unit_assert(CAPTIVE_JOIN_WINDOW_HINT(c) == 0);
+	unit_assert(captive_join_consistent(c));
+
+	/* a shadow window has the hold time too */
+	join_test_ms = 40000;
+	cfg->captive_join = CFG_CAPTIVE_JOIN_LOGONLY;
+	captive_join_configure(c, cfg);
+	seq = captive_join_shadow_open(c, "en0", "192.0.2.1", 0);
+	unit_assert(CAPTIVE_JOIN_WINDOW_HINT(c) == 1);
+	unit_assert(captive_join_seq_left_ms(c, seq) == 7000);
+	join_test_ms = 40000 + 6999;
+	unit_assert(join_gate_kind(c, "example.com", now, NULL) == cgk_serve);
+	join_test_ms = 40000 + 7000;
+	unit_assert(join_gate_kind(c, "example.com", now, NULL) == cgk_none);
+	unit_assert(captive_join_expire(c, now, &e, NULL) && e.shadow);
+	unit_assert(CAPTIVE_JOIN_WINDOW_HINT(c) == 0);
+	unit_assert(!captive_active(c, now, NULL));
+	captive_set_clock(NULL);
+	config_delete(cfg);
+	captive_delete(c);
+}
+
+/** the state whose window hint the clock below reads, or NULL */
+static struct captive* join_hint_state;
+/** how often that clock read the hint as clear */
+static int join_hint_clear;
+
+/** a clock that reads the window hint as another thread's gate does, with
+ * no lock (it runs under the lock of the state, so it may read the hint and
+ * nothing else). The state asks the clock when it closes a window and again
+ * when it starts the next one: the second read falls between the close of a
+ * replaced window and the opening of its successor */
+static long long
+join_hint_clock(void)
+{
+	if(join_hint_state && !CAPTIVE_JOIN_WINDOW_HINT(join_hint_state))
+		join_hint_clear++;
+	return join_test_ms;
+}
+
+/** the window hint stays set while a window is replaced by the next: a
+ * gate on another thread that reads it in that moment must not take the
+ * new network for one with no window */
+static void
+join_hint_test(void)
+{
+	struct captive* c = captive_create();
+	struct config_file* cfg = config_create();
+	struct captive_args a;
+	time_t now = 100000;
+	unsigned int seq;
+	unit_show_feature("captive join window hint over a replaced window");
+	unit_assert(c && cfg);
+	captive_set_clock(&join_hint_clock);
+	join_test_ms = 5000;
+	join_hint_state = c;
+	cfg->captive_join = CFG_CAPTIVE_JOIN_YES;
+	captive_join_configure(c, cfg);
+	memset(&a, 0, sizeof(a));
+	unit_assert(parse("60 192.0.2.1", &a) == captive_cmd_set);
+	a.secs = 0;
+
+	/* the clock does read in that moment: the first window opens from
+	 * none, and the hint is clear when its start time is taken */
+	join_hint_clear = 0;
+	seq = captive_join_enter(c, &a, now, 0);
+	unit_assert(seq != 0 && join_hint_clear == 1);
+	unit_assert(CAPTIVE_JOIN_WINDOW_HINT(c) == 1);
+	/* a real window replaces a real one: never clear */
+	join_hint_clear = 0;
+	unit_assert(captive_join_enter(c, &a, now, 0) == seq + 1);
+	unit_assert(join_hint_clear == 0);
+	unit_assert(CAPTIVE_JOIN_WINDOW_HINT(c) == 1);
+	unit_assert(c->last_end.why == cje_replaced && !c->last_end.shadow);
+	unit_assert(captive_join_consistent(c));
+	/* an end that is no replace clears it */
+	join_hint_state = NULL;
+	unit_assert(captive_join_end(c, now, 0, cje_open, NULL));
+	unit_assert(CAPTIVE_JOIN_WINDOW_HINT(c) == 0);
+	unit_assert(captive_join_consistent(c));
+
+	/* a shadow window replaces a shadow one */
+	cfg->captive_join = CFG_CAPTIVE_JOIN_LOGONLY;
+	captive_join_configure(c, cfg);
+	seq = captive_join_shadow_open(c, "en0", "192.0.2.1", 0);
+	unit_assert(seq != 0 && CAPTIVE_JOIN_WINDOW_HINT(c) == 1);
+	join_hint_state = c;
+	join_hint_clear = 0;
+	unit_assert(captive_join_shadow_open(c, "en1", "192.0.2.2", 0) ==
+		seq + 1);
+	unit_assert(join_hint_clear == 0);
+	unit_assert(CAPTIVE_JOIN_WINDOW_HINT(c) == 1);
+	unit_assert(c->last_end.why == cje_replaced && c->last_end.shadow);
+	unit_assert(captive_join_consistent(c));
+	/* a real window replaces a shadow one */
+	cfg->captive_join = CFG_CAPTIVE_JOIN_YES;
+	captive_join_configure(c, cfg);
+	join_hint_clear = 0;
+	unit_assert(captive_join_enter(c, &a, now, 0) == seq + 2);
+	unit_assert(join_hint_clear == 0);
+	unit_assert(CAPTIVE_JOIN_WINDOW_HINT(c) == 1);
+	unit_assert(!c->window.shadow && captive_join_consistent(c));
+	/* the ends that are no replace clear it: the hold time, a login
+	 * verdict, a command that sets cafe mode, captive off */
+	join_hint_state = NULL;
+	join_test_ms += 3000;
+	unit_assert(captive_join_expire(c, now, NULL, NULL));
+	unit_assert(CAPTIVE_JOIN_WINDOW_HINT(c) == 0);
+	seq = captive_join_enter(c, &a, now, 0);
+	unit_assert(captive_join_to_cafe(c, now, seq, NULL));
+	unit_assert(CAPTIVE_JOIN_WINDOW_HINT(c) == 0);
+	(void)captive_leave(c, now);
+	(void)captive_join_enter(c, &a, now, 0);
+	a.secs = 60;
+	(void)captive_set(c, &a, now);
+	unit_assert(CAPTIVE_JOIN_WINDOW_HINT(c) == 0);
+	a.secs = 0;
+	(void)captive_join_enter(c, &a, now, 0);
+	unit_assert(CAPTIVE_JOIN_WINDOW_HINT(c) == 1);
+	(void)captive_leave(c, now);
+	unit_assert(CAPTIVE_JOIN_WINDOW_HINT(c) == 0);
+	unit_assert(captive_join_consistent(c));
+	captive_set_clock(NULL);
+	config_delete(cfg);
+	captive_delete(c);
+}
+
+/** the network number (J7) and rule J8: what the worker
+ * reads to close the idle connections, and what a link that goes away
+ * forgets */
+static void
+join_leave_test(void)
+{
+	struct captive* c = captive_create();
+	struct config_file* cfg = config_create();
+	struct captive_args a;
+	time_t now = 100000;
+	unsigned int n0, seq;
+	char buf[1024];
+	unit_show_feature("captive join window network number and link loss");
+	unit_assert(c && cfg);
+	captive_set_clock(&join_test_clock);
+	join_test_ms = 5000;
+	cfg->captive_join = CFG_CAPTIVE_JOIN_YES;
+	captive_join_configure(c, cfg);
+	memset(&a, 0, sizeof(a));
+	unit_assert(parse("60 192.0.2.1 if=lo0", &a) == captive_cmd_set ||
+		parse("60 192.0.2.1", &a) == captive_cmd_set);
+	snprintf(a.ifname, sizeof(a.ifname), "lo0");
+	a.secs = 0;
+	n0 = captive_net_gen(c);
+	/* a real window is a new network; a shadow one is not */
+	seq = captive_join_enter(c, &a, now, 0);
+	unit_assert(seq != 0 && captive_net_gen(c) == n0 + 1);
+	unit_assert(captive_join_end(c, now, seq, cje_open, NULL));
+	unit_assert(captive_net_gen(c) == n0 + 1);
+	cfg->captive_join = CFG_CAPTIVE_JOIN_LOGONLY;
+	captive_join_configure(c, cfg);
+	seq = captive_join_shadow_open(c, "lo0", "192.0.2.1", 0);
+	unit_assert(seq != 0 && captive_net_gen(c) == n0 + 1);
+	unit_assert(captive_join_end(c, now, seq, cje_open, NULL));
+	cfg->captive_join = CFG_CAPTIVE_JOIN_YES;
+	captive_join_configure(c, cfg);
+
+	/* no verdict: unknown. A link of another interface does not forget
+	 * it, the one of its own interface does, a tunnel (NULL) does */
+	seq = captive_join_enter(c, &a, now, 0);
+	unit_assert(captive_net_gen(c) == n0 + 2);
+	unit_assert(captive_join_end(c, now, seq, cje_timeout, NULL));
+	unit_assert(captive_join_unknown(c));
+	unit_assert(!captive_join_forget(c, now, "en7"));
+	unit_assert(captive_join_unknown(c));
+	unit_assert(!captive_join_forget(c, now, "lo0"));
+	unit_assert(!captive_join_unknown(c));
+	captive_join_status(c, now, buf, sizeof(buf));
+	unit_assert(strstr(buf, "detect: off") == buf);
+	seq = captive_join_enter(c, &a, now, 0);
+	unit_assert(captive_join_end(c, now, seq, cje_timeout, NULL));
+	unit_assert(captive_join_unknown(c));
+	unit_assert(!captive_join_forget(c, now, NULL));
+	unit_assert(!captive_join_unknown(c));
+
+	/* a login verdict is cafe mode with no window: the link of its
+	 * interface, or a tunnel, says to end it; another interface does not */
+	seq = captive_join_enter(c, &a, now, 0);
+	unit_assert(captive_join_to_cafe(c, now, seq, NULL));
+	unit_assert(captive_active(c, now, NULL));
+	unit_assert(!captive_join_forget(c, now, "en7"));
+	unit_assert(captive_join_forget(c, now, "lo0"));
+	unit_assert(captive_join_forget(c, now, NULL));
+	/* an open window is the caller's to end first; the join mode itself
+	 * is not cafe mode */
+	seq = captive_join_enter(c, &a, now, 0);
+	unit_assert(!captive_join_forget(c, now, "lo0"));
+	unit_assert(captive_join_consistent(c));
+	/* after the lease ran out cafe mode is no longer on */
+	unit_assert(captive_join_to_cafe(c, now, seq, NULL));
+	unit_assert(!captive_join_forget(c, now + CAPTIVE_LOGIN_SECS + 1,
+		"lo0"));
+	/* cafe mode set by a command (by hand, or by a guard) is not ended
+	 * by an edge, nor is one that a shadow window left; a login verdict
+	 * that came after it is ended, and a command after that is not */
+	{
+		struct captive_args b;
+		memset(&b, 0, sizeof(b));
+		b.secs = 600;
+		b.ifindex = a.ifindex;
+		snprintf(b.ifname, sizeof(b.ifname), "lo0");
+		unit_assert(captive_args_add_server(&b, "192.0.2.53"));
+		(void)captive_set(c, &b, now);
+		unit_assert(captive_active(c, now, NULL));
+		unit_assert(!captive_join_forget(c, now, "lo0"));
+		unit_assert(!captive_join_forget(c, now, NULL));
+		unit_assert(captive_active(c, now, NULL));
+		seq = captive_join_enter(c, &a, now, 0);
+		unit_assert(captive_join_to_cafe(c, now, seq, NULL));
+		unit_assert(captive_join_forget(c, now, "lo0"));
+		(void)captive_set(c, &b, now);
+		unit_assert(!captive_join_forget(c, now, "lo0"));
+		unit_assert(captive_active(c, now, NULL));
+		(void)captive_leave(c, now);
+		cfg->captive_join = CFG_CAPTIVE_JOIN_LOGONLY;
+		captive_join_configure(c, cfg);
+		(void)captive_set(c, &b, now);
+		seq = captive_join_shadow_open(c, "lo0", "192.0.2.53", 0);
+		unit_assert(seq != 0);
+		unit_assert(captive_join_to_cafe(c, now, seq, NULL));
+		unit_assert(!captive_join_forget(c, now, "lo0"));
+		unit_assert(captive_active(c, now, NULL));
+		(void)captive_leave(c, now);
+	}
+	captive_set_clock(NULL);
+	config_delete(cfg);
+	captive_delete(c);
+}
+
+/** the shadow window: the same words, and nothing of the real state */
+static void
+join_shadow_test(void)
+{
+	struct captive* c = captive_create();
+	struct config_file* cfg = config_create();
+	struct captive_window_end e;
+	struct captive_args a;
+	time_t now = 100000;
+	unsigned int g0, g, seq;
+	int sh = 0;
+	char buf[1024];
+	unit_show_feature("captive join shadow window");
+	unit_assert(c && cfg);
+	captive_set_clock(&join_test_clock);
+	join_test_ms = 9000;
+	cfg->captive_join = CFG_CAPTIVE_JOIN_LOGONLY;
+	captive_join_configure(c, cfg);
+	unit_assert(!captive_join_is_real(c));
+	unit_assert(!captive_active(c, now, &g0));
+
+	seq = captive_join_shadow_open(c, "en0", "192.0.2.1", 0);
+	unit_assert(seq == 1);
+	/* the real state is as before: off, same generation, no scope */
+	unit_assert(!captive_active(c, now, &g));
+	unit_assert(g == g0);
+	unit_assert(c->on == 0 && c->mode == captive_mode_normal);
+	unit_assert(c->ifindex == 0 && c->num == 0 && c->until == 0);
+	unit_assert(captive_join_consistent(c));
+	/* the gate judges, and says it is a shadow */
+	unit_assert(join_gate_kind(c, "captive.apple.com", now, &sh) == cgk_probe);
+	unit_assert(sh == 1);
+	unit_assert(join_gate_kind(c, "example.com", now, &sh) == cgk_serve);
+	unit_assert(sh == 1);
+	captive_join_note(c, cjn_held);
+	captive_join_status(c, now, buf, sizeof(buf));
+	unit_assert(strstr(buf, "detect: join, waiting\n") == buf);
+	unit_assert(strstr(buf, "(log-only, nothing is held)") != NULL);
+	unit_assert(strstr(buf, "interface en0") != NULL);
+	unit_assert(strstr(buf, "servers 192.0.2.1") != NULL);
+	/* a shadow window has no monotonic gate deadline: it is judged by its
+	 * hold time and never shuts anything */
+	join_test_ms = 9000 + 3000;
+	unit_assert(join_gate_kind(c, "example.com", now, NULL) == cgk_none);
+	unit_assert(captive_join_expire(c, now, &e, &sh) && sh == 1);
+	unit_assert(e.shadow && e.why == cje_timeout);
+	unit_assert(!captive_active(c, now, &g) && g == g0);
+	/* fail closed is a word of the real window: a shadow is not unknown */
+	unit_assert(!captive_join_unknown(c));
+	unit_assert(c->join_count[CAPTIVE_JC_TIMEOUT] == 1);
+	unit_assert(captive_join_consistent(c));
+	captive_join_status(c, now, buf, sizeof(buf));
+	unit_assert(strstr(buf, "detect: off") == buf);
+	unit_assert(strstr(buf, "join: last window (log-only) ended: timeout") != NULL);
+
+	/* login in a shadow: only the words */
+	seq = captive_join_shadow_open(c, "en0", "192.0.2.1", 0);
+	unit_assert(captive_join_to_cafe(c, now, seq, &e) && e.login && e.shadow);
+	unit_assert(!captive_active(c, now, &g) && g == g0);
+	unit_assert(c->mode == captive_mode_normal);
+	/* open */
+	seq = captive_join_shadow_open(c, "en0", "192.0.2.1", 0);
+	unit_assert(captive_join_end(c, now, seq, cje_doh, &e) && e.shadow);
+	unit_assert(!captive_active(c, now, &g) && g == g0);
+	/* a shadow replaces a shadow, and a real window is not replaced */
+	seq = captive_join_shadow_open(c, "en0", "192.0.2.1", 0);
+	unit_assert(captive_join_shadow_open(c, "en1", "192.0.2.2", 0) == seq+1);
+	unit_assert(captive_join_end(c, now, 0, cje_off, NULL));
+	memset(&a, 0, sizeof(a));
+	unit_assert(parse("60 192.0.2.1", &a) == captive_cmd_set);
+	/* cafe mode by a command ends a shadow window, as it ends a real one:
+	 * the join probe of the shadow asks the normal upstreams, and in cafe
+	 * mode nothing is sent to them */
+	seq = captive_join_shadow_open(c, "en0", "192.0.2.1", 0);
+	unit_assert(seq != 0 && captive_join_seq_left_ms(c, seq) >= 0);
+	unit_assert(captive_set(c, &a, now) == captive_entered);
+	unit_assert(!c->window.open && CAPTIVE_JOIN_WINDOW_HINT(c) == 0);
+	unit_assert(captive_join_seq_left_ms(c, seq) == -1);
+	unit_assert(captive_join_next_ms(c) == -1);
+	unit_assert(c->last_end.shadow && c->last_end.why == cje_off);
+	unit_assert(captive_active(c, now, NULL));
+	unit_assert(c->mode == captive_mode_cafe);
+	unit_assert(captive_join_consistent(c));
+	captive_join_status(c, now, buf, sizeof(buf));
+	unit_assert(strstr(buf, "join: last window (log-only) ended: off")
+		!= NULL);
+	unit_assert(captive_leave(c, now));
+	a.secs = 0;
+	seq = captive_join_enter(c, &a, now, 0);
+	unit_assert(captive_join_shadow_open(c, "en1", "192.0.2.2", 0) == 0);
+	unit_assert(c->window.seq == seq && !c->window.shadow);
+	unit_assert(captive_join_consistent(c));
+	/* the number is a separate count of both kinds */
+	unit_assert(c->join_seq >= 5);
+	captive_set_clock(NULL);
+	config_delete(cfg);
+	captive_delete(c);
+}
+
+/** the pieces of the join window */
+static void
+join_test(void)
+{
+	join_options_test();
+	join_machine_test();
+	join_hold_test();
+	join_hint_test();
+	join_leave_test();
+	join_shadow_test();
+}
+
 /** the join trigger */
 static void
 trigger_test(void)
@@ -2594,4 +3363,5 @@ captive_test(void)
 	scope_test();
 	bind_test();
 	trigger_test();
+	join_test();
 }

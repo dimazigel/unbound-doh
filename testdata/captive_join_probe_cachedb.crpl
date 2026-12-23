@@ -1,0 +1,82 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	outbound-msg-retry: 1
+	module-config: "cachedb iterator"
+cachedb:
+	backend: "testframe"
+	secret-seed: "testvalue"
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: with the cachedb module the answer of the join probe does not replace the one that the external cache has for the name
+RANGE_BEGIN 0 10
+	ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 3600 IN A 203.0.113.1
+ENTRY_END
+RANGE_END
+RANGE_BEGIN 20 30
+	ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 60 IN A 203.0.113.2
+ENTRY_END
+RANGE_END
+STEP 1 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 2 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 3600 IN A 203.0.113.1
+ENTRY_END
+; only the external cache has it now
+STEP 3 FLUSH_MESSAGE probe.example.com. A IN
+STEP 20 JOIN @LOOPBACK@ 192.0.2.53
+STEP 21 TRAFFIC
+STEP 22 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: open
+STEP 40 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 41 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 3600 IN A 203.0.113.1
+ENTRY_END
+STEP 42 CHECK_NO_OUT_QUERY
+SCENARIO_END

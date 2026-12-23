@@ -968,6 +968,12 @@ morechecks(struct config_file* cfg)
 	if(cfg->num_threads <= 0 || cfg->num_threads > 10000)
 		fatal_exit("num_threads value weird");
 #ifdef THREADS_DISABLED
+	if(cfg->captive_join != CFG_CAPTIVE_JOIN_NO && cfg->num_threads > 1)
+		fatal_exit("captive-join needs threads: the state of "
+			"the join window is one for all workers, and with "
+			"num-threads: %d the workers run as processes (as "
+			"unbound-control captive, which is refused then)",
+			cfg->num_threads);
 	if(cfg->cache_refresh && cfg->num_threads > 1)
 		fprintf(stderr, "unbound-checkconf: warning: cache-refresh: "
 			"yes without thread support: only the queries of the "

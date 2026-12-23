@@ -1,0 +1,145 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: no
+	captive-join-names: probe.example.com
+	captive-join-names: probe2.example.com
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test captive-join: no is the baseline of the log-only replay: the same questions, no window, no probe, no counters (a name goes to the upstream and is answered; a probe name too; a cached one too)
+STEP 1 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		cached.example.com IN A
+ENTRY_END
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		cached.example.com IN A
+ENTRY_END
+STEP 3 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		cached.example.com IN A
+	SECTION ANSWER
+		cached.example.com. 3600 IN A 203.0.113.30
+ENTRY_END
+STEP 4 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		cached.example.com IN A
+	SECTION ANSWER
+		cached.example.com. 3600 IN A 203.0.113.30
+ENTRY_END
+STEP 5 JOIN @LOOPBACK@ 192.0.2.53
+STEP 6 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example.com IN A
+ENTRY_END
+STEP 7 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		www.example.com IN A
+ENTRY_END
+STEP 8 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.com IN A
+	SECTION ANSWER
+		www.example.com. 60 IN A 203.0.113.20
+ENTRY_END
+STEP 9 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.com IN A
+	SECTION ANSWER
+		www.example.com. 60 IN A 203.0.113.20
+ENTRY_END
+STEP 10 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		probe2.example.com IN A
+ENTRY_END
+STEP 11 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe2.example.com IN A
+ENTRY_END
+STEP 12 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe2.example.com IN A
+	SECTION ANSWER
+		probe2.example.com. 60 IN A 203.0.113.9
+ENTRY_END
+STEP 13 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe2.example.com IN A
+	SECTION ANSWER
+		probe2.example.com. 60 IN A 203.0.113.9
+ENTRY_END
+STEP 14 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		cached.example.com IN A
+ENTRY_END
+STEP 15 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		cached.example.com IN A
+	SECTION ANSWER
+		cached.example.com. 3600 IN A 203.0.113.30
+ENTRY_END
+STEP 16 CHECK_NO_OUT_QUERY
+STEP 17 CHECK_CAPTIVE captive: off
+STEP 18 CHECK_CAPTIVE_WINDOW detect: off; joins 0 open 0 login 0 timeout 0 held 0 probe_answered 0 tunnel_skipped 0
+STEP 19 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example.com IN A
+ENTRY_END
+STEP 20 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.com IN A
+	SECTION ANSWER
+		www.example.com. 60 IN A 203.0.113.20
+ENTRY_END
+STEP 21 CHECK_NO_OUT_QUERY
+SCENARIO_END

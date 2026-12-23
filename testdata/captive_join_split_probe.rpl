@@ -1,0 +1,84 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.split.example.com
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+forward-zone:
+	name: "split.example.com"
+	forward-addr: 198.51.100.7
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: a client's question for a probe name under a split-DNS forward zone (not a name of the default upstream) is held with no reply, never a SERVFAIL; asked again after the window it is answered
+STEP 1 JOIN_REAL on
+STEP 2 JOIN @LOOPBACK@ 192.0.2.53
+; the join probe goes to the forwarder of the zone the name is under; its
+; NXDOMAIN is no verdict, the window stays open
+STEP 3 CHECK_OUT_QUERY ADDRESS 198.51.100.7
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.split.example.com IN A
+ENTRY_END
+STEP 4 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NXDOMAIN
+	SECTION QUESTION
+		probe.split.example.com IN A
+	SECTION AUTHORITY
+		example.com. 60 IN SOA ns.example.com. host.example.com. 1 3600 600 86400 60
+ENTRY_END
+; the client's question: the name is allowed, but the lookup is not one of
+; the default upstream, so it cannot go to the captive resolver: held
+STEP 5 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		probe.split.example.com IN AAAA
+ENTRY_END
+STEP 6 CHECK_NO_OUT_QUERY
+STEP 7 CHECK_CAPTIVE_WINDOW detect: join, waiting | interface @LOOPBACK@, join 3.0 s left, servers 192.0.2.53, 1 held, 1 probe names, 0 cached; joins 1 open 0 login 0 timeout 0 held 1 probe_answered 1 tunnel_skipped 0
+STEP 8 JOIN_VERDICT open
+STEP 9 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		probe.split.example.com IN AAAA
+ENTRY_END
+STEP 10 CHECK_OUT_QUERY ADDRESS 198.51.100.7
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.split.example.com IN AAAA
+ENTRY_END
+STEP 11 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.split.example.com IN AAAA
+	SECTION ANSWER
+		probe.split.example.com. 60 IN AAAA 2001:db8::7
+ENTRY_END
+; the first answer a client sees is this one: the held question got none
+STEP 12 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.split.example.com IN AAAA
+	SECTION ANSWER
+		probe.split.example.com. 60 IN AAAA 2001:db8::7
+ENTRY_END
+STEP 13 CHECK_NO_OUT_QUERY
+SCENARIO_END

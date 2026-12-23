@@ -1,0 +1,37 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: no
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	outbound-msg-retry: 1
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN The control of captive_join_logonly_infra: with captive-join: no the question to an upstream that is backed off in the infra cache gets a SERVFAIL and nothing is sent
+STEP 1 INFRA_RTT 198.51.100.1 . 120000
+STEP 2 INFRA_RTT 198.51.100.1 . -1
+STEP 3 INFRA_RTT 198.51.100.1 . -1
+STEP 4 INFRA_RTT 198.51.100.1 . -1
+STEP 5 INFRA_RTT 198.51.100.1 . -1
+STEP 6 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example.com IN A
+ENTRY_END
+STEP 7 CHECK_NO_OUT_QUERY
+STEP 8 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype rcode
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		www.example.com IN A
+ENTRY_END
+SCENARIO_END

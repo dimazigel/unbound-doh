@@ -118,7 +118,10 @@ ipsecmod_new(struct module_qstate* qstate, int id)
 		return 0;
 	/* Initialise it. */
 	memset(iq, 0, sizeof(*iq));
-	iq->enabled = qstate->env->cfg->ipsecmod_enabled;
+	/* Not for the join probe: it is not validated and stores nothing, no
+	 * key is looked up for it and the hook is not called. */
+	iq->enabled = qstate->env->cfg->ipsecmod_enabled &&
+		!qstate->join_probe;
 	iq->is_whitelisted = ipsecmod_domain_is_whitelisted(
 		(struct ipsecmod_env*)qstate->env->modinfo[id], qstate->qinfo.qname,
 		qstate->qinfo.qname_len, qstate->qinfo.qclass);

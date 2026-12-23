@@ -1,0 +1,67 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	outbound-msg-retry: 1
+forward-zone:
+	name: "example.com"
+	forward-addr: 198.51.100.1
+auth-zone:
+	name: "example.com"
+	for-upstream: yes
+	for-downstream: no
+	zonefile:
+TEMPFILE_NAME join_probe_authzone.zone
+TEMPFILE_CONTENTS join_probe_authzone.zone
+$ORIGIN example.com.
+@	3600 IN SOA ns.example.com. host.example.com. 1 3600 900 86400 3600
+@	3600 IN NS ns.example.com.
+ns	3600 IN A 203.0.113.53
+probe	3600 IN A 203.0.113.77
+TEMPFILE_END
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: an auth zone of the name of the forward zone does not answer the join probe: that would be a verdict with nothing sent; the forward zone's server is asked, and its answer is not stored: a client gets the data of the auth zone
+STEP 1 JOIN @LOOPBACK@ 192.0.2.53
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 3 CHECK_CAPTIVE_WINDOW detect: join, waiting
+STEP 4 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 60 IN A 203.0.113.5
+ENTRY_END
+STEP 5 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: open
+STEP 6 CHECK_NO_OUT_QUERY
+STEP 7 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 8 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 3600 IN A 203.0.113.77
+ENTRY_END
+STEP 9 CHECK_NO_OUT_QUERY
+SCENARIO_END

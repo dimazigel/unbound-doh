@@ -173,7 +173,7 @@ captive_join_decide(const struct captive_join_info* info)
 
 void
 captive_join_format(const struct captive_join_info* info,
-	enum captive_join_verdict v, char* buf, size_t len)
+	enum captive_join_verdict v, int hold_secs, char* buf, size_t len)
 {
 	static const char* const src[] = { "route", "poll", "command",
 		"resync" };
@@ -223,14 +223,13 @@ captive_join_format(const struct captive_join_info* info,
 	case cjv_open_no_servers:
 		snprintf(buf+n, len-n, "no servers: would open the join window "
 			"and hold everything but the probe names for %d s, "
-			"probe names from the cache only",
-			CAPTIVE_JOIN_HOLD_SECS);
+			"probe names from the cache only", hold_secs);
 		break;
 	case cjv_open:
 	default:
 		snprintf(buf+n, len-n, "would open the join window and hold "
 			"everything but the probe names for %d s",
-			CAPTIVE_JOIN_HOLD_SECS);
+			hold_secs);
 		break;
 	}
 }
@@ -530,9 +529,15 @@ captive_known_forget(struct captive_trigger* t, const char* ifname)
 	int i;
 	for(i=0; i<t->num_known; i++) {
 		if(strcmp(t->known[i].ifname, ifname) == 0) {
+			char name[CAPTIVE_IFNAME_MAX];
+			snprintf(name, sizeof(name), "%s", ifname);
 			memmove(&t->known[i], &t->known[i+1],
 				sizeof(t->known[0])*(size_t)(t->num_known-i-1));
 			t->num_known--;
+			/* the lease of the interface is gone: the join window
+			 * of that network, if one is open, ends */
+			if(t->leave_cb)
+				t->leave_cb(t->hook_arg, name);
 			return;
 		}
 	}
@@ -674,7 +679,10 @@ captive_join_edge(struct captive_trigger* t, struct captive_join_info* info)
 	captive_tcount(t, CAPTIVE_JC_EDGES, 1);
 	if(v == cjv_tunnel || v == cjv_secondary)
 		captive_tcount(t, CAPTIVE_JC_TUNNEL_SKIPPED, 1);
-	captive_join_format(info, v, buf, sizeof(buf));
+	/* the seconds of captive-join-hold, as the window will hold */
+	captive_join_format(info, v, t->captive ?
+		(int)((t->captive->join_hold_ms + 999) / 1000) :
+		CAPTIVE_JOIN_HOLD_SECS, buf, sizeof(buf));
 	verbose(VERB_OPS, "captive-join: join edge (log-only): %s", buf);
 	t->edges++;
 	t->last_read_ms = info->read_ms;
@@ -682,7 +690,20 @@ captive_join_edge(struct captive_trigger* t, struct captive_join_info* info)
 		info->lease.ifname[0]?info->lease.ifname:"unknown",
 		info->lease.addr[0]?info->lease.addr:"unknown",
 		captive_verdict_word(v));
+	if(t->edge_cb)
+		t->edge_cb(t->hook_arg, info, v);
 	return v;
+}
+
+void
+captive_trigger_set_hooks(struct captive_trigger* t,
+	void (*edge_cb)(void*, const struct captive_join_info*,
+	enum captive_join_verdict),
+	void (*leave_cb)(void*, const char*), void* arg)
+{
+	t->edge_cb = edge_cb;
+	t->leave_cb = leave_cb;
+	t->hook_arg = arg;
 }
 
 /** a read job: start one for the interface (restart it if there is one) */

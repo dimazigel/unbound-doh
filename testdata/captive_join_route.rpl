@@ -12,6 +12,20 @@ forward-zone:
 CONFIG_END
 
 SCENARIO_BEGIN Test that captive-join: log-only with the route trigger does try to open the routing socket and does create the timer (the positive control of captive_join_off)
+; the shadow window's join probe (a DoH lookup of the first probe name)
+; is answered at once, so that it is not a message that is still pending
+RANGE_BEGIN 0 100
+	ADDRESS 198.51.100.1
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+captive.apple.com. IN A
+SECTION ANSWER
+captive.apple.com. 30 IN A 192.0.2.99
+ENTRY_END
+RANGE_END
 
 ; Needs a system with a routing socket (USE_CAPTIVE_ROUTE); without one the
 ; trigger falls back to another mode and this replay does not apply.

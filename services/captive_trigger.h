@@ -104,8 +104,10 @@
  *            has a network store, else command.
  * NAMED, NOT BUILT: on Linux there is no rtnetlink trigger in this version,
  * so auto means command there; and a DHCP client hook is the command. The
- * join window itself, the worker gate, the join probe and the detector are
- * later steps (design-v3 rollout steps 3 to 7).
+ * detector (the test page) and the switch that turns the window on
+ * (captive-join: yes, refused by the parser for now) are not built; the
+ * join window itself, the worker gate and the join probe are (see
+ * services/captive.h), and run as a shadow with captive-join: log-only.
  *
  * The store read exists on macOS only (SCDynamicStore, plain reads, no run
  * loop, no root): State:/Network/Service/ID/{IPv4,DNS,DHCP} and
@@ -153,8 +155,8 @@
 #define SERVICES_CAPTIVE_TRIGGER_H
 #include "services/captive.h"
 
-/** the seconds the join window would hold, in the log line (a constant in
- * this version; the option comes with the window) */
+/** the seconds the join window would hold, in the log line of a trigger
+ * that has no shared state (a test); else captive-join-hold counts */
 #define CAPTIVE_JOIN_HOLD_SECS 3
 /** the most DNS servers of one lease that are read and logged */
 #define CAPTIVE_JOIN_MAX_SERVERS 8
@@ -322,7 +324,7 @@ int captive_lease_same(const struct captive_lease* a,
 /**
  * What the join window would do for this edge. A tunnel holding the default
  * route, or the default route leaving through another physical interface,
- * means no window (design-v3 2.7); a virtual default interface (ZeroTier
+ * means no window; a virtual default interface (ZeroTier
  * and the like) is no real path and does not stop it.
  * @param info: the edge.
  * @return the verdict.
@@ -334,11 +336,12 @@ enum captive_join_verdict captive_join_decide(
  * The text of the log line after "captive-join: join edge (log-only): ".
  * @param info: the edge.
  * @param v: the verdict.
+ * @param hold_secs: the seconds that the window holds (captive-join-hold).
  * @param buf: the buffer.
  * @param len: its size.
  */
 void captive_join_format(const struct captive_join_info* info,
-	enum captive_join_verdict v, char* buf, size_t len);
+	enum captive_join_verdict v, int hold_secs, char* buf, size_t len);
 
 /**
  * The poll interval now: the configured one while the network is changing
@@ -547,7 +550,30 @@ struct captive_trigger {
 	/** the read time (ms) the last edge logged: from the event to the
 	 * end of the last store read */
 	int last_read_ms;
+	/** the join window: called after each edge has been logged and
+	 * counted (the log line and the status line are the trigger's, and
+	 * as before); NULL in a test that has no window */
+	void (*edge_cb)(void* arg, const struct captive_join_info* info,
+		enum captive_join_verdict v);
+	/** called when the trigger forgets the lease of an interface: the
+	 * link, the address or the interface is gone */
+	void (*leave_cb)(void* arg, const char* ifname);
+	/** the argument of both */
+	void* hook_arg;
 };
+
+/**
+ * Set the hooks of the join window: what the edge and the leave of an
+ * interface lead to. Both may be NULL.
+ * @param t: the trigger.
+ * @param edge_cb: called after an edge was logged and counted.
+ * @param leave_cb: called when the lease of an interface is forgotten.
+ * @param arg: their argument.
+ */
+void captive_trigger_set_hooks(struct captive_trigger* t,
+	void (*edge_cb)(void*, const struct captive_join_info*,
+	enum captive_join_verdict),
+	void (*leave_cb)(void*, const char*), void* arg);
 
 /**
  * Create a trigger.

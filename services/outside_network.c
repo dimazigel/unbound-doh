@@ -249,6 +249,10 @@ serviced_cmp(const void* key1, const void* key2)
 		if((r = str_cmp_null(q1->https_path, q2->https_path)) != 0)
 			return r;
 	}
+	/* The join probe shares no query with other lookups: on a network
+	 * that drops packets a client would wait for its retransmit timer. */
+	if(q1->join_probe != q2->join_probe)
+		return q1->join_probe?1:-1;
 	return 0;
 }
 
@@ -758,7 +762,7 @@ reuse_tcp_find(struct outside_network* outnet, struct sockaddr_storage* addr,
 	rbnode_type* result = NULL, *prev;
 	verbose(VERB_CLIENT, "reuse_tcp_find");
 	/* cafe mode: a send that is scoped takes no connection from the
-	 * tree, it opens its own (design 5.2) */
+	 * tree, it opens its own */
 	if(outnet_scope_ifindex(outnet, addr, addrlen) != 0)
 		return NULL;
 	memset(&key_w, 0, sizeof(key_w));
@@ -2856,16 +2860,6 @@ pending_tcp_query(struct serviced_query* sq, sldns_buffer* packet,
 	}
 
 	log_assert(!reuse || (reuse && pend));
-	/* if !pend but we have reuse streams, close a reuse stream
-	 * to be able to open a new one to this target, no use waiting
-	 * to reuse a file descriptor while another query needs to use
-	 * that buffer and file descriptor now. */
-	if(!pend) {
-		reuse_tcp_close_oldest(sq->outnet);
-		pend = sq->outnet->tcp_free;
-		log_assert(!reuse || (pend == reuse->pending));
-	}
-
 	/* allocate space to store query */
 	w = (struct waiting_tcp*)malloc(sizeof(struct waiting_tcp) 
 		+ sldns_buffer_limit(packet));
@@ -2879,6 +2873,18 @@ pending_tcp_query(struct serviced_query* sq, sldns_buffer* packet,
 	w->pkt = (uint8_t*)w + sizeof(struct waiting_tcp);
 	w->pkt_len = sldns_buffer_limit(packet);
 	memmove(w->pkt, sldns_buffer_begin(packet), w->pkt_len);
+
+	/* if !pend but we have reuse streams, close a reuse stream
+	 * to be able to open a new one to this target, no use waiting
+	 * to reuse a file descriptor while another query needs to use
+	 * that buffer and file descriptor now. After the copy of the packet:
+	 * the queries on the closed stream fail, and a lookup that asks again
+	 * writes its query in the same buffer. */
+	if(!pend) {
+		reuse_tcp_close_oldest(sq->outnet);
+		pend = sq->outnet->tcp_free;
+		log_assert(!reuse || (pend == reuse->pending));
+	}
 	w->id = tcp_select_id(sq->outnet, reuse);
 	LDNS_ID_SET(w->pkt, w->id);
 	memcpy(&w->addr, &sq->addr, sq->addrlen);
@@ -2992,7 +2998,7 @@ static struct serviced_query*
 lookup_serviced(struct outside_network* outnet, sldns_buffer* buff, int dnssec,
 	struct sockaddr_storage* addr, socklen_t addrlen,
 	struct edns_option* opt_list, int tcp_upstream, int ssl_upstream,
-	char* tls_auth_name, char* https_path)
+	char* tls_auth_name, char* https_path, int join_probe)
 {
 	struct serviced_query key;
 	key.node.key = &key;
@@ -3001,6 +3007,7 @@ lookup_serviced(struct outside_network* outnet, sldns_buffer* buff, int dnssec,
 	key.ssl_upstream = ssl_upstream;
 	key.tls_auth_name = tls_auth_name;
 	key.https_path = https_path;
+	key.join_probe = join_probe;
 	key.qbuf = sldns_buffer_begin(buff);
 	key.qbuflen = sldns_buffer_limit(buff);
 	key.dnssec = dnssec;
@@ -3046,7 +3053,7 @@ delete:
 static struct serviced_query*
 serviced_create(struct outside_network* outnet, sldns_buffer* buff, int dnssec,
 	int want_dnssec, int nocaps, int tcp_upstream, int ssl_upstream,
-	char* tls_auth_name, char* https_path,
+	char* tls_auth_name, char* https_path, int join_probe,
 	struct sockaddr_storage* addr, socklen_t addrlen,
 	uint8_t* zone, size_t zonelen, int qtype, struct edns_option* opt_list,
 	size_t pad_queries_block_size, struct alloc_cache* alloc,
@@ -3105,6 +3112,8 @@ serviced_create(struct outside_network* outnet, sldns_buffer* buff, int dnssec,
 	} else {
 		sq->https_path = NULL;
 	}
+	/* part of the key: before the insert */
+	sq->join_probe = join_probe;
 	memcpy(&sq->addr, addr, addrlen);
 	sq->addrlen = addrlen;
 	sq->opt_list = opt_list;
@@ -6481,6 +6490,27 @@ outnet_doh_drain_all(struct outside_network* outnet)
 #endif
 }
 
+void
+outnet_network_changed(struct outside_network* outnet)
+{
+	struct reuse_tcp* reuse, *next;
+	struct pending_tcp* pend;
+	outnet_doh_drain_all(outnet);
+	/* the idle reuse_tcp connections: no query on them, nothing queued
+	 * to write. Closing one only unlinks it, so the walk keeps the next */
+	for(reuse = outnet->tcp_reuse_first; reuse; reuse = next) {
+		next = reuse->lru_next;
+		if(reuse->tree_by_id.count != 0 || !reuse->pending ||
+			reuse->write_wait_first || reuse->pending->query)
+			continue;
+		/* reuse_tcp_remove_tree_list clears reuse->pending, keep it */
+		pend = reuse->pending;
+		reuse_tcp_remove_tree_list(outnet, reuse);
+		reuse_cb_and_decommission(outnet, pend, NETEVENT_CLOSED);
+		use_free_buffer(outnet);
+	}
+}
+
 #ifdef USE_DOH_UPSTREAM_H2
 /** memory of the HTTP/2 connections and the h1-only list */
 static size_t
@@ -7172,7 +7202,7 @@ outnet_serviced_query(struct outside_network* outnet,
 		qinfo->qclass, flags);
 	sq = lookup_serviced(outnet, buff, dnssec, addr, addrlen,
 		per_upstream_opt_list, tcp_upstream, ssl_upstream,
-		tls_auth_name, https_path);
+		tls_auth_name, https_path, qstate->join_probe);
 	if(!sq) {
 		/* Check ratelimit only for new serviced_query */
 		if(check_ratelimit) {
@@ -7201,6 +7231,7 @@ outnet_serviced_query(struct outside_network* outnet,
 		/* make new serviced query entry */
 		sq = serviced_create(outnet, buff, dnssec, want_dnssec, nocaps,
 			tcp_upstream, ssl_upstream, tls_auth_name, https_path,
+			qstate->join_probe,
 			addr, addrlen, zone, zonelen, (int)qinfo->qtype,
 			per_upstream_opt_list,
 			( ssl_upstream && env->cfg->pad_queries

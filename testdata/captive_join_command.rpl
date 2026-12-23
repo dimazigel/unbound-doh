@@ -12,6 +12,20 @@ forward-zone:
 CONFIG_END
 
 SCENARIO_BEGIN Test the join trigger by hand (captive-join: log-only, trigger command): it logs and counts an edge, creates no routing socket and no timer, and changes nothing else
+; the shadow window's join probe (a DoH lookup of the first probe name)
+; is answered at once, so that it is not a message that is still pending
+RANGE_BEGIN 0 100
+	ADDRESS 198.51.100.1
+ENTRY_BEGIN
+MATCH opcode qtype qname
+ADJUST copy_id
+REPLY QR RD RA NOERROR
+SECTION QUESTION
+captive.apple.com. IN A
+SECTION ANSWER
+captive.apple.com. 30 IN A 192.0.2.99
+ENTRY_END
+RANGE_END
 
 ; the command trigger has no routing socket and no timer, and no edge yet
 STEP 1 CHECK_CAPTIVE_JOIN captive-join: log-only, trigger command, route socket 0, timer 0, 0 edges, route socket opens tried 0, created 0, timers created 0

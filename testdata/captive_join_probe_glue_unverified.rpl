@@ -1,0 +1,86 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	outbound-msg-retry: 1
+	do-ip6: no
+	harden-unverified-glue: yes
+stub-zone:
+	name: "example.com"
+	stub-addr: 198.51.100.3
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: with harden-unverified-glue: yes the address of a server in a referral that the join probe gets is not stored: a client's lookup that cannot look up the address of that server does not use it
+RANGE_BEGIN 6 20
+	ADDRESS 198.51.100.3
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR NOERROR
+	SECTION QUESTION
+		www.sub.example.com. IN A
+	SECTION AUTHORITY
+		sub.example.com. 3600 IN NS ns.example.com.
+ENTRY_END
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR AA NXDOMAIN
+	SECTION QUESTION
+		ns.example.com. IN A
+ENTRY_END
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR AA NOERROR
+	SECTION QUESTION
+		sub.example.com. IN NS
+	SECTION ANSWER
+		sub.example.com. 3600 IN NS ns.example.com.
+ENTRY_END
+RANGE_END
+STEP 1 JOIN @LOOPBACK@ 192.0.2.53
+STEP 2 CHECK_OUT_QUERY ADDRESS 198.51.100.3
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 3 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION AUTHORITY
+		probe.example.com. 3600 IN NS ns.example.com.
+	SECTION ADDITIONAL
+		ns.example.com. 3600 IN A 198.51.100.9
+ENTRY_END
+STEP 4 CHECK_NO_OUT_QUERY
+STEP 5 CHECK_CAPTIVE_WINDOW detect: join, waiting
+; a client is referred to the same server, without its address, and there is no
+; such name: the server of the probe's referral is not asked
+STEP 6 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.sub.example.com. IN A
+ENTRY_END
+STEP 7 TRAFFIC
+STEP 8 CHECK_NO_OUT_QUERY
+STEP 9 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		www.sub.example.com. IN A
+ENTRY_END
+SCENARIO_END
