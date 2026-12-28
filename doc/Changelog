@@ -8,9 +8,10 @@
 	  it opens. The entry of a server in backoff stays as it is unless it
 	  answers, so that the lookups of the clients ask it again when they
 	  would have. The replays captive_join_probe_backoff,
-	  captive_join_probe_backoff_retry, captive_join_probe_backoff_two
-	  and captive_join_probe_backoff_keep; captive_join_enter_infra now
-	  tests the clear with the resolver of the network.
+	  captive_join_probe_backoff_retry, captive_join_probe_backoff_two,
+	  captive_join_probe_backoff_host and captive_join_probe_backoff_keep;
+	  captive_join_enter_infra now tests the clear with the resolver of
+	  the network.
 	- The man pages say that captive-join: log-only logs the join edges,
 	  and slow reads of the network store, at verbosity 1, as it does.
 

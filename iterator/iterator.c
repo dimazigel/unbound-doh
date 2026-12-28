@@ -3645,11 +3645,14 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 	if(qstate->join_probe) {
 		/* that a server did not answer on the network before is no
 		 * sign about the new one: the servers in backoff are asked
-		 * too, after the others. The delegation point is the probe's
-		 * own copy */
+		 * too, after the others, also after those whose address is
+		 * still looked up: the lookup would wait for the server in
+		 * backoff. The delegation point is the probe's own copy */
 		struct delegpt_addr* a;
+		int allow = iq->num_target_queries == 0 &&
+			delegpt_count_missing_targets(iq->dp, NULL) == 0;
 		for(a = iq->dp->target_list; a; a = a->next_target)
-			a->allow_unresponsive = 1;
+			a->allow_unresponsive = (uint8_t)allow;
 	}
 
 	/* Select the next usable target, filtering out unsuitable targets. */
