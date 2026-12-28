@@ -192,6 +192,9 @@ struct delegpt_addr {
 	 * takes this address although the infra cache holds it back as
 	 * unresponsive. Set for one selection, not copied. */
 	uint8_t allow_unresponsive;
+	/** set by the server selection: the address is in backoff in the infra
+	 * cache, and only allow_unresponsive makes it usable */
+	uint8_t in_backoff;
 	/** for the cache refresher: the server selection does not take this
 	 * address, it is the turn of another one (iter_refresh_turn). Set for
 	 * one selection, not copied. */

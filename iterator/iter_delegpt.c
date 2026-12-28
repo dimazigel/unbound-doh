@@ -270,6 +270,7 @@ delegpt_add_addr(struct delegpt* dp, struct regional* region,
 	a->lame = lame;
 	a->dnsseclame = 0;
 	a->allow_unresponsive = 0;
+	a->in_backoff = 0;
 	a->not_its_turn = 0;
 	if(tls_auth_name) {
 		a->tls_auth_name = regional_strdup(region, tls_auth_name);
@@ -779,6 +780,7 @@ int delegpt_add_addr_mlc(struct delegpt* dp, struct sockaddr_storage* addr,
 	a->lame = lame;
 	a->dnsseclame = 0;
 	a->allow_unresponsive = 0;
+	a->in_backoff = 0;
 	a->not_its_turn = 0;
 	if(tls_auth_name) {
 		a->tls_auth_name = strdup(tls_auth_name);

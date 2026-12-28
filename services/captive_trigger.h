@@ -58,7 +58,7 @@
  * and a daemon that is busy or stalled (it is busiest exactly when the
  * network changes) stalls the event loop of worker 0 for as long as the
  * call lasts. A read that takes CAPTIVE_JOIN_SLOW_MS or longer is logged
- * (verbosity 2) and counted (num.captive.join.slow_reads), so a test can
+ * (verbosity 1) and counted (num.captive.join.slow_reads), so a test can
  * see whether it happens. A thread of its own for the read is not part of
  * this version.
  *

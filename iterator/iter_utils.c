@@ -305,6 +305,7 @@ iter_filter_unsuitable(struct iter_env* iter_env, struct module_env* env,
 	struct delegpt_addr* a)
 {
 	int rtt, lame, reclame, dnsseclame;
+	a->in_backoff = 0;
 	if(a->bogus)
 		return -1; /* address of server is bogus */
 	if(a->not_its_turn)
@@ -367,8 +368,10 @@ iter_filter_unsuitable(struct iter_env* iter_env, struct module_env* env,
 			a->dnsseclame?" ADDR_DNSSEC_LAME":"",
 			reclame?" REC_LAME":"",
 			a->lame?" ADDR_LAME":"");
-		if(rtt >= USEFUL_SERVER_TOP_TIMEOUT && a->allow_unresponsive)
+		if(rtt >= USEFUL_SERVER_TOP_TIMEOUT && a->allow_unresponsive) {
 			rtt = USEFUL_SERVER_TOP_TIMEOUT-1;
+			a->in_backoff = 1;
+		}
 		if(lame)
 			return -1; /* server is lame */
 		else if(rtt >= USEFUL_SERVER_TOP_TIMEOUT)

@@ -1,0 +1,110 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	outbound-msg-retry: 1
+	infra-keep-probing: yes
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: a join probe that a server in backoff does not answer does not move the time at which that server is asked again for a client (infra-keep-probing: one lookup every 2 minutes)
+STEP 1 INFRA_RTT 198.51.100.1 . 120000
+STEP 2 INFRA_RTT 198.51.100.1 . -1
+STEP 3 INFRA_RTT 198.51.100.1 . -1
+STEP 4 INFRA_RTT 198.51.100.1 . -1
+STEP 5 INFRA_RTT 198.51.100.1 . -1
+; the one lookup that keeps probing the server: the next is due in 122 s
+STEP 6 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		one.example.com. IN A
+ENTRY_END
+STEP 7 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		one.example.com. IN A
+ENTRY_END
+STEP 8 TIMEOUT
+STEP 9 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype rcode
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		one.example.com. IN A
+ENTRY_END
+STEP 10 TIME_PASSES ELAPSE 60
+STEP 11 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		two.example.com. IN A
+ENTRY_END
+STEP 12 CHECK_NO_OUT_QUERY
+STEP 13 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype rcode
+	REPLY QR RD RA SERVFAIL
+	SECTION QUESTION
+		two.example.com. IN A
+ENTRY_END
+; a new network that does not answer either
+STEP 14 JOIN @LOOPBACK@ 192.0.2.53
+STEP 15 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 16 TIMEOUT
+STEP 17 TIME_PASSES ELAPSE 1
+STEP 18 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 19 TIMEOUT
+STEP 20 TIME_PASSES ELAPSE 3
+STEP 21 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: timeout, unknown
+; 123 s after the first lookup, 63 s after the join
+STEP 22 TIME_PASSES ELAPSE 59
+STEP 23 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example.com. IN A
+ENTRY_END
+STEP 24 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		www.example.com. IN A
+ENTRY_END
+STEP 25 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.com. IN A
+	SECTION ANSWER
+		www.example.com. 60 IN A 203.0.113.5
+ENTRY_END
+STEP 26 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH opcode qname qtype rcode
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.com. IN A
+ENTRY_END
+SCENARIO_END

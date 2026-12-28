@@ -924,7 +924,7 @@ It raises one join edge, the same as an automatic one from
 \fBcaptive\-join\-trigger\fP: it reads
 the network store once (macOS) for the address, the router, the DHCP
 server identifier, option 114 and the default route, logs the line
-\fBcaptive\-join: join edge (log\-only): ...\fP at verbosity 2 and counts it.
+\fBcaptive\-join: join edge (log\-only): ...\fP at verbosity 1 and counts it.
 A DHCP client hook can call it where the system has no trigger of its
 own.
 With \fBcaptive\-join: log\-only\fP the edge opens a shadow window: it judges

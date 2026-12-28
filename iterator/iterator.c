@@ -3642,6 +3642,15 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 		iter_refresh_turn(ie, qstate->env, iq->dp, iq->qchase.qtype,
 			iq->num_target_queries, qstate->refresh_probe_addr,
 			qstate->refresh_probe_addrlen);
+	if(qstate->join_probe) {
+		/* that a server did not answer on the network before is no
+		 * sign about the new one: the servers in backoff are asked
+		 * too, after the others. The delegation point is the probe's
+		 * own copy */
+		struct delegpt_addr* a;
+		for(a = iq->dp->target_list; a; a = a->next_target)
+			a->allow_unresponsive = 1;
+	}
 
 	/* Select the next usable target, filtering out unsuitable targets. */
 	target = iter_server_selection(ie, qstate->env, iq->dp,
@@ -3807,7 +3816,13 @@ processQueryTargets(struct module_qstate* qstate, struct iter_qstate* iq,
 	}
 
 	fptr_ok(fptr_whitelist_modenv_send_query(qstate->env->send_query));
-	qstate->refresh_no_backoff = refresh_probe;
+	/* the join probe at a server in backoff too: no other lookup would
+	 * ask it now, and when it does not answer the lookups of the clients
+	 * ask it again at the time they would have. The other servers are
+	 * asked as by any lookup: their backoff makes the probe go on to the
+	 * next one */
+	qstate->refresh_no_backoff = refresh_probe ||
+		(qstate->join_probe && target->in_backoff);
 	if(refresh_probe && qstate->refresh_probe_addr) {
 		memcpy(qstate->refresh_probe_addr, &target->addr,
 			target->addrlen);

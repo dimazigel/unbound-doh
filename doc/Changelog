@@ -1,3 +1,19 @@
+28 December 2026: unbound-doh fork
+	- Cafe mode, the join probe also asks a server that is in backoff in
+	  the infra cache, after those that are not. A log-only window judged
+	  an open network as unknown: the interface had no route yet when the
+	  network was joined, so the first ask failed at once, and the retry
+	  a second later was not sent, because the servers were in backoff
+	  from the network before. A real window clears the infra cache when
+	  it opens. The entry of a server in backoff stays as it is unless it
+	  answers, so that the lookups of the clients ask it again when they
+	  would have. The replays captive_join_probe_backoff,
+	  captive_join_probe_backoff_retry, captive_join_probe_backoff_two
+	  and captive_join_probe_backoff_keep; captive_join_enter_infra now
+	  tests the clear with the resolver of the network.
+	- The man pages say that captive-join: log-only logs the join edges,
+	  and slow reads of the network store, at verbosity 1, as it does.
+
 23 December 2026: unbound-doh fork
 	- Cafe mode, the join probe asks only the servers of the configured
 	  forward or stub zone that covers the name, in every step. It could
