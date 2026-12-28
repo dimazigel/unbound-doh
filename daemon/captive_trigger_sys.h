@@ -39,9 +39,11 @@
  *
  * The only place where the join trigger (services/captive_trigger.h) calls
  * the system: the routing socket, interface names and flags, and the network
- * store of macOS. The daemon and testbound use these; testbound has its own
- * stand-ins (testcode/fake_event.c), so a replay never touches the routing
- * socket or the network store of the host. All of it runs on worker 0.
+ * store of macOS; and, for the detector (services/captive_detect.h), the
+ * socket of the test page. The daemon and testbound use these; testbound has
+ * its own stand-ins (testcode/fake_event.c), so a replay never touches the
+ * routing socket or the network store of the host, and connects to nothing.
+ * All of it runs on worker 0.
  */
 
 #ifndef DAEMON_CAPTIVE_TRIGGER_SYS_H
@@ -68,6 +70,18 @@ int captive_sys_route_open(void);
  *	broken.
  */
 int captive_sys_route_read(int fd, struct captive_rtm_event* ev);
+
+/**
+ * Connect a TCP socket for the test page (captive_detect_connect_type):
+ * non-blocking, bound to the interface before the connect.
+ * @param addr: the address of the test page.
+ * @param addrlen: its length.
+ * @param ifindex: the interface, 0 for none.
+ * @return the descriptor, -1 if there is no socket or it could not be bound,
+ *	-2 if the connect failed at once.
+ */
+int captive_sys_page_connect(struct sockaddr_storage* addr, socklen_t addrlen,
+	unsigned int ifindex);
 
 /**
  * The store reader of this system: a snapshot function and its argument.

@@ -1,0 +1,54 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-detect: log-only
+	captive-detect-url: "http://192.0.2.80/test"
+	captive-detect-expect: "200 Success"
+forward-zone:
+	name: "corp.test"
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test captive-detect: log-only, the expected page closes the shadow window as open, also when option 114 asks for a page; no usable answer is asked for once more after a second and changes nothing
+STEP 1 JOIN @LOOPBACK@ 192.0.2.53
+STEP 2 JOIN_PAGE open
+STEP 3 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: open after 0 ms, 0 held, 0 probe names, 0 cached | page: open; joins 1 open 1 login 0 timeout 0 held 0 probe_answered 0 tunnel_skipped 0 detect open 1 login 0 none 0
+; no usable answer: once more a second later, then no verdict; the window goes on
+STEP 4 JOIN @LOOPBACK@ 192.0.2.53
+STEP 5 JOIN_PAGE none
+STEP 6 CHECK_CAPTIVE_WINDOW detect: join, waiting | interface @LOOPBACK@, join 3.0 s left (log-only, nothing is held), servers 192.0.2.53, 0 held, 0 probe names, 0 cached | page: waiting; joins 2 open 1 login 0 timeout 0 held 0 probe_answered 0 tunnel_skipped 0 detect open 1 login 0 none 0
+; nothing is asked in that second
+STEP 7 JOIN_PAGE open
+STEP 8 CHECK_CAPTIVE_WINDOW detect: join, waiting | interface @LOOPBACK@, join 3.0 s left (log-only, nothing is held), servers 192.0.2.53, 0 held, 0 probe names, 0 cached | page: waiting; joins 2 open 1 login 0 timeout 0 held 0 probe_answered 0 tunnel_skipped 0 detect open 1 login 0 none 0
+STEP 9 TIME_PASSES ELAPSE 1
+STEP 10 JOIN_PAGE none
+STEP 11 CHECK_CAPTIVE_WINDOW detect: join, waiting | interface @LOOPBACK@, join 2.0 s left (log-only, nothing is held), servers 192.0.2.53, 0 held, 0 probe names, 0 cached | page: no usable answer; joins 2 open 1 login 0 timeout 0 held 0 probe_answered 0 tunnel_skipped 0 detect open 1 login 0 none 1
+STEP 12 TIME_PASSES ELAPSE 2
+STEP 13 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: timeout, unknown after 3000 ms, 0 held, 0 probe names, 0 cached | page: no usable answer; joins 2 open 1 login 0 timeout 1 held 0 probe_answered 0 tunnel_skipped 0 detect open 1 login 0 none 1
+; the retry gets the page
+STEP 14 JOIN @LOOPBACK@ 192.0.2.53
+STEP 15 JOIN_PAGE none
+STEP 16 TIME_PASSES ELAPSE 1
+STEP 17 JOIN_PAGE open
+STEP 18 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: open after 1000 ms, 0 held, 0 probe names, 0 cached | page: open; joins 3 open 2 login 0 timeout 1 held 0 probe_answered 0 tunnel_skipped 0 detect open 2 login 0 none 1
+; no answer at all: none at the end of the hold time
+STEP 19 JOIN @LOOPBACK@ 192.0.2.53
+STEP 20 TIME_PASSES ELAPSE 3
+STEP 21 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: timeout, unknown after 3000 ms, 0 held, 0 probe names, 0 cached | page: no usable answer; joins 4 open 2 login 0 timeout 2 held 0 probe_answered 0 tunnel_skipped 0 detect open 2 login 0 none 2
+; option 114 gave a URI: the page closes the window
+STEP 22 JOIN @LOOPBACK@ 192.0.2.53 opt114=https://portal.example.com/api
+STEP 23 JOIN_PAGE open
+STEP 24 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: open after 0 ms, 0 held, 0 probe names, 0 cached | page: open; joins 5 open 3 login 0 timeout 2 held 0 probe_answered 0 tunnel_skipped 0 detect open 3 login 0 none 2
+; option 114 says unrestricted: nothing is asked
+STEP 25 JOIN @LOOPBACK@ 192.0.2.53 opt114=urn
+STEP 26 JOIN_PAGE login
+STEP 27 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: open after 0 ms, 0 held, 0 probe names, 0 cached | page: not asked; joins 6 open 4 login 0 timeout 2 held 0 probe_answered 0 tunnel_skipped 0 detect open 3 login 0 none 2
+STEP 28 CHECK_NO_OUT_QUERY
+SCENARIO_END

@@ -826,6 +826,13 @@ struct config_file {
 	/** a client question for a CNAME target of an answered probe name is
 	 * let through too */
 	int captive_join_follow_cname;
+	/** cafe mode, the login page detector: CFG_CAPTIVE_JOIN_NO or
+	 * CFG_CAPTIVE_JOIN_LOGONLY (services/captive_detect.h) */
+	int captive_detect;
+	/** the test page, http://..., or NULL */
+	char* captive_detect_url;
+	/** what it answers on an open network: "STATUS [text]", or NULL */
+	char* captive_detect_expect;
 	/** refresh popular cache entries before they expire */
 	int cache_refresh;
 	/** maximum refresh lookups per minute */

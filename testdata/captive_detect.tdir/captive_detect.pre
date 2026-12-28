@@ -1,0 +1,43 @@
+# #-- captive_detect.pre--#
+# source the master var file when it's there
+[ -f ../.tpkg.var.master ] && source ../.tpkg.var.master
+# use .tpkg.var.test for in test variable passing
+[ -f .tpkg.var.test ] && source .tpkg.var.test
+
+. ../common.sh
+if test -z "`which python3 2>/dev/null`"; then
+	skip_test "no python3"
+fi
+# CAPTIVE_TDIR_PORT: a fixed base port (five ports) instead of a random one
+if test -n "$CAPTIVE_TDIR_PORT"; then
+	RND_PORT=$CAPTIVE_TDIR_PORT
+else
+	get_random_port 5
+fi
+UNBOUND_PORT=$RND_PORT
+STUB_PORT=$(($RND_PORT + 1))
+CONTROL_PORT=$(($RND_PORT + 2))
+WEB_PORT=$(($RND_PORT + 3))
+echo "UNBOUND_PORT=$UNBOUND_PORT" >> .tpkg.var.test
+echo "STUB_PORT=$STUB_PORT" >> .tpkg.var.test
+echo "CONTROL_PORT=$CONTROL_PORT" >> .tpkg.var.test
+echo "WEB_PORT=$WEB_PORT" >> .tpkg.var.test
+# nobody listens on it
+CLOSED_PORT=$(($RND_PORT + 4))
+echo "CLOSED_PORT=$CLOSED_PORT" >> .tpkg.var.test
+
+# the server of the stub zone
+get_ldns_testns
+$LDNS_TESTNS -v -l 127.0.0.1 -p $STUB_PORT captive_detect.testns >stub.log 2>&1 &
+STUB_PID=$!
+echo "STUB_PID=$STUB_PID" >> .tpkg.var.test
+# the web server
+echo hang > mode
+: > requests.log
+python3 web.py $WEB_PORT >web.log 2>&1 &
+WEB_PID=$!
+echo "WEB_PID=$WEB_PID" >> .tpkg.var.test
+
+cat .tpkg.var.test
+wait_ldns_testns_up stub.log
+wait_server_up web.log "web server up"

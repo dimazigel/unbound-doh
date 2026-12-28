@@ -1,0 +1,108 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-detect: log-only
+	captive-detect-url: "http://192.0.2.80/test"
+	captive-detect-expect: "200 Success"
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test captive-detect with a real join window (tests only): the expected page ends it, also when option 114 asks for a page and the join probe was answered; a login page enters cafe mode, and one after the window ended does not
+STEP 1 JOIN_REAL on
+STEP 2 JOIN @LOOPBACK@ 192.0.2.53
+STEP 3 CHECK_CAPTIVE captive: on 192.0.2.53
+STEP 4 JOIN_PAGE open
+STEP 5 CHECK_CAPTIVE captive: off
+STEP 6 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: open after 0 ms, 0 held, 0 probe names, 0 cached | page: open; joins 1 open 1 login 0 timeout 0 held 0 probe_answered 0 tunnel_skipped 0 detect open 1 login 0 none 0
+STEP 7 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com IN A
+ENTRY_END
+STEP 8 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com IN A
+	SECTION ANSWER
+		probe.example.com. 60 IN A 203.0.113.5
+ENTRY_END
+; a page is required
+STEP 9 JOIN @LOOPBACK@ 192.0.2.53 opt114=https://portal.example.com/api
+STEP 10 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com IN A
+ENTRY_END
+STEP 11 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com IN A
+	SECTION ANSWER
+		probe.example.com. 60 IN A 203.0.113.5
+ENTRY_END
+STEP 12 CHECK_CAPTIVE_WINDOW detect: join, doh | interface @LOOPBACK@, join 3.0 s left, servers 192.0.2.53, 0 held, 0 probe names, 0 cached | page: waiting; joins 2 open 1 login 0 timeout 0 held 0 probe_answered 0 tunnel_skipped 0 detect open 1 login 0 none 0
+STEP 13 JOIN_PAGE open
+STEP 14 CHECK_CAPTIVE captive: off
+STEP 15 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: open after 0 ms, 0 held, 0 probe names, 0 cached | page: open; joins 2 open 2 login 0 timeout 0 held 0 probe_answered 0 tunnel_skipped 0 detect open 2 login 0 none 0
+; the join probe ends the window, then a login page: said and counted only
+STEP 16 JOIN @LOOPBACK@ 192.0.2.53
+STEP 17 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com IN A
+ENTRY_END
+STEP 18 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com IN A
+	SECTION ANSWER
+		probe.example.com. 60 IN A 203.0.113.5
+ENTRY_END
+STEP 19 JOIN_PAGE login
+STEP 20 CHECK_CAPTIVE captive: off
+STEP 21 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: open after 0 ms, 0 held, 0 probe names, 0 cached | page: login page; joins 3 open 3 login 0 timeout 0 held 0 probe_answered 0 tunnel_skipped 0 detect open 2 login 1 none 0
+; a login page in the window: cafe mode
+STEP 22 JOIN @LOOPBACK@ 192.0.2.53
+STEP 23 JOIN_PAGE login
+STEP 24 CHECK_CAPTIVE captive: on 192.0.2.53
+STEP 25 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, would enter cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: login page; joins 4 open 3 login 1 timeout 0 held 0 probe_answered 0 tunnel_skipped 0 detect open 2 login 2 none 0
+; the join probe of the closed window: no verdict
+STEP 26 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com IN A
+ENTRY_END
+STEP 27 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com IN A
+	SECTION ANSWER
+		probe.example.com. 60 IN A 203.0.113.5
+ENTRY_END
+STEP 28 CHECK_CAPTIVE captive: on 192.0.2.53
+SCENARIO_END

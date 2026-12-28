@@ -190,6 +190,7 @@ repevt_string(enum replay_event_type t)
 	case repevt_check_captive_join: return "CHECK_CAPTIVE_JOIN";
 	case repevt_join: return "JOIN";
 	case repevt_join_verdict: return "JOIN_VERDICT";
+	case repevt_join_page: return "JOIN_PAGE";
 	case repevt_join_real: return "JOIN_REAL";
 	case repevt_join_leave: return "JOIN_LEAVE";
 	case repevt_join_timer: return "JOIN_TIMER";
@@ -985,6 +986,14 @@ do_check_captive(struct replay_runtime* runtime, struct replay_moment* mom,
  * created stays 0). */
 static unsigned int captive_route_open_tries = 0;
 
+/** the socket of the test page: a socket that is not connected, its verdict
+ * comes with JOIN_PAGE */
+int captive_sys_page_connect(struct sockaddr_storage* ATTR_UNUSED(addr),
+	socklen_t ATTR_UNUSED(addrlen), unsigned int ATTR_UNUSED(ifindex))
+{
+	return socket(AF_INET, SOCK_STREAM, 0);
+}
+
 int captive_sys_route_open(void)
 {
 	captive_route_open_tries++;
@@ -1140,6 +1149,22 @@ do_join_verdict(struct replay_runtime* runtime, struct replay_moment* mom)
 		r ? "the window ended" : "no window ended", err);
 }
 
+/** the request for the test page ends with a verdict */
+static void
+do_join_page(struct replay_runtime* runtime, struct replay_moment* mom)
+{
+	struct daemon* d = runtime->daemon;
+	int r;
+	if(!d || d->num < 1 || !d->workers || !d->captive || !mom->string)
+		fatal_exit("testbound: STEP %d JOIN_PAGE: no daemon or no "
+			"word", mom->time_step);
+	log_info("testbound: join page %s", mom->string);
+	r = worker_captive_join_test_page(d->workers[0], mom->string);
+	if(!r)
+		log_info("testbound: no request for the test page is under "
+			"way");
+}
+
 /** the lease of an interface is gone, or (no name) a tunnel took the
  * default route */
 static void
@@ -1251,12 +1276,16 @@ do_check_captive_window(struct replay_runtime* runtime,
 	}
 	captive_get_join(d->captive, jc);
 	snprintf(line, sizeof(line), "%s; joins %u open %u login %u timeout "
-		"%u held %u probe_answered %u tunnel_skipped %u", buf,
+		"%u held %u probe_answered %u tunnel_skipped %u detect open %u "
+		"login %u none %u", buf,
 		(unsigned)jc[CAPTIVE_JC_JOINS], (unsigned)jc[CAPTIVE_JC_OPEN],
 		(unsigned)jc[CAPTIVE_JC_LOGIN], (unsigned)jc[CAPTIVE_JC_TIMEOUT],
 		(unsigned)jc[CAPTIVE_JC_HELD],
 		(unsigned)jc[CAPTIVE_JC_PROBE_ANSWERED],
-		(unsigned)jc[CAPTIVE_JC_TUNNEL_SKIPPED]);
+		(unsigned)jc[CAPTIVE_JC_TUNNEL_SKIPPED],
+		(unsigned)jc[CAPTIVE_JC_DETECT_OPEN],
+		(unsigned)jc[CAPTIVE_JC_DETECT_LOGIN],
+		(unsigned)jc[CAPTIVE_JC_DETECT_NONE]);
 	log_info("testbound: CHECK_CAPTIVE_WINDOW %s", line);
 	if(strncmp(line, want, strlen(want)) != 0)
 		fatal_exit("testbound: STEP %d CHECK_CAPTIVE_WINDOW: got '%s', "
@@ -1707,6 +1736,10 @@ do_moment_and_advance(struct replay_runtime* runtime)
 		break;
 	case repevt_join_verdict:
 		do_join_verdict(runtime, runtime->now);
+		advance_moment(runtime);
+		break;
+	case repevt_join_page:
+		do_join_page(runtime, runtime->now);
 		advance_moment(runtime);
 		break;
 	case repevt_join_real:
@@ -2356,6 +2389,12 @@ void comm_point_start_listening(struct comm_point* ATTR_UNUSED(c),
 	int ATTR_UNUSED(newfd), int ATTR_UNUSED(sec))
 {
 	/* no bg write pipe comm possible */
+}
+
+void comm_point_listen_for_rw(struct comm_point* ATTR_UNUSED(c),
+	int ATTR_UNUSED(rd), int ATTR_UNUSED(wr))
+{
+	/* no raw comm possible */
 }
 
 void comm_point_stop_listening(struct comm_point* ATTR_UNUSED(c))

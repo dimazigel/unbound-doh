@@ -401,6 +401,9 @@ replay_moment_read(char* remain, FILE* in, const char* name,
 	} else if(parse_keyword(&remain, "JOIN_VERDICT")) {
 		mom->evt_type = repevt_join_verdict;
 		read_rest_string(&remain, mom);
+	} else if(parse_keyword(&remain, "JOIN_PAGE")) {
+		mom->evt_type = repevt_join_page;
+		read_rest_string(&remain, mom);
 	} else if(parse_keyword(&remain, "JOIN_LEAVE")) {
 		mom->evt_type = repevt_join_leave;
 		read_rest_string(&remain, mom);

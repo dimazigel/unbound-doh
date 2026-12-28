@@ -197,7 +197,7 @@
  *      window cancels it). A real window clears the infra
  *      cache when it opens (a backoff from the time the interface had no
  *      route is no sign about this network) as well as when it ends. In a
- *      shadow window (log-only) nothing is scoped, so the probe goes out
+ *      shadow window (log-only) the probe is not scoped, so it goes out
  *      the normal way, a connection that was open before may carry it, and
  *      a failed probe stays in the infra cache: its verdict is a lower
  *      bound for "open", and the log and the man page say so. That probe
@@ -207,9 +207,10 @@
  *      that a command entered is on, a join edge opens no shadow window,
  *      and a command that enters cafe mode ends an open one, with the
  *      retry of its probe.
- * The verdicts of the test page (open, login, none) come from the detector,
- * which is a later step; here only the hooks exist (captive_join_end,
- * captive_join_to_cafe). Until the window is switched on (captive-join: yes
+ * The verdicts of the test page (open, login, none) come from the detector
+ * (captive-detect, services/captive_detect.h) and use captive_join_end and
+ * captive_join_to_cafe. Its request is bound to the interface, also in a
+ * shadow window. Until the window is switched on (captive-join: yes
  * is refused by the parser; testbound turns it on), captive-join: log-only
  * runs a SHADOW window: separate fields (never on, gen, until, interface),
  * no effect on any lookup, only the counts and the log of what the window
@@ -224,9 +225,9 @@
  * unbound-control command use it), and so is the lock that the iterator
  * takes for each new lookup (captive_current, which the state of cafe
  * mode already needed).
- * NAMED, NOT BUILT: the Linux rtnetlink trigger, the DHCP client hook, the
- * detector (the test page, option 114 beyond "unrestricted" and the URI
- * flag), parking of questions, the parallel asking of the lease's servers.
+ * NAMED, NOT BUILT: the Linux rtnetlink trigger, the DHCP client hook,
+ * option 114 beyond "unrestricted" and the URI flag, parking of questions,
+ * the parallel asking of the lease's servers.
  * Where this step and the rules above would meet, the rules win.
  * An auth zone for upstream (also a root mirror) counts only where it has
  * an authoritative answer, found as in the normal state (with a forward
@@ -356,6 +357,9 @@ enum captive_join_end {
 	/** the join probe was answered; the window closes only if no page is
 	 * required (option 114 gave a URI), else it waits */
 	cje_doh,
+	/** the test page was the expected one: open, also when a page is
+	 * required */
+	cje_page,
 	/** the hold time passed with no verdict: fail closed */
 	cje_timeout,
 	/** the link or the lease is gone */
@@ -403,8 +407,11 @@ struct captive_window_end {
 	int valid;
 	/** it was a shadow window */
 	int shadow;
-	/** one of enum captive_join_end, or -1 for a login verdict */
+	/** one of enum captive_join_end, or -1 for a login verdict. cje_doh
+	 * and cje_page are cje_open here */
 	int why;
+	/** the reason as it was given: which check said open */
+	int by;
 	/** the verdict was login */
 	int login;
 	/** how long it lasted, ms */
@@ -446,6 +453,13 @@ enum captive_join_count {
 	CAPTIVE_JC_HELD,
 	/** client questions for a probe name let through the gate */
 	CAPTIVE_JC_PROBE_ANSWERED,
+	/** verdicts of the test page (captive-detect), one for each join that
+	 * asked for it: the expected page */
+	CAPTIVE_JC_DETECT_OPEN,
+	/** ... a login page */
+	CAPTIVE_JC_DETECT_LOGIN,
+	/** ... no usable answer, after the retry */
+	CAPTIVE_JC_DETECT_NONE,
 	/** the number of counters */
 	CAPTIVE_JC_NUM
 };
@@ -504,6 +518,9 @@ struct captive {
 	struct captive_window window;
 	/** how the last window ended */
 	struct captive_window_end last_end;
+	/** the test page of the last join, for the status: a constant string,
+	 * or NULL with captive-detect: no */
+	const char* page;
 	/** the number of the last window */
 	unsigned int join_seq;
 	/** the last real window ended with no verdict: asked again, not held */
@@ -997,6 +1014,14 @@ unsigned int captive_join_shadow_open(struct captive* c, const char* ifname,
  */
 int captive_join_end(struct captive* c, time_t now, unsigned int seq,
 	enum captive_join_end why, struct captive_window_end* out);
+
+/**
+ * Set the words for the test page in the status (captive_join_status).
+ * @param c: the state.
+ * @param word: a constant string, never something the network sent; NULL
+ *	for no line.
+ */
+void captive_join_page(struct captive* c, const char* word);
 
 /**
  * A login verdict: the real window becomes cafe mode, with the same

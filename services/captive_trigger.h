@@ -104,10 +104,11 @@
  *            has a network store, else command.
  * NAMED, NOT BUILT: on Linux there is no rtnetlink trigger in this version,
  * so auto means command there; and a DHCP client hook is the command. The
- * detector (the test page) and the switch that turns the window on
- * (captive-join: yes, refused by the parser for now) are not built; the
- * join window itself, the worker gate and the join probe are (see
- * services/captive.h), and run as a shadow with captive-join: log-only.
+ * switch that turns the window on (captive-join: yes, refused by the parser
+ * for now) is not built; the join window itself, the worker gate, the join
+ * probe (see services/captive.h) and the detector of the test page
+ * (services/captive_detect.h) are, and run as a shadow with captive-join:
+ * log-only.
  *
  * The store read exists on macOS only (SCDynamicStore, plain reads, no run
  * loop, no root): State:/Network/Service/ID/{IPv4,DNS,DHCP} and

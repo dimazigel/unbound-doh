@@ -913,6 +913,12 @@ There are several commands that the server understands.
     ended only on the next line); and ``join: last window ended: ...``
     (``join: last window (log-only) ended: ...`` for a log-only window)
     with how and after how long.
+    With :ref:`captive-detect<unbound.conf.captive-detect>` on, a last line
+    tells the verdict on the test page of the last join: ``page: open``,
+    ``page: login page`` or ``page: no usable answer``; or ``page: waiting``,
+    ``page: dropped`` (the network was gone, or a command set or ended cafe
+    mode), ``page: not asked`` (that join did not ask for it) or
+    ``page: not asked yet`` (no join since the start).
 
 
 @@UAHL@unbound-control.commands@ratelimit_list@@ [``+a``]
@@ -1823,6 +1829,26 @@ Extended Statistics
 @@UAHL@unbound-control.stats@num.captive.join.probe_answered@@
     Number of questions for a probe name (the built-in connectivity check
     names and ``captive-join-names``) that a join window let through.
+    Counted for the whole server.
+
+
+@@UAHL@unbound-control.stats@num.captive.detect.open@@
+    Number of joins whose test page
+    (:ref:`captive-detect<unbound.conf.captive-detect>`) was the expected
+    one: an open network.
+    Counted for the whole server.
+
+
+@@UAHL@unbound-control.stats@num.captive.detect.login@@
+    Number of joins whose test page was a login page. One that was found
+    after the join probe had ended the window as open is counted here, and
+    not in ``num.captive.join.login``.
+    Counted for the whole server.
+
+
+@@UAHL@unbound-control.stats@num.captive.detect.none@@
+    Number of joins whose test page gave no usable answer, after the retry,
+    or was not asked for because its address is not in the cache.
     Counted for the whole server.
 
 

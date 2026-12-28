@@ -154,6 +154,10 @@
  *		the test page and the join probe give them: doh (the join probe
  *		was answered), open, login (a login page), none (no verdict),
  *		timeout (the hold time is over). A refusal is logged.
+ *	o JOIN_PAGE word - the request for the test page (captive-detect) that
+ *		is under way ends: open, login, or none (no usable answer; it is
+ *		asked once more a second later if there is time). Nothing is
+ *		connected in a replay. Without a request it does nothing.
  *	o JOIN_LEAVE iface - the lease of the interface is gone, as the trigger
  *		sees it when the store no longer has it: a window on it ends,
  *		cafe mode that a login verdict entered ends as 'captive off'
@@ -180,7 +184,8 @@
  *	o CHECK_CAPTIVE_WINDOW text - fails unless the join window's words (the
  *		lines of the status joined by " | ") followed by the counts
  *		"; joins N open N login N timeout N held N probe_answered N
- *		tunnel_skipped N" start with text.
+ *		tunnel_skipped N detect open N login N none N" start with
+ *		text. With captive-detect the last line is "page: ...".
  *	o FLUSH_MESSAGE name type class - flushes entry in message cache.
  *	o EXPIRE_MESSAGE name type class - expires entry in message cache.
  *	o ERROR - the first pending query fails as one that did not leave, as
@@ -355,6 +360,8 @@ struct replay_moment {
 		repevt_join,
 		/** a verdict on the join window */
 		repevt_join_verdict,
+		/** a verdict on the test page of the join */
+		repevt_join_page,
 		/** the join window is real (tests only), or a shadow */
 		repevt_join_real,
 		/** the lease of an interface is gone (the trigger's leave) */

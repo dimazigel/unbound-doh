@@ -1036,6 +1036,7 @@ captive_window_close_locked(struct captive* c, int why, int login,
 	e.valid = 1;
 	e.shadow = w->shadow;
 	e.why = why;
+	e.by = why;
 	e.login = login;
 	e.ms = captive_join_now_ms() - w->start_ms;
 	e.answered = w->answered;
@@ -1143,6 +1144,7 @@ captive_join_end(struct captive* c, time_t ATTR_UNUSED(now), unsigned int seq,
 	enum captive_join_end why, struct captive_window_end* out)
 {
 	struct captive_window* w;
+	enum captive_join_end by = why;
 	lock_basic_lock(&c->lock);
 	w = &c->window;
 	if(!w->open || (seq != 0 && w->seq != seq)) {
@@ -1157,12 +1159,15 @@ captive_join_end(struct captive* c, time_t ATTR_UNUSED(now), unsigned int seq,
 			return 0;
 		}
 		why = cje_open;
-	}
+	} else if(why == cje_page)
+		why = cje_open;
 	if(why == cje_open)
 		c->join_count[CAPTIVE_JC_OPEN]++;
 	else if(why == cje_timeout)
 		c->join_count[CAPTIVE_JC_TIMEOUT]++;
 	captive_window_close_locked(c, (int)why, 0, 0, out);
+	if(out)
+		out->by = (int)by;
 	if(!w->shadow)
 		captive_real_end_locked(c, why == cje_timeout);
 	lock_basic_unlock(&c->lock);
@@ -1385,13 +1390,24 @@ captive_join_status(struct captive* c, time_t now, char* buf, size_t len)
 		n += (size_t)snprintf(buf+n, len-n, "detect: on, unknown");
 	else	n += (size_t)snprintf(buf+n, len-n, "detect: off");
 	if(!w->open && c->last_end.valid && n < len)
-		snprintf(buf+n, len-n, "\njoin: last window%s ended: %s after "
+		n += (size_t)snprintf(buf+n, len-n, "\njoin: last window%s "
+			"ended: %s after "
 			"%lld ms, %u held, %u probe names, %u cached",
 			c->last_end.shadow?" (log-only)":"",
 			captive_end_word(&c->last_end), c->last_end.ms,
 			(unsigned)c->last_end.held,
 			(unsigned)c->last_end.answered,
 			(unsigned)c->last_end.served);
+	if(c->page && n < len)
+		snprintf(buf+n, len-n, "\npage: %s", c->page);
+	lock_basic_unlock(&c->lock);
+}
+
+void
+captive_join_page(struct captive* c, const char* word)
+{
+	lock_basic_lock(&c->lock);
+	c->page = word;
 	lock_basic_unlock(&c->lock);
 }
 

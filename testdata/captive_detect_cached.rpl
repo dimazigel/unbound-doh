@@ -1,0 +1,70 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.corp.test
+	captive-detect: log-only
+	captive-detect-url: "http://test.example.com/test"
+	captive-detect-expect: "200 Success"
+forward-zone:
+	name: "example.com"
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test captive-detect: the address of the test host comes from the cache, expired too, and is never looked up; the retry reads the cache again
+; nothing cached: no question for it, none after the retry
+STEP 1 JOIN @LOOPBACK@ 192.0.2.53
+STEP 2 CHECK_NO_OUT_QUERY
+STEP 3 JOIN_PAGE open
+STEP 4 CHECK_CAPTIVE_WINDOW detect: join, waiting | interface @LOOPBACK@, join 3.0 s left (log-only, nothing is held), servers 192.0.2.53, 0 held, 0 probe names, 0 cached | page: waiting; joins 1 open 0 login 0 timeout 0 held 0 probe_answered 0 tunnel_skipped 0 detect open 0 login 0 none 0
+STEP 5 TIME_PASSES ELAPSE 1
+STEP 6 CHECK_CAPTIVE_WINDOW detect: join, waiting | interface @LOOPBACK@, join 2.0 s left (log-only, nothing is held), servers 192.0.2.53, 0 held, 0 probe names, 0 cached | page: no usable answer; joins 1 open 0 login 0 timeout 0 held 0 probe_answered 0 tunnel_skipped 0 detect open 0 login 0 none 1
+STEP 7 CHECK_NO_OUT_QUERY
+; a client asks for it before the retry of the next join
+STEP 8 JOIN @LOOPBACK@ 192.0.2.53
+STEP 9 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		test.example.com IN A
+ENTRY_END
+STEP 10 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		test.example.com IN A
+ENTRY_END
+STEP 11 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		test.example.com IN A
+	SECTION ANSWER
+		test.example.com. 60 IN A 192.0.2.80
+ENTRY_END
+STEP 12 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		test.example.com IN A
+	SECTION ANSWER
+		test.example.com. 60 IN A 192.0.2.80
+ENTRY_END
+STEP 13 TIME_PASSES ELAPSE 1
+STEP 14 JOIN_PAGE open
+STEP 15 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: open after 1000 ms, 1 held, 0 probe names, 0 cached | page: open; joins 2 open 1 login 0 timeout 0 held 1 probe_answered 0 tunnel_skipped 0 detect open 1 login 0 none 1
+; the record is expired: it is used
+STEP 16 TIME_PASSES ELAPSE 1000
+STEP 17 JOIN @LOOPBACK@ 192.0.2.53
+STEP 18 JOIN_PAGE login
+STEP 19 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: login page, would enter cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: login page; joins 3 open 1 login 1 timeout 0 held 1 probe_answered 0 tunnel_skipped 0 detect open 1 login 1 none 1
+STEP 20 CHECK_NO_OUT_QUERY
+SCENARIO_END

@@ -399,6 +399,9 @@ server_stats_compile(struct worker* worker, struct ub_stats_info* s, int reset)
 	s->svr.captive_join_timeout = 0;
 	s->svr.captive_join_held = 0;
 	s->svr.captive_join_probe_answered = 0;
+	s->svr.captive_detect_open = 0;
+	s->svr.captive_detect_login = 0;
+	s->svr.captive_detect_none = 0;
 	if(worker->env.captive && worker->thread_num == 0) {
 		size_t jc[CAPTIVE_JC_NUM];
 		captive_get_join(worker->env.captive, jc);
@@ -418,6 +421,12 @@ server_stats_compile(struct worker* worker, struct ub_stats_info* s, int reset)
 		s->svr.captive_join_held = (long long)jc[CAPTIVE_JC_HELD];
 		s->svr.captive_join_probe_answered =
 			(long long)jc[CAPTIVE_JC_PROBE_ANSWERED];
+		s->svr.captive_detect_open =
+			(long long)jc[CAPTIVE_JC_DETECT_OPEN];
+		s->svr.captive_detect_login =
+			(long long)jc[CAPTIVE_JC_DETECT_LOGIN];
+		s->svr.captive_detect_none =
+			(long long)jc[CAPTIVE_JC_DETECT_NONE];
 	}
 	/* values from outside network */
 	s->svr.unwanted_replies = (long long)worker->back->unwanted_replies;
@@ -655,6 +664,9 @@ void server_stats_add(struct ub_stats_info* total, struct ub_stats_info* a)
 	total->svr.captive_join_held += a->svr.captive_join_held;
 	total->svr.captive_join_probe_answered +=
 		a->svr.captive_join_probe_answered;
+	total->svr.captive_detect_open += a->svr.captive_detect_open;
+	total->svr.captive_detect_login += a->svr.captive_detect_login;
+	total->svr.captive_detect_none += a->svr.captive_detect_none;
 	total->svr.num_queries_missed_cache += a->svr.num_queries_missed_cache;
 	total->svr.num_queries_prefetch += a->svr.num_queries_prefetch;
 	total->svr.num_queries_timed_out += a->svr.num_queries_timed_out;
