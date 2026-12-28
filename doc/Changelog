@@ -1,4 +1,15 @@
 28 December 2026: unbound-doh fork
+	- Cafe mode, the login page detector: captive-detect: log-only asks
+	  for one test page over plain HTTP when a join window opens
+	  (captive-detect-url, captive-detect-expect), and judges it as open,
+	  a login page or no usable answer. The request is bound to the
+	  interface of the lease, a host name comes from the cache only, and
+	  it is asked at most twice. The verdict is logged, counted
+	  (num.captive.detect.open, .login, .none) and shown by
+	  unbound-control captive; it ends the log-only window. The log line
+	  of a window that ended as open says which check said so. The
+	  default is no: nothing is sent. The replays captive_detect_*, and
+	  captive_detect.tdir with a real web server.
 	- Cafe mode, the join probe also asks a server that is in backoff in
 	  the infra cache, after those that are not. A log-only window judged
 	  an open network as unknown: the interface had no route yet when the

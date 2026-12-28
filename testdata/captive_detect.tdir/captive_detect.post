@@ -1,0 +1,14 @@
+# #-- captive_detect.post --#
+# source the master var file when it's there
+[ -f ../.tpkg.var.master ] && source ../.tpkg.var.master
+# source the test var file when it's there
+[ -f .tpkg.var.test ] && source .tpkg.var.test
+#
+# do your teardown here
+. ../common.sh
+kill_pid $STUB_PID
+kill_pid $WEB_PID
+# the last one that the test started
+if test -f unbound.started; then
+	kill_pid `cat unbound.started`
+fi

@@ -145,6 +145,9 @@ struct worker {
 	/** TESTS ONLY (testbound, CHECK_JOIN_RETRIES): how many times a
 	 * retry of the join probe was set since the start */
 	unsigned int join_retries_set;
+	/** the login page detector (captive-detect), worker 0 with the
+	 * trigger, or NULL: with captive-detect: no */
+	struct captive_detect* captive_detect;
 	/** what the system reader of the trigger needs, or NULL */
 	void* captive_sys;
 	/** ratelimit for errors, time value */
@@ -307,7 +310,7 @@ void worker_captive_join_status(struct worker* worker, char* buf, size_t len);
 
 /**
  * A verdict of the join window by hand: for the replay tests (JOIN_VERDICT).
- * The detector of the test page (not built yet) is to be the caller in the daemon.
+ * In the daemon the join probe and the detector of the test page give them.
  * @param worker: the worker (worker 0).
  * @param word: doh (the join probe was answered), open (the network is
  *	open), login (a login page: cafe mode), none (no verdict, nothing
@@ -318,6 +321,16 @@ void worker_captive_join_status(struct worker* worker, char* buf, size_t len);
  */
 int worker_captive_join_verdict(struct worker* worker, const char* word,
 	char* err, size_t errlen);
+
+/**
+ * TESTS ONLY (testbound, JOIN_PAGE): the request for the test page that is
+ * under way ends with this verdict.
+ * @param worker: the worker (worker 0).
+ * @param word: open, login or none (which asks once more, as the daemon
+ *	does, if there is time).
+ * @return 0 if no request is under way, or the word is none of these.
+ */
+int worker_captive_join_test_page(struct worker* worker, const char* word);
 
 /**
  * TESTS ONLY (testbound, JOIN_REAL): switch the join window between a real

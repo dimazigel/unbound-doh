@@ -547,6 +547,9 @@ static void do_stats_shm(struct config_file* cfg, struct ub_stats_info* stats,
 	PR_UL("num.captive.join.held", stats[0].svr.captive_join_held);
 	PR_UL("num.captive.join.probe_answered",
 		stats[0].svr.captive_join_probe_answered);
+	PR_UL("num.captive.detect.open", stats[0].svr.captive_detect_open);
+	PR_UL("num.captive.detect.login", stats[0].svr.captive_detect_login);
+	PR_UL("num.captive.detect.none", stats[0].svr.captive_detect_none);
 	print_uptime(shm_stat);
 	if(cfg->stat_extended) {
 		print_mem(shm_stat, &stats[0], refresh);

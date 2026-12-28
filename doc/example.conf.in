@@ -870,6 +870,17 @@ server:
 	# are tried one after the other, in the order the iterator picks them)
 	# captive-join-fanout: no
 
+	# The login page detector of cafe mode: at each join ask for one test
+	# page over plain HTTP, and log whether the network is open or has a
+	# login page (log-only). This sends one new plain HTTP request for each
+	# join, two at most, to the host of the URL. Needs captive-join.
+	# captive-detect: no
+	# the test page: http:// only, no default. A host name has to be in the
+	# cache, it is not looked up
+	# captive-detect-url: "http://test.example.com/success.txt"
+	# what it answers on an open network: a status, and a text in the body
+	# captive-detect-expect: "200 Success"
+
 	# Return the original TTL as received from the upstream name server rather
 	# than the decrementing TTL as stored in the cache.  Enabling this feature
 	# does not impact cache expiry, it only changes the TTL Unbound embeds in

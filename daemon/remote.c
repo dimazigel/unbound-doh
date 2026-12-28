@@ -1132,6 +1132,12 @@ print_captive(RES* ssl, struct ub_stats_info* s)
 		(unsigned long)s->svr.captive_join_held)) return 0;
 	if(!ssl_printf(ssl, "num.captive.join.probe_answered"SQ"%lu\n",
 		(unsigned long)s->svr.captive_join_probe_answered)) return 0;
+	if(!ssl_printf(ssl, "num.captive.detect.open"SQ"%lu\n",
+		(unsigned long)s->svr.captive_detect_open)) return 0;
+	if(!ssl_printf(ssl, "num.captive.detect.login"SQ"%lu\n",
+		(unsigned long)s->svr.captive_detect_login)) return 0;
+	if(!ssl_printf(ssl, "num.captive.detect.none"SQ"%lu\n",
+		(unsigned long)s->svr.captive_detect_none)) return 0;
 	return 1;
 }
 
@@ -5364,6 +5370,12 @@ fr_check_compat_cfg(struct fast_reload_thread* fr, struct config_file* newcfg)
 		captive_join_follow_cname, changed_str);
 	FR_CHECK_CHANGED_CFG_STRLIST("captive-join-names", captive_join_names,
 		changed_str);
+	/* the detector is made with the join trigger */
+	FR_CHECK_CHANGED_CFG("captive-detect", captive_detect, changed_str);
+	FR_CHECK_CHANGED_CFG_STR("captive-detect-url", captive_detect_url,
+		changed_str);
+	FR_CHECK_CHANGED_CFG_STR("captive-detect-expect",
+		captive_detect_expect, changed_str);
 	/* The cache refresher table is allocated by reload only; the
 	 * workers copied its pointer when they were created. */
 	FR_CHECK_CHANGED_CFG("cache-refresh", cache_refresh, changed_str);

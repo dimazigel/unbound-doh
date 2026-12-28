@@ -4359,14 +4359,16 @@ These options are part of the ``server:`` section.
     hold it for ``captive-join-hold`` seconds), counts what it would
     hold (``num.captive.join.held``, ``num.captive.join.probe_answered``),
     runs the join probe and closes the window when the network is known (the join
-    probe is answered over DoH, option 114 says unrestricted, a login page,
+    probe is answered over DoH, option 114 says unrestricted, the test page of
+    ``captive-detect`` is the expected one or a login page,
     or the hold time is over with no verdict); the log
     says what it would have done.
     No query is held or dropped, no state of cafe mode changes, no socket of a
     client's lookup is scoped and cafe mode is never entered;
     ``yes``, the join window for real, is not switched on yet and is refused.
-    The one thing that a log-only window does on the network is the join
-    probe: a lookup of the first of the
+    What a log-only window does on the network is the join probe (and, with
+    :ref:`captive-detect<unbound.conf.captive-detect>`, the request for the
+    test page): a lookup of the first of the
     :ref:`captive-join-names<unbound.conf.captive-join-names>` (type A, CD
     set, not from the cache), asked of the configured upstream servers
     (the forward or stub zone that covers the name, DoH or not, and never the
@@ -4411,7 +4413,7 @@ These options are part of the ``server:`` section.
     that enters cafe mode while a log-only window is open ends that window,
     with the retry of its probe (``join: last window (log-only) ended: off``).
     It uses the sockets and connections that any other lookup of the daemon
-    uses: nothing is scoped in log-only, so it is not bound to the interface
+    uses: no lookup is scoped in log-only, so it is not bound to the interface
     of the lease, and a connection that was open before the window may carry
     it.
     Its verdict is therefore a lower bound for *open*: on a network whose
@@ -4539,6 +4541,94 @@ These options are part of the ``server:`` section.
     Not built: *yes* is refused. The servers are tried one after the other, in the order that the iterator picks them (not necessarily that of the lease).
 
     Default: ``no``
+
+
+@@UAHL@unbound.conf@captive-detect@@: *<no or log-only>*
+    The login page detector of cafe mode: when a join window opens (see
+    :ref:`captive-join<unbound.conf.captive-join>`), ask for one test page
+    over plain HTTP and judge the answer.
+    This SENDS A NEW PACKET that Unbound does not send otherwise: one plain
+    HTTP request for each join, two at most, to the host of
+    :ref:`captive-detect-url<unbound.conf.captive-detect-url>`.
+    The network and that host can read it. It names the test host and its
+    path, and Unbound in the ``User-Agent`` header
+    (:ref:`http-user-agent<unbound.conf.http-user-agent>` sets another text,
+    :ref:`hide-http-user-agent<unbound.conf.hide-http-user-agent>` leaves the
+    header out; a change of these two needs a restart or ``reload`` here,
+    fast_reload is not enough).
+
+    The verdict is *open* for the answer of
+    :ref:`captive-detect-expect<unbound.conf.captive-detect-expect>`,
+    complete; *login* for a redirect (3xx), a status 511 or another page with
+    status 200; and *none*, no usable answer, for everything else: another
+    status, no answer in time, no connection, an answer that is cut off.
+    A redirect is not followed. At most 8192 bytes of the answer are read.
+    After *none* the page is asked for once more a second later, if the hold
+    time has at least half a second left after that.
+    Each verdict is one log line at verbosity 1
+    (``captive-detect: (log-only) login, status 302, after 40 ms, interface
+    en0``), counted in ``num.captive.detect.open``, ``.login`` and ``.none``.
+    Nothing else of the answer is logged or kept.
+
+    With *log-only* the verdict changes nothing for the clients. *open* and
+    *login* end the log-only window as such; *none* leaves it as it is.
+    A connection that was open before can carry the join probe and close the
+    window as open. The request goes on then, and a login page
+    that it still finds is logged and counted.
+    ``yes`` is not switched on yet and is refused.
+
+    The request is bound to the interface of the lease, in log-only too, as
+    :ref:`captive-scope<unbound.conf.captive-scope>` does it; with
+    ``captive-scope: no`` it goes the normal way. If it cannot be bound it is
+    not sent. ``outgoing-interface`` and the other options for outgoing
+    sockets are not used.
+    The address of the test host is the one in the URL, or an A record from
+    the cache, expired or not. It is never looked up for this: with none in
+    the cache there is no request and the verdict is *none*
+    (``no test address``). The answer to the join probe is not stored, so a
+    name works when a client asked for it before.
+
+    No request is sent when a tunnel holds the default route, when the lease
+    is on another interface than the default route, when DHCP option 114 says
+    unrestricted, and while cafe mode is on. One that is under way is dropped
+    without a verdict when another network is joined, the link is lost, a
+    tunnel takes the default route, or cafe mode is set or ended by a command.
+
+    It needs :ref:`captive-join<unbound.conf.captive-join>`: without it this
+    option does nothing (``unbound-checkconf`` and the log say so).
+    *log-only* without the URL or the expected answer is an error.
+    With *no* nothing of this exists: no socket, no timer and no allocation.
+    A change needs a restart or ``reload``.
+
+    Default: ``no``
+
+
+@@UAHL@unbound.conf@captive-detect-url@@: *<"http://host[:port][/path]">*
+    The test page of :ref:`captive-detect<unbound.conf.captive-detect>`. The
+    host is a name or an IPv4 address.
+    Only ``http://`` is taken: a network with a login page cannot answer
+    https for the test host, so its page would never be seen.
+    Use a page whose answer does not change, for example the one that the
+    operating system uses itself.
+    Its whole answer, with the headers, has to fit in 8192 bytes: a larger
+    page is never judged *open*, and can be taken for a login page.
+    A change needs a restart or ``reload``.
+
+    Default: none
+
+
+@@UAHL@unbound.conf@captive-detect-expect@@: *<"STATUS [text]">*
+    What the test page of
+    :ref:`captive-detect<unbound.conf.captive-detect>` answers on an open
+    network: a status from 200 to 599 and, after a space, a text that is
+    somewhere in the body (its case counts), for example ``"200 Success"`` or
+    ``"204"``. The text is not looked for in the headers.
+    Without a text any complete answer with that status is *open*. A login
+    page can have the status 200 or be a redirect too, so give a text
+    with these.
+    A change needs a restart or ``reload``.
+
+    Default: none
 
 
 @@UAHL@unbound.conf@ede-serve-expired@@: *<yes or no>*

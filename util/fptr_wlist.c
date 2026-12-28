@@ -49,6 +49,7 @@
 #include "services/outside_network.h"
 #include "services/listen_dnsport.h"
 #include "services/cache_refresh.h"
+#include "services/captive_detect.h"
 #include "services/mesh.h"
 #include "services/localzone.h"
 #include "services/authzone.h"
@@ -126,6 +127,7 @@ fptr_whitelist_comm_point_raw(comm_point_callback_type *fptr)
 	else if(fptr == &remote_control_callback) return 1;
 	else if(fptr == &fast_reload_client_callback) return 1;
 	else if(fptr == &worker_captive_route_cb) return 1;
+	else if(fptr == &captive_detect_io_cb) return 1;
 #ifdef USE_DOH_UPSTREAM_H2
 	else if(fptr == &doh_h2_io_cb) return 1;
 #endif
@@ -143,6 +145,7 @@ fptr_whitelist_comm_timer(void (*fptr)(void*))
 	else if(fptr == &worker_cache_refresh_timer_cb) return 1;
 	else if(fptr == &worker_captive_timer_cb) return 1;
 	else if(fptr == &worker_captive_join_timer_cb) return 1;
+	else if(fptr == &captive_detect_timer_cb) return 1;
 	else if(fptr == &validate_suspend_timer_cb) return 1;
 #ifdef HAVE_NGTCP2
 	else if(fptr == &doq_timer_cb) return 1;

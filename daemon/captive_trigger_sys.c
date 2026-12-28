@@ -407,3 +407,35 @@ captive_sys_ops_free(void* arg)
 	(void)arg;
 #endif
 }
+
+int
+captive_sys_page_connect(struct sockaddr_storage* addr, socklen_t addrlen,
+	unsigned int ifindex)
+{
+	int fd = socket((int)addr->ss_family, SOCK_STREAM, 0);
+	if(fd == -1) {
+		log_err("captive-detect: no socket: %s", sock_strerror(errno));
+		return -1;
+	}
+	fd_set_nonblock(fd);
+	if(ifindex != 0 && captive_bind_socket(fd, addr, addrlen, ifindex)
+		!= 0) {
+		/* never sent the normal way instead */
+		log_err("captive-detect: could not bind to the interface: %s",
+			sock_strerror(errno));
+		sock_close(fd);
+		return -1;
+	}
+	if(connect(fd, (struct sockaddr*)addr, addrlen) == -1) {
+#ifndef USE_WINSOCK
+		if(errno != EINPROGRESS) {
+#else
+		if(WSAGetLastError() != WSAEINPROGRESS &&
+			WSAGetLastError() != WSAEWOULDBLOCK) {
+#endif
+			sock_close(fd);
+			return -2;
+		}
+	}
+	return fd;
+}

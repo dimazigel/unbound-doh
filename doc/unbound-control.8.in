@@ -952,6 +952,12 @@ unknown\fP (the last real window ended with no verdict; a log\-only window
 leaves \fBdetect: off\fP and tells how it ended only on the next line); and
 \fBjoin: last window ended: ...\fP (\fBjoin: last window (log\-only) ended:
 ...\fP for a log\-only window) with how and after how long.
+With \fI\%captive\-detect\fP on, a last line
+tells the verdict on the test page of the last join: \fBpage: open\fP,
+\fBpage: login page\fP or \fBpage: no usable answer\fP; or \fBpage: waiting\fP,
+\fBpage: dropped\fP (the network was gone, or a command set or ended cafe
+mode), \fBpage: not asked\fP (that join did not ask for it) or
+\fBpage: not asked yet\fP (no join since the start).
 .UNINDENT
 .INDENT 0.0
 .TP
@@ -2040,6 +2046,29 @@ Counted for the whole server.
 .B num.captive.join.probe_answered
 Number of questions for a probe name (the built\-in connectivity check
 names and \fBcaptive\-join\-names\fP) that a join window let through.
+Counted for the whole server.
+.UNINDENT
+.INDENT 0.0
+.TP
+.B num.captive.detect.open
+Number of joins whose test page
+(\fI\%captive\-detect\fP) was the expected
+one: an open network.
+Counted for the whole server.
+.UNINDENT
+.INDENT 0.0
+.TP
+.B num.captive.detect.login
+Number of joins whose test page was a login page. One that was found
+after the join probe had ended the window as open is counted here, and
+not in \fBnum.captive.join.login\fP.
+Counted for the whole server.
+.UNINDENT
+.INDENT 0.0
+.TP
+.B num.captive.detect.none
+Number of joins whose test page gave no usable answer, after the retry,
+or was not asked for because its address is not in the cache.
 Counted for the whole server.
 .UNINDENT
 .INDENT 0.0

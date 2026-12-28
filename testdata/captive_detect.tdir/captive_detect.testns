@@ -1,0 +1,21 @@
+; the address of the test host
+$ORIGIN example.com.
+$TTL 60
+
+ENTRY_BEGIN
+MATCH opcode qname qtype
+REPLY QR AA NOERROR
+ADJUST copy_id
+SECTION QUESTION
+test	IN	A
+SECTION ANSWER
+test	IN	A	127.0.0.1
+ENTRY_END
+
+ENTRY_BEGIN
+MATCH opcode
+REPLY QR AA NOERROR
+ADJUST copy_id copy_query
+SECTION QUESTION
+www	IN	A
+ENTRY_END

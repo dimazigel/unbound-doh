@@ -63,6 +63,7 @@
 #include "services/cache_refresh.h"
 #include "services/captive.h"
 #include "services/captive_trigger.h"
+#include "services/captive_detect.h"
 #include "daemon/captive_trigger_sys.h"
 #include "adblock/adb_regex.h"
 #include "services/mesh.h"
@@ -2654,6 +2655,18 @@ static void worker_join_closed(struct worker* worker,
 	const struct captive_window_end* e);
 static void worker_join_rearm(struct worker* worker);
 
+/** the request for the test page, if one is under way, ends with no verdict:
+ * it is of a network that is gone, or cafe mode begins or ends */
+static void
+worker_detect_cancel(struct worker* worker)
+{
+	if(!worker->captive_detect ||
+		!captive_detect_busy(worker->captive_detect, NULL))
+		return;
+	captive_detect_cancel(worker->captive_detect);
+	captive_join_page(worker->env.captive, "dropped");
+}
+
 int worker_captive_set(struct worker* worker, struct captive_args* a,
 	char* err, size_t errlen)
 {
@@ -2673,6 +2686,7 @@ int worker_captive_set(struct worker* worker, struct captive_args* a,
 	}
 	if(!worker_captive_unsuitable(worker, a, err, errlen))
 		return 0;
+	worker_detect_cancel(worker);
 	/* the hold first: the refreshes in flight are released as aborted
 	 * before the request list goes */
 	if(worker->env.cache_refresh)
@@ -2721,6 +2735,7 @@ int worker_captive_off(struct worker* worker)
 	int window;
 	if(!worker->env.captive)
 		return 0;
+	worker_detect_cancel(worker);
 	if(!captive_active(worker->env.captive, now, NULL)) {
 		struct captive_window_end e;
 		/* off, or its lease ran out: nothing is dropped or
@@ -2839,12 +2854,20 @@ worker_join_end_word(const struct captive_window_end* e, int hold_secs,
 			"a login page, cafe mode";
 	switch(e->why) {
 	case cje_open:
+		if(e->by == cje_page)
+			return e->shadow ? "the network is open, would go on "
+				"as normal (the test page was the expected "
+				"one)" : "the network is open (the test page "
+				"was the expected one)";
+		if(e->by != cje_doh)
+			return e->shadow ? "the network is open, would go on "
+				"as normal" : "the network is open";
 		return e->shadow ? "the network is open, would go on as "
 			"normal (a connection opened before the window may "
 			"have carried the probe)" : "the network is open";
 	case cje_timeout:
 		/* a shadow window asks its probe the normal way, not scoped
-		 * to the interface (nothing is scoped in log-only): on a
+		 * to the interface (only the test page is, in log-only): on a
 		 * network whose interface has no default route a real
 		 * window's scoped probe could have been answered */
 		snprintf(buf, len, "no verdict in %d s, unknown, %sfail "
@@ -2883,6 +2906,10 @@ worker_join_closed(struct worker* worker, const struct captive_window_end* e)
 		(unsigned)e->answered, e->shadow ? "would have answered" :
 		"answered", (unsigned)e->served,
 		e->shadow ? "; nothing was held or changed" : "");
+	/* the test page has the same time. It outlives a window that the join
+	 * probe ended: its answer says more than the DNS one */
+	if(e->why == cje_timeout && worker->captive_detect)
+		captive_detect_expire(worker->captive_detect);
 	if(e->shadow || e->login)
 		return;
 	slabhash_clear(worker->env.infra_cache->hosts);
@@ -3106,6 +3133,67 @@ worker_join_probe_start(struct worker* worker, unsigned int seq, int retried)
 			name, qinfo.qtype, qinfo.qclass);
 }
 
+/** the test page of a join has its verdict: log and count it, and end the
+ * window that it is for, if that is still open. Only the status number, the
+ * time and the interface are logged, nothing else of the answer */
+static void
+worker_detect_done(void* arg, const struct captive_detect_result* r)
+{
+	struct worker* worker = (struct worker*)arg;
+	struct captive* c = worker->env.captive;
+	int none = (r->verdict == cpv_none);
+	verbose(VERB_OPS, "captive-detect:%s %s, status %d, after %lld ms, "
+		"interface %s%s%s%s", captive_join_is_real(c) ? "" :
+		" (log-only)", captive_page_verdict_str(r->verdict), r->status,
+		r->ms, r->ifname[0] ? r->ifname : "unknown", none ? " (" : "",
+		none ? r->why : "", none ? ")" : "");
+	switch(r->verdict) {
+	case cpv_open:
+		captive_count_join(c, CAPTIVE_JC_DETECT_OPEN, 1);
+		captive_join_page(c, "open");
+		(void)worker_join_end(worker, r->seq, cje_page);
+		break;
+	case cpv_login:
+		captive_count_join(c, CAPTIVE_JC_DETECT_LOGIN, 1);
+		captive_join_page(c, "login page");
+		/* a login page that comes after the join probe closed the
+		 * window: only said and counted, there is no window to end */
+		if(!worker_join_login(worker, r->seq))
+			verbose(VERB_OPS, "captive-detect:%s a login page "
+				"after the join probe was answered, would "
+				"enter cafe mode", captive_join_is_real(c) ?
+				"" : " (log-only)");
+		break;
+	default:
+		captive_count_join(c, CAPTIVE_JC_DETECT_NONE, 1);
+		captive_join_page(c, "no usable answer");
+		break;
+	}
+}
+
+/** ask for the test page of a join, with captive-detect. The request is
+ * bound to the interface of the lease, in log-only too: it is about that
+ * network. It has the time of the window */
+static void
+worker_detect_start(struct worker* worker, const struct captive_join_info* info,
+	unsigned int seq)
+{
+	unsigned int ifindex = info->lease.ifindex;
+	long long left;
+	if(!worker->captive_detect || worker_join_cafe_on(worker))
+		return;
+	left = captive_join_seq_left_ms(worker->env.captive, seq);
+	if(left < 0)
+		return;
+#ifdef HAVE_IF_NAMETOINDEX
+	if(ifindex == 0 && info->lease.ifname[0])
+		ifindex = if_nametoindex(info->lease.ifname);
+#endif
+	captive_join_page(worker->env.captive, "waiting");
+	captive_detect_start(worker->captive_detect, seq, info->lease.ifname,
+		ifindex, left);
+}
+
 void
 worker_captive_join_timer_cb(void* arg)
 {
@@ -3165,6 +3253,7 @@ worker_join_forget(struct worker* worker, const char* ifname)
 static void
 worker_join_tunnel(struct worker* worker)
 {
+	worker_detect_cancel(worker);
 	(void)worker_join_end(worker, 0, cje_tunnel);
 	worker_join_forget(worker, NULL);
 }
@@ -3201,6 +3290,10 @@ worker_join_edge_cb(void* arg, const struct captive_join_info* info,
 			real ? "" : " (log-only)");
 		return;
 	}
+	/* a new network: the test page of the one before says nothing now */
+	worker_detect_cancel(worker);
+	if(worker->captive_detect)
+		captive_join_page(c, "not asked");
 	switch(captive_opt114_parse(info->lease.opt114, info->lease.opt114_len,
 		uri, sizeof(uri))) {
 	case cjo_unrestricted: unrestricted = 1; break;
@@ -3212,9 +3305,9 @@ worker_join_edge_cb(void* arg, const struct captive_join_info* info,
 		/* the shadow window: judges, counts and logs; no state of
 		 * cafe mode changes, nothing is dropped, held or scoped */
 		if(worker_join_cafe_on(worker)) {
-			/* its only way to a verdict is the join probe, which
-			 * asks the normal upstreams: not in cafe mode. A
-			 * window without it would only run to its hold time
+			/* its join probe asks the normal upstreams, and the
+			 * test page is not asked for: not in cafe mode. A
+			 * window without them would only run to its hold time
 			 * and count as one that timed out */
 			verbose(VERB_OPS, "captive-join: no window (log-only): "
 				"cafe mode is on, the join probe would ask the "
@@ -3239,6 +3332,7 @@ worker_join_edge_cb(void* arg, const struct captive_join_info* info,
 			(void)worker_join_end(worker, seq, cje_open);
 		else {
 			worker_join_rearm(worker);
+			worker_detect_start(worker, info, seq);
 			worker_join_probe_start(worker, seq, 0);
 		}
 		return;
@@ -3300,8 +3394,8 @@ worker_join_edge_cb(void* arg, const struct captive_join_info* info,
 			"servers %s, all but the probe names held for %d s%s",
 			a.ifname[0]?a.ifname:"unknown", servers[0]?servers:
 			"none", worker->env.cfg->captive_join_hold, page ?
-			"; option 114 gave a URI: a page verdict is required, "
-			"the window ends at the hold time" : "");
+			"; option 114 gave a URI: a page verdict is required" :
+			"");
 	}
 	if(unrestricted) {
 		verbose(VERB_OPS, "captive-join: option 114 says the network "
@@ -3310,6 +3404,7 @@ worker_join_edge_cb(void* arg, const struct captive_join_info* info,
 		return;
 	}
 	worker_join_rearm(worker);
+	worker_detect_start(worker, info, seq);
 	worker_join_probe_start(worker, seq, 0);
 }
 
@@ -3320,6 +3415,10 @@ worker_join_leave_cb(void* arg, const char* ifname)
 	struct worker* worker = (struct worker*)arg;
 	if(!worker->env.captive)
 		return;
+	/* also when its window ended before */
+	if(worker->captive_detect &&
+		captive_detect_busy(worker->captive_detect, ifname))
+		worker_detect_cancel(worker);
 	if(captive_join_window_on(worker->env.captive, ifname)) {
 		verbose(VERB_OPS, "captive-join: %s left, the window ends",
 			ifname);
@@ -3360,6 +3459,22 @@ worker_captive_join_verdict(struct worker* worker, const char* word,
 	}
 	snprintf(err, errlen, "error: unknown verdict %s", word);
 	return 0;
+}
+
+int
+worker_captive_join_test_page(struct worker* worker, const char* word)
+{
+	enum captive_page_verdict v;
+	if(!worker->captive_detect)
+		return 0;
+	if(strcmp(word, "open") == 0)
+		v = cpv_open;
+	else if(strcmp(word, "login") == 0)
+		v = cpv_login;
+	else if(strcmp(word, "none") == 0)
+		v = cpv_none;
+	else	return 0;
+	return captive_detect_test_verdict(worker->captive_detect, v);
 }
 
 void
@@ -3514,6 +3629,12 @@ worker_captive_trigger_start(struct worker* worker)
 		log_err("captive-join: could not create the window's timer");
 	captive_trigger_set_hooks(worker->captive_trigger,
 		worker_join_edge_cb, worker_join_leave_cb, worker);
+	if(cfg->captive_detect != CFG_CAPTIVE_JOIN_NO)
+		worker->captive_detect = captive_detect_create(worker->base,
+			cfg, worker->env.rrset_cache, captive_sys_page_connect,
+			worker_detect_done, worker);
+	if(worker->captive_detect)
+		captive_join_page(worker->env.captive, "not asked yet");
 	if(mode == CFG_CAPTIVE_TRIG_ROUTE) {
 		worker->captive_route_fd = captive_sys_route_open();
 		if(worker->captive_route_fd != -1) {
@@ -3549,6 +3670,12 @@ worker_captive_trigger_start(struct worker* worker)
 static void
 worker_captive_trigger_stop(struct worker* worker)
 {
+	if(worker->captive_detect) {
+		/* a request that is under way goes with no verdict */
+		captive_detect_delete(worker->captive_detect);
+		worker->captive_detect = NULL;
+		captive_join_page(worker->env.captive, NULL);
+	}
 	if(worker->captive_route) {
 		comm_point_delete(worker->captive_route);
 		worker->captive_route = NULL;
@@ -3883,6 +4010,10 @@ worker_init(struct worker* worker, struct config_file *cfg,
 #endif
 	if(worker->thread_num == 0 && worker->join_gate)
 		worker_captive_trigger_start(worker);
+	else if(worker->thread_num == 0 &&
+		cfg->captive_detect != CFG_CAPTIVE_JOIN_NO)
+		log_warn("captive-detect does nothing without captive-join: "
+			"the test page is asked for when a join window opens");
 	/* zone transfer tasks, setup once per process, if any */
 	if(worker->env.auth_zones
 #ifndef THREADS_DISABLED

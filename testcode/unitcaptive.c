@@ -42,6 +42,8 @@
 #include "testcode/unitmain.h"
 #include "services/captive.h"
 #include "services/captive_trigger.h"
+#include "services/captive_detect.h"
+#include "services/cache/rrset.h"
 #include "services/modstack.h"
 #include "util/module.h"
 #include "iterator/iter_delegpt.h"
@@ -50,6 +52,10 @@
 #include "util/config_file.h"
 #include "util/regional.h"
 #include "sldns/str2wire.h"
+#include "sldns/sbuffer.h"
+#include "util/alloc.h"
+#include "util/netevent.h"
+#include "util/data/packed_rrset.h"
 #include <time.h>
 #ifdef HAVE_NET_IF_H
 #include <net/if.h>
@@ -3352,6 +3358,743 @@ trigger_test(void)
 	trigger_leave_test();
 }
 
+/* ---- the login page detector (services/captive_detect.c) ---- */
+
+/** judge a copy of the bytes that is exactly as long as they are, so that
+ * a read past the end is seen by an address sanitizer */
+static enum captive_page_verdict
+page_judge(const char* s, size_t len, enum captive_page_end end,
+	const char* expect, int* status)
+{
+	struct captive_page_expect ex;
+	enum captive_page_verdict v;
+	uint8_t* b = (uint8_t*)malloc(len?len:1);
+	unit_assert(b);
+	unit_assert(captive_detect_parse_expect(expect, &ex) == NULL);
+	if(len) memmove(b, s, len);
+	v = captive_page_judge(b, len, end, &ex, status);
+	unit_assert(end == cpe_more || v != cpv_undecided);
+	free(b);
+	return v;
+}
+
+/** a whole answer (a string): the verdict and the status */
+static void
+page_is(const char* s, enum captive_page_end end, const char* expect,
+	enum captive_page_verdict want, int want_status)
+{
+	int status = -1;
+	enum captive_page_verdict v = page_judge(s, strlen(s), end, expect,
+		&status);
+	if(v != want || status != want_status)
+		printf("page '%s' end %d expect '%s': got %s %d, want %s %d\n",
+			s, (int)end, expect, captive_page_verdict_str(v),
+			status, captive_page_verdict_str(want), want_status);
+	unit_assert(v == want);
+	unit_assert(status == want_status);
+}
+
+/** feed an answer byte by byte: undecided until decided_at bytes are there,
+ * then the verdict, which more bytes do not change */
+static void
+page_split(const char* s, size_t len, const char* expect, size_t decided_at,
+	enum captive_page_verdict want, int want_status)
+{
+	size_t i;
+	int status;
+	for(i=0; i<=len; i++) {
+		enum captive_page_verdict v = page_judge(s, i, cpe_more,
+			expect, &status);
+		if(v != (i < decided_at ? cpv_undecided : want))
+			printf("split at %d of %d: got %s\n", (int)i, (int)len,
+				captive_page_verdict_str(v));
+		unit_assert(v == (i < decided_at ? cpv_undecided : want));
+		if(i >= decided_at)
+			unit_assert(status == want_status);
+	}
+}
+
+/** the rows of the verdict */
+static void
+detect_verdict_test(void)
+{
+	const char* ok = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"
+		"Content-Length: 20\r\n\r\n<TITLE>Success</TITL";
+	const char* chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n"
+		"\r\n6\r\nxxxSuc\r\n4;ext=1\r\ncess\r\n0\r\nT: v\r\n\r\n";
+	const char* portal = "HTTP/1.1 302 Found\r\nLocation: "
+		"http://198.51.100.1/login?mac=0\r\nContent-Length: 0\r\n\r\n";
+	const enum captive_page_end ends[] = {cpe_closed, cpe_reset,
+		cpe_deadline, cpe_full};
+	size_t i;
+	unit_show_feature("captive detect verdict");
+	/* the expected answer */
+	page_is(ok, cpe_more, "200 Success", cpv_open, 200);
+	page_is(ok, cpe_closed, "200 Success", cpv_open, 200);
+	page_is(ok, cpe_more, "200", cpv_open, 200);
+	page_split(ok, strlen(ok), "200 Success", strlen(ok), cpv_open, 200);
+	page_is(chunked, cpe_more, "200 Success", cpv_open, 200);
+	page_split(chunked, strlen(chunked), "200 Success", strlen(chunked),
+		cpv_open, 200);
+	/* no length: complete when the server closes, not before */
+	page_is("HTTP/1.0 200 OK\r\n\r\nSuccess", cpe_more, "200 Success",
+		cpv_undecided, 200);
+	page_is("HTTP/1.0 200 OK\r\n\r\nSuccess", cpe_closed, "200 Success",
+		cpv_open, 200);
+	page_is("HTTP/1.0 200 OK\r\n\r\nSuccess", cpe_reset, "200 Success",
+		cpv_none, 200);
+	page_is("HTTP/1.0 200 OK\r\n\r\nSuccess", cpe_deadline, "200 Success",
+		cpv_none, 200);
+	/* another 200: a login page */
+	page_is("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", cpe_more,
+		"200 Success", cpv_login, 200);
+	page_is("HTTP/1.1 200 OK\r\n\r\nhello", cpe_closed, "200 Success",
+		cpv_login, 200);
+	page_is("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", cpe_more,
+		"200 Success", cpv_login, 200);
+	page_is("HTTP/1.1 200 OK\r\n\r\n", cpe_closed, "200 Success",
+		cpv_login, 200);
+	page_is("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+		"0\r\n\r\n", cpe_more, "200 Success", cpv_login, 200);
+	page_is(ok, cpe_more, "204", cpv_login, 200);
+	/* the text counts in the body only, and its case counts */
+	page_is("HTTP/1.1 200 Success\r\nX: Success\r\nContent-Length: 2\r\n"
+		"\r\nno", cpe_more, "200 Success", cpv_login, 200);
+	page_is("HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nsuccess",
+		cpe_more, "200 Success", cpv_login, 200);
+	/* bytes after the answer are no part of it */
+	page_is("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nnoSuccess",
+		cpe_more, "200 Success", cpv_login, 200);
+	/* a redirect and 511: at the status line, whatever follows */
+	page_split(portal, strlen(portal), "200 Success",
+		strlen("HTTP/1.1 302 Found\r\n"), cpv_login, 302);
+	for(i=300; i<=308; i++) {
+		char line[32];
+		snprintf(line, sizeof(line), "HTTP/1.1 %d x\r\n", (int)i);
+		page_is(line, cpe_more, "200", cpv_login, (int)i);
+	}
+	for(i=0; i<sizeof(ends)/sizeof(ends[0]); i++) {
+		page_is("HTTP/1.1 302 Found\r\n", ends[i], "200 Success",
+			cpv_login, 302);
+		page_is("HTTP/1.1 302\n", ends[i], "200", cpv_login, 302);
+		page_is("HTTP/1.1 511 Network Authentication Required\r\nX",
+			ends[i], "200 Success", cpv_login, 511);
+		page_is("HTTP/1.1 302 Found\r\nContent-Length: -1\r\n\r\n",
+			ends[i], "200 Success", cpv_login, 302);
+		/* the status line is not all there */
+		page_is("HTTP/1.1 302 Found", ends[i], "200", cpv_none, 0);
+		/* a 200 that is cut off */
+		page_is("HTTP/1.1 200 OK\r\nContent-Le", ends[i],
+			"200 Success", ends[i] == cpe_full ? cpv_login :
+			cpv_none, 200);
+		page_is("HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nhello",
+			ends[i], "200 Success", ends[i] == cpe_full ?
+			cpv_login : cpv_none, 200);
+		page_is("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+			"5\r\nhello\r\n", ends[i], "200 Success", ends[i] ==
+			cpe_full ? cpv_login : cpv_none, 200);
+		/* the text is there, but not the end: not known */
+		page_is("HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nSuccess",
+			ends[i], "200 Success", cpv_none, 200);
+		page_is("HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nhello",
+			ends[i], "200", cpv_none, 200);
+		/* nothing, no HTTP, another status */
+		page_is("", ends[i], "200 Success", cpv_none, 0);
+		page_is("<html>login</html>\n", ends[i], "200", cpv_none, 0);
+		page_is("SSH-2.0-x\r\n", ends[i], "200", cpv_none, 0);
+		page_is("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+			ends[i], "200 Success", cpv_none, 404);
+		page_is("HTTP/1.1 503 x\r\n\r\n", ends[i], "200", cpv_none, 503);
+		page_is("HTTP/1.1 407 x\r\n\r\n", ends[i], "200", cpv_none, 407);
+		page_is("HTTP/1.1 204 x\r\n\r\n", ends[i], "200", cpv_none, 204);
+		page_is("HTTP/1.1 206 x\r\n\r\n", ends[i], "200", cpv_none, 206);
+	}
+	page_is("", cpe_more, "200", cpv_undecided, 0);
+	page_is("HTTP/1.1 404 Not Found\r\n", cpe_more, "200", cpv_none, 404);
+	/* an expected status that is no 200 comes first */
+	page_is("HTTP/1.1 204 No Content\r\n\r\n", cpe_more, "204", cpv_open,
+		204);
+	page_is("HTTP/1.1 204 No Content\r\nContent-Length: 9\r\n\r\n",
+		cpe_more, "204", cpv_open, 204);
+	page_is("HTTP/1.1 304 x\r\nContent-Length: 9\r\n\r\n", cpe_more,
+		"304", cpv_open, 304);
+	page_is("HTTP/1.1 204 No Content\r\n", cpe_more, "204", cpv_undecided,
+		204);
+	page_is("HTTP/1.1 204 No Content\r\n", cpe_reset, "204", cpv_none,
+		204);
+	page_split(portal, strlen(portal), "302", strlen(portal), cpv_open,
+		302);
+	page_is(portal, cpe_more, "302 text", cpv_login, 302);
+	page_is(portal, cpe_more, "301", cpv_login, 302);
+	page_is("HTTP/1.1 302 Found\r\n", cpe_reset, "302", cpv_none, 302);
+	page_is("HTTP/1.1 511 x\r\nContent-Length: 0\r\n\r\n", cpe_more, "511",
+		cpv_open, 511);
+	page_is("HTTP/1.1 404 x\r\nContent-Length: 2\r\n\r\nno", cpe_more,
+		"404 yes", cpv_none, 404);
+	page_is("HTTP/1.1 404 x\r\nContent-Length: 3\r\n\r\nyes", cpe_more,
+		"404 yes", cpv_open, 404);
+	/* 1xx answers are skipped */
+	page_is("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 302 x\r\n", cpe_more,
+		"200", cpv_login, 302);
+	page_is("HTTP/1.1 103 Early\r\nLink: x\r\n\r\nHTTP/1.1 100 C\r\n\r\n"
+		"HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nSuccess", cpe_more,
+		"200 Success", cpv_open, 200);
+	page_is("HTTP/1.1 100 Continue\r\n\r\n", cpe_more, "200",
+		cpv_undecided, 0);
+	page_is("HTTP/1.1 100 Continue\r\n\r\n", cpe_closed, "200", cpv_none,
+		0);
+}
+
+/** what a hostile network can send */
+static void
+detect_hostile_test(void)
+{
+	/* a Content-Length that is none, or two that differ */
+	const char* const bad[] = {"-1", "-0", "+5", "5x", "", " ", "5, 5",
+		"0x5", "5\r\nContent-Length: 6", "6\r\nX: y\r\ncontent-length: 5",
+		"5\r\nContent-Length: ", NULL};
+	const char* const huge[] = {"18446744073709551616",
+		"18446744073709551621", "4294967301", "9223372036854775807",
+		"99999999999999999999999999999999999999999999999999", NULL};
+	const char* const badchunk[] = {"\r\n", "-5\r\nhello\r\n",
+		"x\r\n", "5\r\nhelloX\r\n0\r\n\r\n", " 5\r\nhello\r\n",
+		"0x5\r\nhello\r\n", ";5\r\n", NULL};
+	const char* const hugechunk[] = {"FFFFFFFFFFFFFFFF\r\nhello",
+		"10000000000000005\r\nhello\r\n0\r\n\r\n",
+		"ffffffffffffffffffffffffffffffffffff\r\nhello", NULL};
+	const char nul[] = "HTTP/1.1 200 OK\r\nX: a\0b\r\nContent-Length: 11"
+		"\r\n\r\na\0b\0Success";
+	char s[CAPTIVE_DETECT_BUF+1];
+	size_t n, i;
+	int status, r;
+	unit_show_feature("captive detect hostile answers");
+	for(i=0; bad[i]; i++) {
+		snprintf(s, sizeof(s), "HTTP/1.1 200 OK\r\nContent-Length: %s"
+			"\r\n\r\nhello", bad[i]);
+		page_is(s, cpe_more, "200 Success", cpv_none, 200);
+		page_is(s, cpe_closed, "200", cpv_none, 200);
+	}
+	/* twice the same is one */
+	page_is("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length:  2 "
+		"\r\n\r\nno", cpe_more, "200 Success", cpv_login, 200);
+	for(i=0; huge[i]; i++) {
+		snprintf(s, sizeof(s), "HTTP/1.1 200 OK\r\nContent-Length: %s"
+			"\r\n\r\nhello", huge[i]);
+		page_is(s, cpe_more, "200 Success", cpv_undecided, 200);
+		page_is(s, cpe_closed, "200 Success", cpv_none, 200);
+		page_is(s, cpe_full, "200 Success", cpv_login, 200);
+	}
+	for(i=0; badchunk[i]; i++) {
+		snprintf(s, sizeof(s), "HTTP/1.1 200 OK\r\nTransfer-Encoding: "
+			"chunked\r\n\r\n%s", badchunk[i]);
+		page_is(s, cpe_more, "200 Success", cpv_none, 200);
+	}
+	for(i=0; hugechunk[i]; i++) {
+		snprintf(s, sizeof(s), "HTTP/1.1 200 OK\r\nTransfer-Encoding: "
+			"chunked\r\n\r\n%s", hugechunk[i]);
+		page_is(s, cpe_more, "200 hello", cpv_undecided, 200);
+		page_is(s, cpe_closed, "200 hello", cpv_none, 200);
+	}
+	/* the chunks win over a length, the case of the word is any */
+	page_is("HTTP/1.1 200 OK\r\nContent-Length: 1\r\ntransfer-encoding: "
+		"gzip, Chunked\r\n\r\n7\r\nSuccess\r\n0\r\n\r\n", cpe_more,
+		"200 Success", cpv_open, 200);
+	/* NUL bytes are bytes */
+	page_split(nul, sizeof(nul)-1, "200 Success", sizeof(nul)-1, cpv_open,
+		200);
+	r = (int)page_judge("HTTP/1.1 200\0OK\r\n\r\n", 18, cpe_closed, "200",
+		&status);
+	unit_assert(r == (int)cpv_none && status == 0);
+	/* bare LF ends a line, a folded line is no header of its own */
+	page_is("HTTP/1.1 200 OK\nContent-Length: 7\n\nSuccess", cpe_more,
+		"200 Success", cpv_open, 200);
+	page_is("HTTP/1.1 200 OK\r\nX: y\r\n Content-Length: 1\r\n"
+		"Content-Length: 7\r\n\r\nSuccess", cpe_more, "200 Success",
+		cpv_open, 200);
+	/* status lines that are none */
+	page_is("HTTP/1.1 20\r\n", cpe_more, "200", cpv_none, 0);
+	page_is("HTTP/1.1 2000 OK\r\n", cpe_more, "200", cpv_none, 0);
+	page_is("HTTP/1.1 999 OK\r\n", cpe_more, "200", cpv_none, 0);
+	page_is("HTTP/1.1 000 OK\r\n", cpe_more, "200", cpv_none, 0);
+	page_is("HTTP/1.1  302 OK\r\n", cpe_more, "200", cpv_none, 0);
+	page_is("HTTP/11 302 OK\r\n", cpe_more, "200", cpv_none, 0);
+	page_is("HTTP/1.1 -02 OK\r\n", cpe_more, "200", cpv_none, 0);
+	page_is("\r\n\r\n", cpe_more, "200", cpv_none, 0);
+	page_is("\n", cpe_more, "200", cpv_none, 0);
+	/* one line that fills the buffer */
+	memset(s, 'A', sizeof(s));
+	s[CAPTIVE_DETECT_BUF] = 0;
+	r = (int)page_judge(s, CAPTIVE_DETECT_BUF, cpe_full, "200", &status);
+	unit_assert(r == (int)cpv_none && status == 0);
+	memmove(s, "HTTP/1.1 302 ", 13);
+	r = (int)page_judge(s, CAPTIVE_DETECT_BUF, cpe_full, "200", &status);
+	unit_assert(r == (int)cpv_none && status == 0);
+	/* a header line that does, and a page that does */
+	memmove(s, "HTTP/1.1 200 OK\r\nX: ", 20);
+	r = (int)page_judge(s, CAPTIVE_DETECT_BUF, cpe_full, "200 Success",
+		&status);
+	unit_assert(r == (int)cpv_login && status == 200);
+	memmove(s, "HTTP/1.1 200 OK\r\n\r\n", 19);
+	r = (int)page_judge(s, CAPTIVE_DETECT_BUF, cpe_full, "200 Success",
+		&status);
+	unit_assert(r == (int)cpv_login && status == 200);
+	memmove(s+CAPTIVE_DETECT_BUF-7, "Success", 7);
+	r = (int)page_judge(s, CAPTIVE_DETECT_BUF, cpe_full, "200 Success",
+		&status);
+	unit_assert(r == (int)cpv_none && status == 200);
+	/* an answer that ends with the last byte of the buffer is complete */
+	n = (size_t)snprintf(s, sizeof(s), "HTTP/1.1 200 OK\r\n"
+		"Content-Length: %d\r\n\r\n", CAPTIVE_DETECT_BUF-41);
+	unit_assert(n == 41);
+	memset(s+n, 'A', CAPTIVE_DETECT_BUF-n);
+	memmove(s+n, "Success", 7);
+	r = (int)page_judge(s, CAPTIVE_DETECT_BUF, cpe_full, "200 Success",
+		&status);
+	unit_assert(r == (int)cpv_open && status == 200);
+	/* many one byte chunks */
+	n = (size_t)snprintf(s, sizeof(s), "HTTP/1.1 200 OK\r\n"
+		"Transfer-Encoding: chunked\r\n\r\n");
+	for(i=0; n+6 <= CAPTIVE_DETECT_BUF; i++) {
+		memmove(s+n, "1\r\nS\r\n", 6);
+		n += 6;
+	}
+	r = (int)page_judge(s, n, cpe_full, "200 Success", &status);
+	unit_assert(r == (int)cpv_login);
+	r = (int)page_judge(s, n, cpe_full, "200 SSSSSSSS", &status);
+	unit_assert(r == (int)cpv_none);
+	/* any bytes at all: no crash, and a verdict at the end */
+	for(i=0; i<20000; i++) {
+		static const char* const part[] = {"HTTP/1.1 200 OK\r\n",
+			"HTTP/1.1 100 C\r\n", "\r\n", "\n", "Content-Length: 5",
+			"Transfer-Encoding: chunked\r\n", "5\r\n", "0\r\n", ":",
+			"Success", "\r", " ", "ffffffff", "9999999999"};
+		n = 0;
+		while(n < 200 && random()%16 != 0) {
+			const char* p = part[random()%
+				(sizeof(part)/sizeof(part[0]))];
+			if(random()%8 == 0)
+				s[n++] = (char)(random()&0xff);
+			memmove(s+n, p, strlen(p));
+			n += strlen(p);
+		}
+		(void)page_judge(s, n, cpe_more, "200 Success", &status);
+		(void)page_judge(s, n, cpe_closed, "200 Success", &status);
+	}
+}
+
+/** captive-detect-url and captive-detect-expect */
+static void
+detect_parse_test(void)
+{
+	const char* const bad[] = {"", "http://", "https://example.com/",
+		"HTTPS://example.com/", "ftp://example.com/", "example.com",
+		"http:/example.com", "http:///path", "http://:80/",
+		"http://example.com:/", "http://example.com:0/",
+		"http://example.com:65536/", "http://example.com:99999999999/",
+		"http://example.com:8x/", "http://example.com:-1/",
+		"http://user@example.com/", "http://user:pw@example.com/",
+		"http://[2001:db8::1]/", "http://example.com/a b",
+		"http://example.com/a\r\nX: y", "http://example.com/\x7f",
+		"http://example.com/\xc3\xa9", "http://exa mple.com/",
+		"http://example.com/#top", "http://example..com/",
+		"http://.example.com/", "http://./", "http://example.com?x",
+		"http://192.0.2/", "http://192.0.2.256/", "http://1/",
+		"http://192.0.2.1.5/", "http://192.0.2.1./",
+		"http://0.0.0.0/", "http://224.0.0.1/",
+		"http://exam\\ple.com/", "http://*.example.com/", NULL};
+	const char* const badex[] = {"", " ", "Success", "20", "2000",
+		"200Success", "100", "099", "600", "-200", "200\tx", "204 x",
+		"304 x", NULL};
+	struct captive_page_url u;
+	struct captive_page_expect ex;
+	struct config_file* cfg = config_create();
+	char s[CAPTIVE_DETECT_URL_MAX+64];
+	const char* why;
+	char* v = NULL;
+	int i;
+	unit_show_feature("captive detect options");
+	unit_assert(cfg);
+	unit_assert(!captive_detect_parse_url("http://example.com", &u));
+	unit_assert(strcmp(u.host, "example.com") == 0 && u.port == 80);
+	unit_assert(strcmp(u.path, "/") == 0 && !u.literal);
+	unit_assert(u.namelen == 13);
+	unit_assert(ntohs(u.addr.sin_port) == 80);
+	unit_assert(!captive_detect_parse_url(
+		"HTTP://Www.Example.com:8080/a/b.html?q=1&r=%20", &u));
+	unit_assert(strcmp(u.host, "Www.Example.com") == 0 && u.port == 8080);
+	unit_assert(strcmp(u.path, "/a/b.html?q=1&r=%20") == 0);
+	unit_assert(!captive_detect_parse_url("http://192.0.2.80:81/x", &u));
+	unit_assert(u.literal && u.port == 81 &&
+		u.addr.sin_addr.s_addr == inet_addr("192.0.2.80") &&
+		ntohs(u.addr.sin_port) == 81);
+	for(i=0; bad[i]; i++) {
+		why = captive_detect_parse_url(bad[i], &u);
+		if(!why) printf("url '%s' was taken\n", bad[i]);
+		unit_assert(why && why[0]);
+	}
+	/* https says why */
+	unit_assert(strstr(captive_detect_parse_url("https://example.com/",
+		NULL), "https") != NULL);
+	/* the longest URL, and one more */
+	memset(s, 'a', sizeof(s));
+	memmove(s, "http://example.com/", 19);
+	s[CAPTIVE_DETECT_URL_MAX] = 0;
+	unit_assert(!captive_detect_parse_url(s, &u));
+	unit_assert(strlen(u.path) == CAPTIVE_DETECT_URL_MAX-18);
+	s[CAPTIVE_DETECT_URL_MAX] = 'a';
+	s[CAPTIVE_DETECT_URL_MAX+1] = 0;
+	unit_assert(captive_detect_parse_url(s, &u) != NULL);
+	/* expect */
+	unit_assert(!captive_detect_parse_expect("200", &ex));
+	unit_assert(ex.status == 200 && ex.text[0] == 0);
+	unit_assert(!captive_detect_parse_expect("200 ", &ex));
+	unit_assert(ex.status == 200 && ex.text[0] == 0);
+	unit_assert(!captive_detect_parse_expect("204", &ex));
+	unit_assert(ex.status == 204);
+	unit_assert(!captive_detect_parse_expect("200  All is well ", &ex));
+	unit_assert(strcmp(ex.text, "All is well ") == 0);
+	for(i=0; badex[i]; i++)
+		unit_assert(captive_detect_parse_expect(badex[i], &ex) != NULL);
+	memset(s, 'a', sizeof(s));
+	memmove(s, "200 ", 4);
+	s[4+CAPTIVE_DETECT_TEXT_MAX] = 0;
+	unit_assert(!captive_detect_parse_expect(s, &ex));
+	s[4+CAPTIVE_DETECT_TEXT_MAX] = 'a';
+	s[5+CAPTIVE_DETECT_TEXT_MAX] = 0;
+	unit_assert(captive_detect_parse_expect(s, &ex) != NULL);
+	/* the options */
+	unit_assert(cfg->captive_detect == CFG_CAPTIVE_JOIN_NO);
+	unit_assert(!cfg->captive_detect_url && !cfg->captive_detect_expect);
+	unit_assert(!config_set_option(cfg, "captive-detect:", "yes"));
+	unit_assert(!config_set_option(cfg, "captive-detect:", "maybe"));
+	unit_assert(cfg->captive_detect == CFG_CAPTIVE_JOIN_NO);
+	unit_assert(config_set_option(cfg, "captive-detect:", "log-only"));
+	unit_assert(cfg->captive_detect == CFG_CAPTIVE_JOIN_LOGONLY);
+	unit_assert(!config_set_option(cfg, "captive-detect-url:",
+		"https://example.com/"));
+	unit_assert(!cfg->captive_detect_url);
+	unit_assert(config_set_option(cfg, "captive-detect-url:",
+		"http://example.com/"));
+	unit_assert(config_set_option(cfg, "captive-detect-url:",
+		"http://example.com/2"));
+	unit_assert(!config_set_option(cfg, "captive-detect-expect:", "x"));
+	unit_assert(config_set_option(cfg, "captive-detect-expect:",
+		"200 Success"));
+	unit_assert(config_get_option_collate(cfg, "captive-detect", &v) == 0);
+	unit_assert(strcmp(v, "log-only") == 0);
+	free(v);
+	unit_assert(config_get_option_collate(cfg, "captive-detect-url", &v)
+		== 0);
+	unit_assert(strcmp(v, "http://example.com/2") == 0);
+	free(v);
+	unit_assert(config_get_option_collate(cfg, "captive-detect-expect",
+		&v) == 0);
+	unit_assert(strcmp(v, "200 Success") == 0);
+	free(v);
+	config_delete(cfg);
+}
+
+/** store a record of the test host in the cache
+ * @param rdata: 4 bytes for A, a name as text for CNAME. */
+static void
+detect_store(struct rrset_cache* cache, struct alloc_cache* alloc,
+	const char* owner, uint16_t type, const char* rdata, time_t ttl,
+	enum sec_status sec)
+{
+	struct ub_packed_rrset_key* k = alloc_special_obtain(alloc);
+	struct packed_rrset_data* d;
+	struct rrset_ref ref;
+	uint8_t name[256], rd[256];
+	size_t namelen = sizeof(name), rdlen = sizeof(rd);
+	unit_assert(k);
+	unit_assert(sldns_str2wire_dname_buf(owner, name, &namelen) == 0);
+	if(type == LDNS_RR_TYPE_A) {
+		memmove(rd, rdata, 4);
+		rdlen = 4;
+	} else	unit_assert(sldns_str2wire_dname_buf(rdata, rd, &rdlen) == 0);
+	k->rk.dname = memdup(name, namelen);
+	k->rk.dname_len = namelen;
+	k->rk.type = htons(type);
+	k->rk.rrset_class = htons(LDNS_RR_CLASS_IN);
+	k->rk.flags = 0;
+	k->entry.hash = rrset_key_hash(&k->rk);
+	d = (struct packed_rrset_data*)calloc(1, sizeof(*d)+sizeof(size_t)+
+		sizeof(uint8_t*)+sizeof(time_t)+2+rdlen);
+	unit_assert(k->rk.dname && d);
+	d->ttl = ttl;
+	d->count = 1;
+	d->security = sec;
+	d->trust = rrset_trust_ans_noAA;
+	d->rr_len = (size_t*)((uint8_t*)d + sizeof(*d));
+	d->rr_len[0] = 2 + rdlen;
+	packed_rrset_ptr_fixup(d);
+	d->rr_ttl[0] = ttl;
+	sldns_write_uint16(d->rr_data[0], (uint16_t)rdlen);
+	memmove(d->rr_data[0]+2, rd, rdlen);
+	k->entry.data = d;
+	ref.key = k;
+	ref.id = k->id;
+	(void)rrset_cache_update(cache, &ref, alloc, 0);
+}
+
+/** the address of a host in the cache, as text, "" if none */
+static const char*
+detect_addr(struct rrset_cache* cache, const char* host)
+{
+	static char s[32];
+	uint8_t name[256];
+	size_t len = sizeof(name);
+	struct sockaddr_in a;
+	memset(&a, 0, sizeof(a));
+	unit_assert(sldns_str2wire_dname_buf(host, name, &len) == 0);
+	s[0] = 0;
+	if(captive_detect_cached_addr(cache, name, len, &a))
+		unit_assert(inet_ntop(AF_INET, &a.sin_addr, s,
+			(socklen_t)sizeof(s)) != NULL);
+	return s;
+}
+
+/** the address of the test host from the cache */
+static void
+detect_cache_test(void)
+{
+	struct config_file* cfg = config_create();
+	struct alloc_cache alloc;
+	struct rrset_cache* cache;
+	time_t now = time(NULL);
+	char a[64], b[64];
+	int i;
+	unit_show_feature("captive detect cached address");
+	unit_assert(cfg);
+	config_auto_slab_values(cfg);
+	alloc_init(&alloc, NULL, 1);
+	cache = rrset_cache_create(cfg, &alloc);
+	unit_assert(cache);
+	unit_assert(strcmp(detect_addr(cache, "www.example.com"), "") == 0);
+	detect_store(cache, &alloc, "www.example.com", LDNS_RR_TYPE_A,
+		"\300\000\002\001", now+100, sec_status_unchecked);
+	unit_assert(strcmp(detect_addr(cache, "WWW.example.com"),
+		"192.0.2.1") == 0);
+	/* expired counts */
+	detect_store(cache, &alloc, "old.example.com", LDNS_RR_TYPE_A,
+		"\300\000\002\002", 1000, sec_status_secure);
+	unit_assert(strcmp(detect_addr(cache, "old.example.com"),
+		"192.0.2.2") == 0);
+	/* through CNAMEs, expired too */
+	detect_store(cache, &alloc, "alias.example.com", LDNS_RR_TYPE_CNAME,
+		"mid.corp.test", 1000, sec_status_unchecked);
+	unit_assert(strcmp(detect_addr(cache, "alias.example.com"), "") == 0);
+	detect_store(cache, &alloc, "mid.corp.test", LDNS_RR_TYPE_CNAME,
+		"old.example.com", now+5, sec_status_unchecked);
+	unit_assert(strcmp(detect_addr(cache, "alias.example.com"),
+		"192.0.2.2") == 0);
+	/* a bogus record, and an address that is none, are passed over */
+	detect_store(cache, &alloc, "bogus.example.com", LDNS_RR_TYPE_A,
+		"\300\000\002\003", now+100, sec_status_bogus);
+	unit_assert(strcmp(detect_addr(cache, "bogus.example.com"), "") == 0);
+	detect_store(cache, &alloc, "bogusc.example.com", LDNS_RR_TYPE_CNAME,
+		"www.example.com", now+100, sec_status_bogus);
+	unit_assert(strcmp(detect_addr(cache, "bogusc.example.com"), "") == 0);
+	detect_store(cache, &alloc, "zero.example.com", LDNS_RR_TYPE_A,
+		"\000\000\000\000", now+100, sec_status_unchecked);
+	unit_assert(strcmp(detect_addr(cache, "zero.example.com"), "") == 0);
+	/* a loop and a long chain end */
+	detect_store(cache, &alloc, "loop.example.com", LDNS_RR_TYPE_CNAME,
+		"loop.example.com", now+100, sec_status_unchecked);
+	unit_assert(strcmp(detect_addr(cache, "loop.example.com"), "") == 0);
+	for(i=0; i<=CAPTIVE_DETECT_CNAMES; i++) {
+		snprintf(a, sizeof(a), "c%d.example.com", i);
+		snprintf(b, sizeof(b), "c%d.example.com", i+1);
+		detect_store(cache, &alloc, a, LDNS_RR_TYPE_CNAME, b, now+100,
+			sec_status_unchecked);
+	}
+	detect_store(cache, &alloc, b, LDNS_RR_TYPE_A, "\300\000\002\004",
+		now+100, sec_status_unchecked);
+	unit_assert(strcmp(detect_addr(cache, "c0.example.com"), "") == 0);
+	unit_assert(strcmp(detect_addr(cache, "c1.example.com"),
+		"192.0.2.4") == 0);
+	rrset_cache_delete(cache);
+	alloc_clear(&alloc);
+	config_delete(cfg);
+}
+
+/** what the connect of the detector was asked for, and what it returns */
+static struct {
+	/** calls */
+	int num;
+	/** the interface of the last one */
+	unsigned int ifindex;
+	/** the descriptor to return */
+	int fd;
+	/** the verdicts */
+	int verdicts;
+	/** the last one */
+	struct captive_detect_result r;
+} detect_fake;
+
+/** the connect of the detector */
+static int
+detect_fake_connect(struct sockaddr_storage* addr, socklen_t ATTR_UNUSED(len),
+	unsigned int ifindex)
+{
+	unit_assert(addr->ss_family == AF_INET);
+	detect_fake.num++;
+	detect_fake.ifindex = ifindex;
+	return detect_fake.fd;
+}
+
+/** the verdict of the detector */
+static void
+detect_fake_verdict(void* ATTR_UNUSED(arg), const struct captive_detect_result* r)
+{
+	detect_fake.verdicts++;
+	memmove(&detect_fake.r, r, sizeof(*r));
+}
+
+/** a detector with these options, on a base */
+static struct captive_detect*
+detect_make(struct comm_base* base, struct config_file* cfg, const char* url)
+{
+	struct captive_detect* d;
+	unit_assert(config_set_option(cfg, "captive-detect-url:", url));
+	unit_assert(config_set_option(cfg, "captive-detect-expect:",
+		"200 Success"));
+	memset(&detect_fake, 0, sizeof(detect_fake));
+	detect_fake.fd = -1;
+	d = captive_detect_create(base, cfg, NULL, detect_fake_connect,
+		detect_fake_verdict, NULL);
+	unit_assert(d);
+	return d;
+}
+
+/** the interface that the request is bound to */
+static void
+detect_scope_test(struct comm_base* base, struct config_file* cfg)
+{
+	struct captive_detect* d;
+	unit_show_feature("captive detect scope");
+	cfg->captive_scope = 1;
+	d = detect_make(base, cfg, "http://192.0.2.80/");
+	/* could not be bound, no time for a retry */
+	captive_detect_start(d, 7, "en0", 5, 1000);
+	unit_assert(detect_fake.num == 1 && detect_fake.ifindex == 5);
+	unit_assert(detect_fake.verdicts == 1 && !captive_detect_busy(d, NULL));
+	unit_assert(detect_fake.r.verdict == cpv_none && detect_fake.r.seq == 7
+		&& strcmp(detect_fake.r.ifname, "en0") == 0);
+	/* an interface that is not known: never sent the normal way */
+	captive_detect_start(d, 8, "en9", 0, 1000);
+	unit_assert(detect_fake.num == 1 && detect_fake.verdicts == 2);
+	unit_assert(detect_fake.r.verdict == cpv_none);
+	/* time for a retry: no verdict yet; the time of it has to be left */
+	captive_detect_start(d, 9, "en0", 5, 3000);
+	unit_assert(detect_fake.num == 2 && detect_fake.verdicts == 2);
+	unit_assert(captive_detect_busy(d, NULL));
+	unit_assert(captive_detect_busy(d, "en0"));
+	unit_assert(!captive_detect_busy(d, "en1"));
+	captive_detect_timer_cb(d);
+	unit_assert(detect_fake.num == 3 && detect_fake.verdicts == 3);
+	unit_assert(!captive_detect_busy(d, NULL));
+	/* dropped while the retry waits */
+	captive_detect_start(d, 10, "en0", 5, 3000);
+	captive_detect_cancel(d);
+	captive_detect_timer_cb(d);
+	unit_assert(detect_fake.num == 4 && detect_fake.verdicts == 3);
+	/* out of time while the retry waits */
+	captive_detect_start(d, 11, "en0", 5, 3000);
+	captive_detect_expire(d);
+	unit_assert(detect_fake.num == 5 && detect_fake.verdicts == 4);
+	captive_detect_delete(d);
+	/* loopback is never bound */
+	d = detect_make(base, cfg, "http://127.0.0.1/");
+	captive_detect_start(d, 1, "en0", 5, 1000);
+	unit_assert(detect_fake.num == 1 && detect_fake.ifindex == 0);
+	captive_detect_start(d, 2, "en9", 0, 1000);
+	unit_assert(detect_fake.num == 2 && detect_fake.ifindex == 0);
+	captive_detect_delete(d);
+	/* captive-scope: no */
+	cfg->captive_scope = 0;
+	d = detect_make(base, cfg, "http://192.0.2.80/");
+	captive_detect_start(d, 1, "en0", 5, 1000);
+	unit_assert(detect_fake.num == 1 && detect_fake.ifindex == 0);
+	captive_detect_delete(d);
+	cfg->captive_scope = 1;
+}
+
+/** one request over a socket pair: its text, and an answer in two parts */
+static void
+detect_request_is(struct comm_base* base, struct config_file* cfg,
+	const char* url, const char* want)
+{
+	struct captive_detect* d = detect_make(base, cfg, url);
+	const char* a1 = "HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nSuc";
+	char buf[1024];
+	int sv[2];
+	ssize_t n;
+	unit_assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+	fd_set_nonblock(sv[0]);
+	detect_fake.fd = sv[0];
+	captive_detect_start(d, 3, "en0", 5, 3000);
+	unit_assert(detect_fake.num == 1 && detect_fake.verdicts == 0);
+	(void)captive_detect_io_cb(NULL, d, NETEVENT_NOERROR, NULL);
+	n = recv(sv[1], buf, sizeof(buf)-1, 0);
+	unit_assert(n > 0);
+	buf[n] = 0;
+	if(strcmp(buf, want) != 0)
+		printf("request is '%s', want '%s'\n", buf, want);
+	unit_assert(strcmp(buf, want) == 0);
+	/* nothing to read yet, a part, the rest */
+	(void)captive_detect_io_cb(NULL, d, NETEVENT_NOERROR, NULL);
+	unit_assert(send(sv[1], a1, strlen(a1), 0) == (ssize_t)strlen(a1));
+	(void)captive_detect_io_cb(NULL, d, NETEVENT_NOERROR, NULL);
+	unit_assert(detect_fake.verdicts == 0 && captive_detect_busy(d, NULL));
+	unit_assert(send(sv[1], "cess", 4, 0) == 4);
+	(void)captive_detect_io_cb(NULL, d, NETEVENT_NOERROR, NULL);
+	unit_assert(detect_fake.verdicts == 1 && !captive_detect_busy(d, NULL));
+	unit_assert(detect_fake.r.verdict == cpv_open &&
+		detect_fake.r.status == 200 && detect_fake.r.seq == 3);
+	/* it closed its end */
+	unit_assert(recv(sv[1], buf, sizeof(buf), 0) == 0);
+	close(sv[1]);
+	captive_detect_delete(d);
+}
+
+/** the request */
+static void
+detect_client_test(void)
+{
+	struct comm_base* base = comm_base_create(0);
+	struct config_file* cfg = config_create();
+	unit_assert(base && cfg);
+	detect_scope_test(base, cfg);
+	unit_show_feature("captive detect request");
+	detect_request_is(base, cfg, "http://192.0.2.80", "GET / HTTP/1.1\r\n"
+		"Host: 192.0.2.80\r\nUser-Agent: " PACKAGE_NAME "/"
+		PACKAGE_VERSION "\r\nAccept: */*\r\nConnection: close\r\n\r\n");
+	unit_assert(config_set_option(cfg, "http-user-agent:", "test 1"));
+	detect_request_is(base, cfg, "http://192.0.2.80:8080/a?b=c",
+		"GET /a?b=c HTTP/1.1\r\nHost: 192.0.2.80:8080\r\n"
+		"User-Agent: test 1\r\nAccept: */*\r\n"
+		"Connection: close\r\n\r\n");
+	unit_assert(config_set_option(cfg, "hide-http-user-agent:", "yes"));
+	detect_request_is(base, cfg, "http://192.0.2.80:80/x", "GET /x "
+		"HTTP/1.1\r\nHost: 192.0.2.80\r\nAccept: */*\r\n"
+		"Connection: close\r\n\r\n");
+	config_delete(cfg);
+	comm_base_delete(base);
+}
+
+/** the login page detector */
+static void
+detect_test(void)
+{
+	unit_show_func("services/captive_detect.c", "captive_page_judge");
+	detect_verdict_test();
+	detect_hostile_test();
+	detect_parse_test();
+	detect_cache_test();
+	detect_client_test();
+}
+
 void
 captive_test(void)
 {
@@ -3364,4 +4107,5 @@ captive_test(void)
 	bind_test();
 	trigger_test();
 	join_test();
+	detect_test();
 }

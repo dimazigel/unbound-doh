@@ -967,6 +967,11 @@ morechecks(struct config_file* cfg)
 		fatal_exit("verbosity value < 0");
 	if(cfg->num_threads <= 0 || cfg->num_threads > 10000)
 		fatal_exit("num_threads value weird");
+	if(cfg->captive_detect != CFG_CAPTIVE_JOIN_NO &&
+		cfg->captive_join == CFG_CAPTIVE_JOIN_NO)
+		fprintf(stderr, "unbound-checkconf: warning: captive-detect "
+			"does nothing without captive-join: the test page is "
+			"asked for when a join window opens.\n");
 #ifdef THREADS_DISABLED
 	if(cfg->captive_join != CFG_CAPTIVE_JOIN_NO && cfg->num_threads > 1)
 		fatal_exit("captive-join needs threads: the state of "

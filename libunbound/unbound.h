@@ -978,6 +978,13 @@ struct ub_server_stats {
 	long long captive_join_held;
 	/** probe-name questions the window let through */
 	long long captive_join_probe_answered;
+	/** verdicts of the test page (captive-detect), one for each join that
+	 * asked for it: the expected page */
+	long long captive_detect_open;
+	/** ... a login page */
+	long long captive_detect_login;
+	/** ... no usable answer */
+	long long captive_detect_none;
 };
 
 /**

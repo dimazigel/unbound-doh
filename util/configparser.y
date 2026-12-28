@@ -46,6 +46,7 @@
 
 #include "util/configyyrename.h"
 #include "util/config_file.h"
+#include "services/captive_detect.h"
 #include "util/net_help.h"
 #include "sldns/str2wire.h"
 
@@ -236,6 +237,7 @@ extern struct config_parser_state* cfg_parser;
 %token VAR_CAPTIVE_JOIN_TRIGGER VAR_CAPTIVE_JOIN_POLL
 %token VAR_CAPTIVE_JOIN_HOLD VAR_CAPTIVE_JOIN_CACHED VAR_CAPTIVE_JOIN_NAMES
 %token VAR_CAPTIVE_JOIN_FOLLOW_CNAME VAR_CAPTIVE_JOIN_FANOUT
+%token VAR_CAPTIVE_DETECT VAR_CAPTIVE_DETECT_URL VAR_CAPTIVE_DETECT_EXPECT
 
 %%
 toplevelvars: /* empty */ | toplevelvars toplevelvar ;
@@ -378,7 +380,8 @@ content_server: server_num_threads | server_verbosity | server_port |
 	server_captive_join_trigger | server_captive_join_poll |
 	server_captive_join_hold | server_captive_join_cached |
 	server_captive_join_names | server_captive_join_follow_cname |
-	server_captive_join_fanout |
+	server_captive_join_fanout | server_captive_detect |
+	server_captive_detect_url | server_captive_detect_expect |
 	server_cache_refresh | server_cache_refresh_rate |
 	server_cache_refresh_max_inflight | server_cache_refresh_max_names |
 	server_cache_refresh_min_hits | server_cache_refresh_lead |
@@ -3284,6 +3287,48 @@ server_captive_join_fanout: VAR_CAPTIVE_JOIN_FANOUT STRING_ARG
 		else if(strcmp($2, "no") != 0)
 			yyerror("expected yes or no.");
 		free($2);
+	}
+	;
+server_captive_detect: VAR_CAPTIVE_DETECT STRING_ARG
+	{
+		int r;
+		OUTYY(("P(server_captive_detect:%s)\n", $2));
+		/* the same words as captive-join */
+		r = cfg_parse_captive_join($2,
+			&cfg_parser->cfg->captive_detect);
+		if(r == -1)
+			yyerror("captive-detect: yes is not switched on in "
+				"this version (log-only asks the test page and "
+				"logs the verdict): use log-only");
+		else if(r == 0)
+			yyerror("expected no or log-only.");
+		free($2);
+	}
+	;
+server_captive_detect_url: VAR_CAPTIVE_DETECT_URL STRING_ARG
+	{
+		const char* why;
+		OUTYY(("P(server_captive_detect_url:%s)\n", $2));
+		if((why = captive_detect_parse_url($2, NULL)) != NULL) {
+			ub_c_error_msg("captive-detect-url: %s", why);
+			free($2);
+		} else {
+			free(cfg_parser->cfg->captive_detect_url);
+			cfg_parser->cfg->captive_detect_url = $2;
+		}
+	}
+	;
+server_captive_detect_expect: VAR_CAPTIVE_DETECT_EXPECT STRING_ARG
+	{
+		const char* why;
+		OUTYY(("P(server_captive_detect_expect:%s)\n", $2));
+		if((why = captive_detect_parse_expect($2, NULL)) != NULL) {
+			ub_c_error_msg("captive-detect-expect: %s", why);
+			free($2);
+		} else {
+			free(cfg_parser->cfg->captive_detect_expect);
+			cfg_parser->cfg->captive_detect_expect = $2;
+		}
 	}
 	;
 server_cache_refresh: VAR_CACHE_REFRESH STRING_ARG

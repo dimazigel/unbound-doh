@@ -60,6 +60,7 @@
 #include "util/random.h"
 #include "util/rtt.h"
 #include "services/cache/infra.h"
+#include "services/captive_detect.h"
 #include "sldns/wire2str.h"
 #include "sldns/parseutil.h"
 #include "sldns/str2wire.h"
@@ -438,6 +439,9 @@ config_create(void)
 	cfg->captive_join_names = NULL;
 	cfg->captive_join_num_names = 0;
 	cfg->captive_join_follow_cname = 0;
+	cfg->captive_detect = CFG_CAPTIVE_JOIN_NO;
+	cfg->captive_detect_url = NULL;
+	cfg->captive_detect_expect = NULL;
 	cfg->cache_refresh = 0;
 	cfg->cache_refresh_rate = 120;
 	cfg->cache_refresh_max_inflight = 4;
@@ -849,6 +853,17 @@ int config_set_option(struct config_file* cfg, const char* opt,
 	else if(strcmp(opt, "captive-join-fanout:") == 0)
 	{ /* parallel asking of the lease's servers is not built: no */
 	  return strcmp(val, "no") == 0; }
+	else if(strcmp(opt, "captive-detect:") == 0)
+	{ /* the same words as captive-join */
+	  return cfg_parse_captive_join(val, &cfg->captive_detect) == 1; }
+	else if(strcmp(opt, "captive-detect-url:") == 0)
+	{ if(captive_detect_parse_url(val, NULL)) return 0;
+	  free(cfg->captive_detect_url);
+	  return (cfg->captive_detect_url = strdup(val)) != NULL; }
+	else if(strcmp(opt, "captive-detect-expect:") == 0)
+	{ if(captive_detect_parse_expect(val, NULL)) return 0;
+	  free(cfg->captive_detect_expect);
+	  return (cfg->captive_detect_expect = strdup(val)) != NULL; }
 	else S_YNO("cache-refresh:", cache_refresh)
 	else S_NUMBER_NONZERO("cache-refresh-rate:", cache_refresh_rate)
 	else S_NUMBER_NONZERO("cache-refresh-max-inflight:",
@@ -1377,6 +1392,11 @@ config_get_option(struct config_file* cfg, const char* opt,
 	else O_YNO(opt, "captive-join-follow-cname", captive_join_follow_cname)
 	else if(strcmp(opt, "captive-join-fanout") == 0)
 	{ func("no", arg); }
+	else if(strcmp(opt, "captive-detect") == 0)
+	{ snprintf(buf, len, "%s", cfg_captive_join_str(cfg->captive_detect));
+	func(buf, arg); }
+	else O_STR(opt, "captive-detect-url", captive_detect_url)
+	else O_STR(opt, "captive-detect-expect", captive_detect_expect)
 	else O_YNO(opt, "cache-refresh", cache_refresh)
 	else O_DEC(opt, "cache-refresh-rate", cache_refresh_rate)
 	else O_DEC(opt, "cache-refresh-max-inflight", cache_refresh_max_inflight)
@@ -1751,6 +1771,15 @@ config_read(struct config_file* cfg, const char* filename, const char* chroot)
 		return 0;
 	}
 
+	if(cfg->captive_detect != CFG_CAPTIVE_JOIN_NO &&
+		(!cfg->captive_detect_url || !cfg->captive_detect_expect)) {
+		fprintf(stderr, "read %s failed: captive-detect: log-only "
+			"needs %s\n", fname, !cfg->captive_detect_url ?
+			"captive-detect-url" : "captive-detect-expect");
+		errno=EINVAL;
+		return 0;
+	}
+
 	config_auto_slab_values(cfg);
 	if(!init_cookie_secret(cfg))
 		return 0;
@@ -1953,6 +1982,8 @@ config_delete(struct config_file* cfg)
 	config_delstrlist(cfg->caps_whitelist);
 	config_delstrlist(cfg->private_address);
 	config_delstrlist(cfg->captive_join_names);
+	free(cfg->captive_detect_url);
+	free(cfg->captive_detect_expect);
 	config_delstrlist(cfg->private_domain);
 	config_delstrlist(cfg->auto_trust_anchor_file_list);
 	config_delstrlist(cfg->trust_anchor_file_list);
