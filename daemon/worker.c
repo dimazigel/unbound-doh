@@ -3286,10 +3286,11 @@ worker_join_edge_cb(void* arg, const struct captive_join_info* info,
 		worker->join_retry_seq = 0; /* of the window that was replaced */
 		/* the lookups in flight belong to the old network */
 		mesh_delete_all(worker->env.mesh);
-		/* the DoH servers may be in backoff from the time the
-		 * interface had no route: that is no sign about this
-		 * network, and the join probe would fail on it (the end of
-		 * the window clears the cache too) */
+		/* the servers may be in backoff from the time the interface
+		 * had no route, and the resolver of this network from
+		 * another one with the same address: that is no sign about
+		 * this network (the end of the window clears the cache
+		 * too) */
 		slabhash_clear(worker->env.infra_cache->hosts);
 		/* a pooled connection to the old network's servers is no
 		 * path in the new one (the scoped sends use none) */

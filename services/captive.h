@@ -169,7 +169,10 @@
  *      (no_cache_store from the start; a module that stores by itself
  *      looks at join_probe), and the cache refresher is not told of its
  *      answer: with the log-only shadow the caches hold for the clients what
- *      they hold without it. What is learned about the servers (the infra
+ *      they hold without it. A server that is in backoff in the infra
+ *      cache is asked too (a backoff from the network before is no sign
+ *      about this one), after the others, and that leaves its entry as it
+ *      is unless it answers. What is learned about the servers (the infra
  *      cache: timing, that EDNS works, backoff) stays, but a server that is
  *      lame for the probe, or recursive and not authoritative, or that
  *      answers it only without EDNS, is not marked so (the probe keeps the

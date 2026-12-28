@@ -884,7 +884,7 @@ There are several commands that the server understands.
     :ref:`captive-join-trigger<unbound.conf.captive-join-trigger>`: it reads
     the network store once (macOS) for the address, the router, the DHCP
     server identifier, option 114 and the default route, logs the line
-    ``captive-join: join edge (log-only): ...`` at verbosity 2 and counts it.
+    ``captive-join: join edge (log-only): ...`` at verbosity 1 and counts it.
     A DHCP client hook can call it where the system has no trigger of its
     own.
     With ``captive-join: log-only`` the edge opens a shadow window: it judges

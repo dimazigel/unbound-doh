@@ -4350,7 +4350,7 @@ These options are part of the ``server:`` section.
     reads what the network gave: the interface, the address, the router,
     the DHCP server identifier, all DNS servers, DHCP option 114 (the
     portal URI) and whether a tunnel holds the default route.
-    With *log-only* it logs one line for each new network at verbosity 2
+    With *log-only* it logs one line for each new network at verbosity 1
     (``captive-join: join edge (log-only): ...``), that says what the join
     window would do, and counts it (``num.captive.join.edges``).
     This version runs a shadow of the join window: it opens a log-only
@@ -4388,10 +4388,11 @@ These options are part of the ``server:`` section.
     Nothing that the probe gets is stored in a cache, no answer, no address and
     no failure: the clients keep the answers that they have, and a client that
     asks for the name gets a lookup of its own, which is validated.
-    What is learned about the servers (the infra cache: their timing, that they
-    support EDNS and the backoff from one that does not answer) is kept, except
-    that a server is not marked lame for the clients, as one that must be asked
-    with recursion, or as one without EDNS.
+    A server that did not answer before, and is in backoff in the infra cache, is
+    asked too, after those that are not: that is no sign about the new network.
+    What an answer tells about the servers (the infra cache: their timing, that
+    they support EDNS) is kept, except that a server is not marked lame for the
+    clients, as one that must be asked with recursion, or as one without EDNS.
     The queries of the probe are not counted for ``ratelimit``.
     The cache refresher is not told of the answer.
     No client lookup shares a lookup of the probe, or a query that the probe has
@@ -4417,7 +4418,8 @@ These options are part of the ``server:`` section.
     interface has no default route the scoped probe of a real window could be
     answered where this one runs into the hold time.
     A probe that fails adds to the backoff of the upstream server in the
-    infra cache, as every failed lookup does, and the end of a log-only window
+    infra cache, as every failed lookup does, but not to that of a server that
+    is in backoff already, and the end of a log-only window
     does not clear it (a real window clears it when it opens and when it ends).
     With *no* nothing of this exists: no routing socket, no timer, no
     thread and no allocation.
@@ -4430,7 +4432,7 @@ These options are part of the ``server:`` section.
     daemon of the system with no time limit, normally 0.2 to 2.4 ms: a
     daemon that is busy or stalled, as it can be when the network changes,
     holds up thread 0 for as long as the call lasts.
-    A read of 50 ms or more is logged (verbosity 2) and counted in
+    A read of 50 ms or more is logged (verbosity 1) and counted in
     ``num.captive.join.slow_reads``.
     A change needs a restart or ``reload``.
 

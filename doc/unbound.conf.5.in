@@ -4907,7 +4907,7 @@ a network (a new lease on a physical interface, not a renewal) and
 reads what the network gave: the interface, the address, the router,
 the DHCP server identifier, all DNS servers, DHCP option 114 (the
 portal URI) and whether a tunnel holds the default route.
-With \fIlog\-only\fP it logs one line for each new network at verbosity 2
+With \fIlog\-only\fP it logs one line for each new network at verbosity 1
 (\fBcaptive\-join: join edge (log\-only): ...\fP), that says what the join
 window would do, and counts it (\fBnum.captive.join.edges\fP).
 This version runs a shadow of the join window: it opens a log\-only
@@ -4944,10 +4944,11 @@ is fetched for it.
 Nothing that the probe gets is stored in a cache, no answer, no address and
 no failure: the clients keep the answers that they have, and a client that
 asks for the name gets a lookup of its own, which is validated.
-What is learned about the servers (the infra cache: their timing, that they
-support EDNS and the backoff from one that does not answer) is kept, except
-that a server is not marked lame for the clients, as one that must be asked
-with recursion, or as one without EDNS.
+A server that did not answer before, and is in backoff in the infra cache, is
+asked too, after those that are not: that is no sign about the new network.
+What an answer tells about the servers (the infra cache: their timing, that
+they support EDNS) is kept, except that a server is not marked lame for the
+clients, as one that must be asked with recursion, or as one without EDNS.
 The queries of the probe are not counted for \fBratelimit\fP.
 The cache refresher is not told of the answer.
 No client lookup shares a lookup of the probe, or a query that the probe has
@@ -4974,7 +4975,8 @@ Its verdict is therefore a lower bound for \fIopen\fP: on a network whose
 interface has no default route the scoped probe of a real window could be
 answered where this one runs into the hold time.
 A probe that fails adds to the backoff of the upstream server in the
-infra cache, as every failed lookup does, and the end of a log\-only window
+infra cache, as every failed lookup does, but not to that of a server that
+is in backoff already, and the end of a log\-only window
 does not clear it (a real window clears it when it opens and when it ends).
 With \fIno\fP nothing of this exists: no routing socket, no timer, no
 thread and no allocation.
@@ -4986,7 +4988,7 @@ A read of the network store is a call to the network configuration
 daemon of the system with no time limit, normally 0.2 to 2.4 ms: a
 daemon that is busy or stalled, as it can be when the network changes,
 holds up thread 0 for as long as the call lasts.
-A read of 50 ms or more is logged (verbosity 2) and counted in
+A read of 50 ms or more is logged (verbosity 1) and counted in
 \fBnum.captive.join.slow_reads\fP.
 A change needs a restart or \fBreload\fP.
 .sp

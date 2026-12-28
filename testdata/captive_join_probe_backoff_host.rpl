@@ -1,0 +1,75 @@
+; config options
+server:
+	target-fetch-policy: "3 2 1 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	outbound-msg-retry: 1
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.9
+forward-zone:
+	name: "example.com"
+	forward-addr: 198.51.100.1
+	forward-host: ns.example.net
+CONFIG_END
+
+SCENARIO_BEGIN Test the join window: one server of the zone is in backoff, and the address of the other one (forward-host) is not known yet: the join probe does not ask the first and wait for it, it asks the other when its address is there
+STEP 1 INFRA_RTT 198.51.100.1 example.com. 120000
+STEP 2 INFRA_RTT 198.51.100.1 example.com. -1
+STEP 3 INFRA_RTT 198.51.100.1 example.com. -1
+STEP 4 INFRA_RTT 198.51.100.1 example.com. -1
+STEP 5 INFRA_RTT 198.51.100.1 example.com. -1
+STEP 6 JOIN @LOOPBACK@ 192.0.2.53
+STEP 7 CHECK_NO_OUT_QUERY MATCHING
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 8 CHECK_OUT_QUERY ADDRESS 198.51.100.9
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		ns.example.net. IN A
+ENTRY_END
+STEP 9 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		ns.example.net. IN A
+	SECTION ANSWER
+		ns.example.net. 60 IN A 198.51.100.2
+ENTRY_END
+STEP 10 CHECK_OUT_QUERY ADDRESS 198.51.100.2
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 11 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 60 IN A 203.0.113.5
+ENTRY_END
+STEP 12 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: open
+STEP 13 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		ns.example.net. IN AAAA
+ENTRY_END
+SCENARIO_END

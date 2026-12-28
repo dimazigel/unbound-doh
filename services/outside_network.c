@@ -3360,8 +3360,8 @@ serviced_encode(struct serviced_query* sq, sldns_buffer* buff, int with_edns)
 	}
 }
 
-/** infra_host for a serviced query, but the probe of the cache refresher
- * leaves the infra cache as it is */
+/** infra_host for a serviced query, but the probe of the cache refresher,
+ * and the join probe at a server in backoff, leave the infra cache as it is */
 static int
 serviced_infra_host(struct serviced_query* sq, int* vs,
 	uint8_t* edns_lame_known, int* rtt)
@@ -3370,7 +3370,8 @@ serviced_infra_host(struct serviced_query* sq, int* vs,
 		infra_host_peek(sq->outnet->infra, &sq->addr, sq->addrlen,
 			sq->zone, sq->zonelen, *sq->outnet->now_secs, vs,
 			edns_lame_known);
-		*rtt = SERVICED_PROBE_TIMEOUT;
+		*rtt = sq->join_probe ? SERVICED_JOIN_TIMEOUT :
+			SERVICED_PROBE_TIMEOUT;
 		return 1;
 	}
 	return infra_host(sq->outnet->infra, &sq->addr, sq->addrlen,

@@ -646,16 +646,23 @@ struct serviced_query {
 	 * opened (or reused) for it. Not while it waits for a free port or
 	 * buffer, or if the network refused it (no route) */
 	int sent;
-	/** the probe of the cache refresher (module_qstate
-	 * refresh_no_backoff): it does not change the infra cache, unless an
-	 * answer comes, and waits SERVICED_PROBE_TIMEOUT */
+	/** the probe of the cache refresher, or the join probe at a server in
+	 * backoff (module_qstate refresh_no_backoff): it does not change the infra cache, unless an
+	 * answer comes, and waits SERVICED_PROBE_TIMEOUT, the join probe
+	 * SERVICED_JOIN_TIMEOUT */
 	int no_backoff;
 };
 
-/** msec that a serviced query with no_backoff waits for an answer, over UDP.
+/** msec that the probe of the cache refresher waits for an answer, over UDP.
  * Not below 5000: it is sent once, without the EDNS fragment size retry. And
  * below the deadline of a cache refresh */
 #define SERVICED_PROBE_TIMEOUT 5000
+
+/** msec that the join probe waits for an answer of a server in backoff, over
+ * UDP: a lost packet is asked again while the join window (3 s by default) is
+ * open. Over TCP, TLS and HTTPS it waits tcp-auth-query-timeout, as a query
+ * to a server that is not known yet */
+#define SERVICED_JOIN_TIMEOUT 1000
 
 /** largest DNS message carried in a DNS-over-HTTPS body, RFC 8484 sec 6 */
 #define DOH_MAX_MESSAGE_SIZE 65535

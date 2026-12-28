@@ -773,8 +773,9 @@ struct module_qstate {
 	struct sockaddr_storage* refresh_probe_addr;
 	/** length of refresh_probe_addr, 0 if none */
 	socklen_t refresh_probe_addrlen;
-	/** set by the iterator while it calls send_query for the query above:
-	 * the infra cache is not changed, unless an answer comes */
+	/** set by the iterator while it calls send_query for the query above,
+	 * or for the join probe at a server in backoff: the infra cache is
+	 * not changed, unless an answer comes */
 	int refresh_no_backoff;
 	/** a cache refresh of an upstream group other than the default, that
 	 * no client, callback, prefetch or other lookup joined: it sends
