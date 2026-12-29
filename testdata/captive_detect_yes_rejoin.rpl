@@ -107,23 +107,26 @@ ENTRY_BEGIN
 ENTRY_END
 STEP 43 JOIN_PAGE login
 STEP 44 CHECK_CAPTIVE_EXACT captive: on 203.0.113.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
-; a join of an interface that is not the one of the default route is no new
-; network: nothing changes, the page is asked again
+; a join on that interface when it is not the one of the default route: the
+; old network is gone, cafe mode ends, no window opens and nothing is asked
 STEP 45 JOIN @LOOPBACK@ 192.0.2.53 default=en99
-STEP 46 CHECK_CAPTIVE_EXACT captive: on 203.0.113.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 46 CHECK_CAPTIVE_EXACT captive: off
 STEP 47 TIME_PASSES ELAPSE 10
 STEP 48 JOIN_PAGE login
-STEP 49 CHECK_CAPTIVE_EXACT captive: on 203.0.113.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 49 CHECK_CAPTIVE_EXACT captive: off
+STEP 50 JOIN @LOOPBACK@ 192.0.2.53
+STEP 51 JOIN_PAGE login
+STEP 52 CHECK_CAPTIVE captive: on 192.0.2.53
 ; option 114 of the new network says unrestricted: left, open, not asked
-STEP 50 JOIN @LOOPBACK@ 192.0.2.53 opt114=urn
-STEP 51 CHECK_CAPTIVE_EXACT captive: off
-STEP 52 CHECK_JOIN_TIMER off
+STEP 53 JOIN @LOOPBACK@ 192.0.2.53 opt114=urn
+STEP 54 CHECK_CAPTIVE_EXACT captive: off
+STEP 55 CHECK_JOIN_TIMER off
 ; an edge that says a tunnel holds the default route: left, no window
-STEP 53 JOIN @LOOPBACK@ 192.0.2.53
-STEP 54 JOIN_PAGE login
-STEP 55 CHECK_CAPTIVE captive: on 192.0.2.53
-STEP 56 JOIN @LOOPBACK@ 192.0.2.53 default=utun4
-STEP 57 CHECK_CAPTIVE_EXACT captive: off
-STEP 58 CHECK_JOIN_TIMER off
-STEP 59 CHECK_NO_OUT_QUERY
+STEP 56 JOIN @LOOPBACK@ 192.0.2.53
+STEP 57 JOIN_PAGE login
+STEP 58 CHECK_CAPTIVE captive: on 192.0.2.53
+STEP 59 JOIN @LOOPBACK@ 192.0.2.53 default=utun4
+STEP 60 CHECK_CAPTIVE_EXACT captive: off
+STEP 61 CHECK_JOIN_TIMER off
+STEP 62 CHECK_NO_OUT_QUERY
 SCENARIO_END

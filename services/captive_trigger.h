@@ -47,8 +47,10 @@
  * drops and scopes nothing. What an edge or a leave leads to is up to its
  * hooks (daemon/worker.c): with captive-detect: yes they end cafe mode of the
  * network before, and an edge gives the servers and the interface that a
- * login page enters it with. With captive-join: no (the default) nothing of
- * this exists: no routing socket, no timer, no thread, no allocation.
+ * login page enters it with; the default route is then also read before the
+ * test page is asked again (captive_trigger_path). With captive-join: no (the
+ * default) nothing of this exists: no routing socket, no timer, no thread, no
+ * allocation.
  *
  * Where it runs. All state is owned by worker 0 (the thread that the
  * control connection also uses), and is touched from that thread only, in
@@ -645,13 +647,19 @@ void captive_trigger_join(struct captive_trigger* t, struct captive_args* a,
 	long long now_ms);
 
 /**
- * Whether a tunnel holds the default route now: one store read. A tunnel that
- * comes up on a joined network raises no edge, so cafe mode of a login page
- * asks this each time before the test page is asked again.
+ * Where the default route leaves now, as captive_join_decide judges it for a
+ * join: one store read. A tunnel that comes up on a joined network, and a
+ * default route that moves to an interface whose lease is known, raise no
+ * edge, so with captive-detect: yes this is asked before the test page is
+ * asked again.
  * @param t: the trigger.
- * @return 1 if so; 0 also if there is no store or the read failed.
+ * @param ifname: the interface of the join.
+ * @return cjv_tunnel, cjv_secondary (another physical interface), or cjv_open:
+ *	neither. That is also the answer for a virtual interface, no default
+ *	route, no name in ifname, no store, a failed read and no memory.
  */
-int captive_trigger_tunnel(struct captive_trigger* t);
+enum captive_join_verdict captive_trigger_path(struct captive_trigger* t,
+	const char* ifname);
 
 /**
  * The edge itself: decide, count, log. All three sources end here.

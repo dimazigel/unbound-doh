@@ -156,18 +156,30 @@ captive_lease_same(const struct captive_lease* a, const struct captive_lease* b)
 		strcmp(a->server_id, b->server_id) == 0;
 }
 
-enum captive_join_verdict
-captive_join_decide(const struct captive_join_info* info)
+/** where the default route leaves, seen from an interface: a tunnel, another
+ * physical interface, or cjv_open: none of these. A virtual interface is no
+ * other way out: there are hosts whose default route is on a bridge */
+static enum captive_join_verdict
+captive_path_decide(const char* default_if, const char* ifname)
 {
-	if(info->default_if[0] &&
-		strcmp(info->default_if, info->lease.ifname) != 0) {
-		switch(captive_if_kind(info->default_if, 0, 0)) {
+	if(default_if[0] && strcmp(default_if, ifname) != 0) {
+		switch(captive_if_kind(default_if, 0, 0)) {
 		case cif_tunnel: return cjv_tunnel;
 		case cif_physical: return cjv_secondary;
 		case cif_virtual:
 		default: break;
 		}
 	}
+	return cjv_open;
+}
+
+enum captive_join_verdict
+captive_join_decide(const struct captive_join_info* info)
+{
+	enum captive_join_verdict v = captive_path_decide(info->default_if,
+		info->lease.ifname);
+	if(v != cjv_open)
+		return v;
 	return info->lease.num_servers > 0 ? cjv_open : cjv_open_no_servers;
 }
 
@@ -1398,18 +1410,20 @@ captive_trigger_join(struct captive_trigger* t, struct captive_args* a,
 	(void)captive_join_edge(t, &info);
 }
 
-int
-captive_trigger_tunnel(struct captive_trigger* t)
+enum captive_join_verdict
+captive_trigger_path(struct captive_trigger* t, const char* ifname)
 {
-	struct captive_snapshot* s = (struct captive_snapshot*)malloc(
-		sizeof(*s));
-	int r;
+	struct captive_snapshot* s;
+	enum captive_join_verdict v = cjv_open;
+	if(!ifname[0])
+		return v;
+	s = (struct captive_snapshot*)malloc(sizeof(*s));
 	if(!s)
-		return 0;
-	r = captive_read(t, s) == 1 && captive_if_kind(s->default_if, 0, 0) ==
-		cif_tunnel;
+		return v;
+	if(captive_read(t, s) == 1)
+		v = captive_path_decide(s->default_if, ifname);
 	free(s);
-	return r;
+	return v;
 }
 
 void

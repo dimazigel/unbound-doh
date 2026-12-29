@@ -47,7 +47,8 @@ stop () {
 # wait_page WORDS: wait until the status says it of the test page
 wait_page () {
 	for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 \
-		21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
+		21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 \
+		41 42 43 44 45 46 47 48 49 50; do
 		uc captive || fail "captive"
 		if grep "^page: $1\$" uc.out >/dev/null; then return; fi
 		sleep 0.1
@@ -244,6 +245,22 @@ echo "> one verdict is counted for each of the two joins, not the re-ask"
 uc stats_noreset || fail "stats"
 grep "^num.captive.detect.open=0" uc.out >/dev/null || fail "count open"
 grep "^num.captive.detect.login=2" uc.out >/dev/null || fail "count login"
+echo "> 503 first, as a network that is slow to start: asked again after 3 s"
+echo 503 > mode
+: > requests.log
+uc captive join $IFACE 127.0.0.1@$STUB_PORT || fail "captive join"
+wait_page "no usable answer, asked again"
+grep "^captive: off" uc.out >/dev/null || fail "cafe mode is on"
+requests 1
+echo redirect > mode
+wait_page "login page, asked again"
+grep "^captive: on 127.0.0.1@$STUB_PORT, [56]. s left" uc.out >/dev/null || \
+	fail "cafe mode is not on"
+requests 2
+rcode portal.example.net NOERROR
+uc stats_noreset || fail "stats"
+grep "^num.captive.detect.login=3" uc.out >/dev/null || fail "count login"
+grep "^num.captive.detect.none=0" uc.out >/dev/null || fail "count none"
 echo "> a stop in cafe mode"
 join_login
 stop yes

@@ -27,6 +27,8 @@ def answer(c, mode):
         c.sendall(ok + b"Content-Length: 40000\r\n\r\n" + b"MARKER.." * 5000)
     elif mode == "404":
         c.sendall(b"HTTP/1.1 404 MARKER\r\nContent-Length: 0\r\n\r\n")
+    elif mode == "503":
+        c.sendall(b"HTTP/1.1 503 MARKER\r\nContent-Length: 0\r\n\r\n")
     elif mode == "hang":
         c.recv(1)
     elif mode == "reset":

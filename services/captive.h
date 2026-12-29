@@ -219,17 +219,29 @@
  *      the lease, for CAPTIVE_LOGIN_SECS; also when the join probe ended the
  *      window as open before. Without a usable server, or when no socket can
  *      be bound to the interface, it is not entered.
- *  D2. The page is asked again 10 s after each verdict. login: the lease is
- *      renewed, or cafe mode entered again; open: it is left at once; none:
- *      nothing changes, the lease runs out by itself. 30 minutes after the
- *      first login verdict of a join the asking and the renewals stop.
- *  D3. Every end has the cleanup of "captive off", and all but the end of the
- *      lease stop the asking: open, the link or the lease of the network
- *      gone, a tunnel, a new join (it is left first, then the window opens),
- *      captive off, a reload, the end of the daemon. A tunnel that comes up
- *      after the join raises no edge: the default route is read before each
- *      ask, so it is up to about 10 s late, not seen where the system has no
- *      store, and not after the limit of D2.
+ *  D2. After a login verdict the page is asked again 10 s after each verdict.
+ *      login: the lease is renewed, or cafe mode entered again; open: it is
+ *      left at once; none: nothing changes, the lease runs out by itself. 30
+ *      minutes after the first login verdict of a join the asking and the
+ *      renewals stop. After a first verdict of none (a login network that is
+ *      slow to start) the page is asked again 3 s after each verdict, 5 times
+ *      at most; login and open then count as a first verdict. A join is
+ *      counted once, with the verdict that decides, and not if it ends
+ *      before that.
+ *  D3. Every end has the cleanup of "captive off". These stop the asking too,
+ *      also between two asks: open, the link or the lease of the network
+ *      gone, an edge with a tunnel on the default route, a new join (it is
+ *      left first, then the window opens), a new lease on its interface that
+ *      is not the one of the default route (no window opens), captive off, a
+ *      reload, the end of the daemon. The end of the lease does not, nor does
+ *      a default route that moved with no edge: it is read before each ask
+ *      after the first, and judged as at a join (captive_trigger_path). While
+ *      it leaves through a tunnel or another physical interface cafe mode is
+ *      off, the page is not asked, and the route is read again when the next
+ *      ask is due, inside the limits of D2. So it is late by up to about 10 s
+ *      and the time of an answer, a route that is away and back between two
+ *      asks is not seen, nor one where the system has no store, nor one after
+ *      the limit.
  *  D4. Cafe mode of a command, also one that took over from a login verdict,
  *      is never renewed, changed or ended by a verdict or an edge.
  *  D5. A network can bring this about: it answers the test page with a login
@@ -284,8 +296,10 @@
  * process may do that depends on the kernel (not verified); a lease that
  * runs out is not a leave
  * (nothing is dropped, the infra cache and the bogus entries are not
- * cleared; it is one for cafe mode of a login verdict, D3); a step of the clock
- * backwards lengthens the lease and the hold; a lookup of Unbound's own
+ * cleared; it is one for cafe mode of a login verdict, D3); a default route
+ * that moves with no edge ends cafe mode of a login verdict only when the
+ * page is due again, and not at all if it is back by then (D3); a step of the
+ * clock backwards lengthens the lease and the hold; a lookup of Unbound's own
  * (mesh_new_callback) can join a client's lookup at the captive resolver; a
  * CNAME from the captive resolver into a for-upstream auth zone is answered
  * by that zone where it has an authoritative answer, and a zone that
@@ -514,7 +528,7 @@ enum captive_join_count {
 	CAPTIVE_JC_DETECT_OPEN,
 	/** ... a login page */
 	CAPTIVE_JC_DETECT_LOGIN,
-	/** ... no usable answer, after the retry */
+	/** ... no usable answer, after the retry and the later asks (D2) */
 	CAPTIVE_JC_DETECT_NONE,
 	/** the number of counters */
 	CAPTIVE_JC_NUM

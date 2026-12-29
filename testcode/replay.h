@@ -156,7 +156,8 @@
  *		timeout (the hold time is over). A refusal is logged.
  *	o JOIN_PAGE word - the request for the test page (captive-detect) that
  *		is under way ends: open, login, or none (no usable answer; it is
- *		asked once more a second later if there is time). Nothing is
+ *		asked once more a second later if there is time, and with
+ *		captive-detect: yes again 3 s after that). Nothing is
  *		connected in a replay. Without a request it does nothing.
  *	o JOIN_LEAVE iface - the lease of the interface is gone, as the trigger
  *		sees it when the store no longer has it: a window on it ends,

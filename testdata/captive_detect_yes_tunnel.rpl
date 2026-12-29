@@ -1,0 +1,236 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-detect: yes
+	captive-detect-url: "http://192.0.2.80/test"
+	captive-detect-expect: "200 Success"
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test captive-detect: yes, a tunnel that holds the default route when the page is due again ends cafe mode with the cleanup of a leave, and not the asking: when the tunnel is gone a login page enters again; while it stays nothing is asked, for 30 minutes at most; every end of the join ends the looking too
+STEP 1 JOIN @LOOPBACK@ 192.0.2.53
+STEP 2 JOIN_PAGE login
+STEP 3 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 4 JOIN_DEFAULT utun4
+STEP 5 TIME_PASSES ELAPSE 10
+STEP 6 CHECK_CAPTIVE_EXACT captive: off
+STEP 7 JOIN_DEFAULT
+STEP 8 TIME_PASSES ELAPSE 10
+STEP 9 JOIN_PAGE login
+STEP 10 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+; the same join: its verdict is counted once
+STEP 11 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: login page, asked again; joins 1 open 0 login 1 timeout 0 held 0 probe_answered 0 tunnel_skipped 0 detect open 0 login 1 none 0
+STEP 12 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		w1.example.com. IN A
+ENTRY_END
+STEP 13 CHECK_OUT_QUERY ADDRESS 192.0.2.53
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		w1.example.com. IN A
+ENTRY_END
+STEP 14 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		w1.example.com. IN A
+	SECTION ANSWER
+		w1.example.com. 3600 IN A 203.0.113.66
+ENTRY_END
+STEP 15 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		w1.example.com. IN A
+	SECTION ANSWER
+		w1.example.com. 10 IN A 203.0.113.66
+ENTRY_END
+; again, with the cleanup: the lookup under way is dropped, the backoff of the
+; upstream is cleared. No request is under way while the tunnel is there
+STEP 16 INFRA_RTT 198.51.100.1 . 120000
+STEP 17 INFRA_RTT 198.51.100.1 . -1
+STEP 18 INFRA_RTT 198.51.100.1 . -1
+STEP 19 INFRA_RTT 198.51.100.1 . -1
+STEP 20 INFRA_RTT 198.51.100.1 . -1
+STEP 21 JOIN_DEFAULT utun4
+STEP 22 TIME_PASSES ELAPSE 9
+STEP 23 CHECK_CAPTIVE captive: on 192.0.2.53, 51 s left
+STEP 24 TIME_PASSES ELAPSE 1
+STEP 25 CHECK_CAPTIVE_EXACT captive: off
+STEP 26 CHECK_JOIN_TIMER on
+STEP 27 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: not asked now, the default route leaves elsewhere; joins 1
+STEP 28 JOIN_PAGE login
+STEP 29 CHECK_CAPTIVE_EXACT captive: off
+STEP 30 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		w1.example.com. IN A
+ENTRY_END
+STEP 31 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		w1.example.com. IN A
+ENTRY_END
+STEP 32 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		w1.example.com. IN A
+	SECTION ANSWER
+		w1.example.com. 3600 IN A 203.0.113.20
+ENTRY_END
+STEP 33 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		w1.example.com. IN A
+	SECTION ANSWER
+		w1.example.com. 3600 IN A 203.0.113.20
+ENTRY_END
+STEP 34 TIME_PASSES ELAPSE 10
+STEP 35 JOIN_PAGE login
+STEP 36 CHECK_CAPTIVE_EXACT captive: off
+; gone: asked when the next look is due, not before. No usable answer first
+STEP 37 JOIN_DEFAULT
+STEP 38 TIME_PASSES ELAPSE 9
+STEP 39 JOIN_PAGE login
+STEP 40 CHECK_CAPTIVE_EXACT captive: off
+STEP 41 TIME_PASSES ELAPSE 1
+STEP 42 JOIN_PAGE none
+STEP 43 TIME_PASSES ELAPSE 1
+STEP 44 JOIN_PAGE none
+STEP 45 CHECK_CAPTIVE_EXACT captive: off
+STEP 46 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: no usable answer after a login page, asked again; joins 1
+STEP 47 TIME_PASSES ELAPSE 10
+STEP 48 JOIN_PAGE login
+STEP 49 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+; the expected page after a tunnel ends the asking
+STEP 50 JOIN_DEFAULT utun4
+STEP 51 TIME_PASSES ELAPSE 10
+STEP 52 CHECK_CAPTIVE_EXACT captive: off
+STEP 53 JOIN_DEFAULT
+STEP 54 TIME_PASSES ELAPSE 10
+STEP 55 JOIN_PAGE open
+STEP 56 CHECK_CAPTIVE_EXACT captive: off
+STEP 57 CHECK_JOIN_TIMER off
+STEP 58 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: open; joins 1 open 0 login 1 timeout 0 held 0 probe_answered 0 tunnel_skipped 0 detect open 0 login 1 none 0
+; the tunnel stays: 30 minutes after the login page nothing is looked at any
+; more (the timer is late, to have fewer steps)
+STEP 59 JOIN @LOOPBACK@ 192.0.2.53
+STEP 60 JOIN_PAGE login
+STEP 61 JOIN_DEFAULT utun4
+STEP 62 TIME_PASSES ELAPSE 10
+STEP 63 CHECK_CAPTIVE_EXACT captive: off
+STEP 64 TIME_PASSES ELAPSE 890
+STEP 65 JOIN_PAGE login
+STEP 66 CHECK_JOIN_TIMER on
+STEP 67 TIME_PASSES ELAPSE 899
+STEP 68 JOIN_PAGE login
+STEP 69 CHECK_CAPTIVE_EXACT captive: off
+STEP 70 CHECK_JOIN_TIMER on
+; 29 min 59 s until here
+STEP 71 TIME_PASSES ELAPSE 10
+STEP 72 CHECK_JOIN_TIMER off
+STEP 73 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: login page, not asked any more; joins 2
+STEP 74 JOIN_DEFAULT
+STEP 75 TIME_PASSES ELAPSE 20
+STEP 76 JOIN_PAGE login
+STEP 77 CHECK_CAPTIVE_EXACT captive: off
+; while the tunnel is there: JOIN_LEAVE @LOOPBACK@
+STEP 78 JOIN @LOOPBACK@ 192.0.2.53
+STEP 79 JOIN_PAGE login
+STEP 80 JOIN_DEFAULT utun4
+STEP 81 TIME_PASSES ELAPSE 10
+STEP 82 CHECK_CAPTIVE_EXACT captive: off
+STEP 83 CHECK_JOIN_TIMER on
+STEP 84 JOIN_LEAVE @LOOPBACK@
+STEP 85 CHECK_JOIN_TIMER off
+STEP 86 JOIN_DEFAULT
+STEP 87 TIME_PASSES ELAPSE 10
+STEP 88 JOIN_PAGE login
+STEP 89 CHECK_CAPTIVE_EXACT captive: off
+; while the tunnel is there: JOIN_LEAVE
+STEP 90 JOIN @LOOPBACK@ 192.0.2.53
+STEP 91 JOIN_PAGE login
+STEP 92 JOIN_DEFAULT utun4
+STEP 93 TIME_PASSES ELAPSE 10
+STEP 94 CHECK_CAPTIVE_EXACT captive: off
+STEP 95 CHECK_JOIN_TIMER on
+STEP 96 JOIN_LEAVE
+STEP 97 CHECK_JOIN_TIMER off
+STEP 98 JOIN_DEFAULT
+STEP 99 TIME_PASSES ELAPSE 10
+STEP 100 JOIN_PAGE login
+STEP 101 CHECK_CAPTIVE_EXACT captive: off
+; while the tunnel is there: CAPTIVE off
+STEP 102 JOIN @LOOPBACK@ 192.0.2.53
+STEP 103 JOIN_PAGE login
+STEP 104 JOIN_DEFAULT utun4
+STEP 105 TIME_PASSES ELAPSE 10
+STEP 106 CHECK_CAPTIVE_EXACT captive: off
+STEP 107 CHECK_JOIN_TIMER on
+STEP 108 CAPTIVE off
+STEP 109 CHECK_JOIN_TIMER off
+STEP 110 JOIN_DEFAULT
+STEP 111 TIME_PASSES ELAPSE 10
+STEP 112 JOIN_PAGE login
+STEP 113 CHECK_CAPTIVE_EXACT captive: off
+; ... a command, which is left alone
+STEP 114 JOIN @LOOPBACK@ 192.0.2.53
+STEP 115 JOIN_PAGE login
+STEP 116 JOIN_DEFAULT utun4
+STEP 117 TIME_PASSES ELAPSE 10
+STEP 118 CAPTIVE 100 192.0.2.99
+STEP 119 CHECK_JOIN_TIMER off
+STEP 120 TIME_PASSES ELAPSE 10
+STEP 121 JOIN_DEFAULT
+STEP 122 TIME_PASSES ELAPSE 10
+STEP 123 JOIN_PAGE login
+STEP 124 CHECK_CAPTIVE captive: on 192.0.2.99, 80 s left
+STEP 125 CAPTIVE off
+; ... a new join: its own servers and its own verdict
+STEP 126 JOIN @LOOPBACK@ 192.0.2.53
+STEP 127 JOIN_PAGE login
+STEP 128 JOIN_DEFAULT utun4
+STEP 129 TIME_PASSES ELAPSE 10
+STEP 130 JOIN @LOOPBACK@ 203.0.113.53
+STEP 131 JOIN_PAGE open
+STEP 132 CHECK_JOIN_TIMER off
+STEP 133 TIME_PASSES ELAPSE 10
+STEP 134 JOIN_PAGE login
+STEP 135 CHECK_CAPTIVE_EXACT captive: off
+; after a real window (tests only)
+STEP 136 JOIN_REAL on
+STEP 137 JOIN @LOOPBACK@ 192.0.2.53
+STEP 138 JOIN_PAGE login
+STEP 139 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 140 JOIN_DEFAULT utun4
+STEP 141 TIME_PASSES ELAPSE 10
+STEP 142 CHECK_CAPTIVE_EXACT captive: off
+STEP 143 CHECK_JOIN_TIMER on
+STEP 144 JOIN_DEFAULT
+STEP 145 TIME_PASSES ELAPSE 10
+STEP 146 JOIN_PAGE login
+STEP 147 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 148 CHECK_NO_OUT_QUERY
+SCENARIO_END

@@ -1,0 +1,68 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-detect: log-only
+	captive-detect-url: "http://192.0.2.80/test"
+	captive-detect-expect: "200 Success"
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test captive-detect: log-only, a request without a usable answer is not followed by others and is counted at once, and a new lease of an interface that is not the one of the default route does not end it
+STEP 1 JOIN @LOOPBACK@ 192.0.2.53
+STEP 2 JOIN_PAGE none
+STEP 3 TIME_PASSES ELAPSE 1
+STEP 4 JOIN_PAGE none
+STEP 5 CHECK_CAPTIVE_WINDOW detect: join, waiting | interface @LOOPBACK@, join 2.0 s left (log-only, nothing is held), servers 192.0.2.53, 0 held, 0 probe names, 0 cached | page: no usable answer; joins 1 open 0 login 0 timeout 0 held 0 probe_answered 0 tunnel_skipped 0 detect open 0 login 0 none 1
+STEP 6 TIME_PASSES ELAPSE 2
+STEP 7 CHECK_JOIN_TIMER off
+STEP 8 TIME_PASSES ELAPSE 1
+STEP 9 JOIN_PAGE login
+STEP 10 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: timeout, unknown after 3000 ms, 0 held, 0 probe names, 0 cached | page: no usable answer; joins 1 open 0 login 0 timeout 1 held 0 probe_answered 0 tunnel_skipped 0 detect open 0 login 0 none 1
+STEP 11 JOIN @LOOPBACK@ 192.0.2.53
+STEP 12 JOIN @LOOPBACK@ 203.0.113.53 default=en99
+STEP 13 JOIN_PAGE login
+STEP 14 CHECK_CAPTIVE_EXACT captive: off
+STEP 15 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: login page, would enter cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: login page; joins 2 open 0 login 1 timeout 1 held 0 probe_answered 0 tunnel_skipped 1 detect open 0 login 1 none 1
+STEP 16 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 17 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 3600 IN A 203.0.113.5
+ENTRY_END
+STEP 18 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 19 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 3600 IN A 203.0.113.5
+ENTRY_END
+STEP 20 CHECK_NO_OUT_QUERY
+SCENARIO_END

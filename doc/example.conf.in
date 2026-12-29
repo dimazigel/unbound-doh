@@ -877,7 +877,9 @@ server:
 	# yes: a login page enters cafe mode with the DNS servers of the
 	# network, and the page is asked for again every 10 seconds: cafe mode
 	# stays on while the login page is there (30 minutes at most for each
-	# join) and ends when the page is the expected one. Until then names
+	# join) and ends when the page is the expected one. When there is no
+	# usable answer after a join, the page is asked for again 5 times at
+	# most, 3 seconds after each. In cafe mode names
 	# that are not in the cache are asked at the network's resolver in plain
 	# DNS: a network can bring that about by showing a login page.
 	# captive-detect: no

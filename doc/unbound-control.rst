@@ -905,8 +905,9 @@ There are several commands that the server understands.
     on the test page of the join enters cafe mode, with the addresses and the
     interface given here. An edge that opens a window first ends cafe mode
     that a login page entered before. One with a tunnel on the default route
-    ends it too and opens no window, and one for an interface that is not the
-    one of the default route changes nothing.
+    ends it too and opens no window. One for an interface that is not the one
+    of the default route opens no window either, and ends cafe mode of a login
+    page, and the asking for the page, only on that same interface.
     It is refused unless
     :ref:`captive-join<unbound.conf.captive-join>` is *log-only*, and it
     runs in thread 0.
@@ -928,7 +929,11 @@ There are several commands that the server understands.
     ``page: dropped`` (the network was gone, or a command set or ended cafe
     mode), ``page: not asked`` (that join did not ask for it) or
     ``page: not asked yet`` (no join since the start).
-    With ``captive-detect: yes`` it is ``page: login page, asked again`` or
+    With ``captive-detect: yes`` it is ``page: no usable answer, asked again``
+    while the first requests of a join had none and there will be another;
+    ``page: not asked now, the default route leaves elsewhere`` while a tunnel
+    or another physical interface has the default route, which is looked at
+    again; ``page: login page, asked again`` or
     ``page: no usable answer after a login page, asked again`` while the page
     is asked for every 10 seconds, ``page: login page, not asked any more``
     after the limit of 30 minutes, and
@@ -1863,14 +1868,16 @@ Extended Statistics
     Number of joins whose test page was a login page. One that was found
     after the join probe had ended the window as open is counted here, and
     not in ``num.captive.join.login``.
-    The repeated requests of ``captive-detect: yes`` are not counted, here
-    and in the other two.
+    With ``captive-detect: yes`` each join is counted once, here and in the
+    other two, with the verdict that decides; the requests after a login page
+    are not counted.
     Counted for the whole server.
 
 
 @@UAHL@unbound-control.stats@num.captive.detect.none@@
-    Number of joins whose test page gave no usable answer, after the retry,
-    or was not asked for because its address is not in the cache.
+    Number of joins whose test page gave no usable answer, after the retry
+    (with ``captive-detect: yes`` after all the further requests), or was not
+    asked for because its address is not in the cache.
     Counted for the whole server.
 
 

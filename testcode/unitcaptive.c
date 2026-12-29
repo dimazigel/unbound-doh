@@ -1578,13 +1578,38 @@ trigger_engine_test(void)
 			jc[CAPTIVE_JC_TUNNEL_SKIPPED] == skip0+1);
 		unit_assert(strcmp(t->last, "en0 192.0.2.10 tunnel-default") == 0);
 	}
-	/* asked by itself: a tunnel, another interface, a failed read */
-	unit_assert(captive_trigger_tunnel(t));
+	/* asked by itself, for the interface of a join: a tunnel, another
+	 * physical interface */
+	unit_assert(captive_trigger_path(t, "en0") == cjv_tunnel);
 	snap_put(&f.snap[0], &l, "en5");
-	unit_assert(!captive_trigger_tunnel(t));
+	unit_assert(captive_trigger_path(t, "en0") == cjv_secondary);
+	/* fine: its own interface, a virtual one, no default route, the name
+	 * of the join is not known */
+	snap_put(&f.snap[0], &l, "en0");
+	unit_assert(captive_trigger_path(t, "en0") == cjv_open);
+	snap_put(&f.snap[0], &l, "feth1");
+	unit_assert(captive_trigger_path(t, "en0") == cjv_open);
+	snap_put(&f.snap[0], &l, "bridge100");
+	unit_assert(captive_trigger_path(t, "en0") == cjv_open);
+	snap_put(&f.snap[0], &l, "");
+	unit_assert(captive_trigger_path(t, "en0") == cjv_open);
+	snap_put(&f.snap[0], &l, "utun4");
+	unit_assert(captive_trigger_path(t, "") == cjv_open);
+	snap_put(&f.snap[0], &l, "en5");
+	unit_assert(captive_trigger_path(t, "") == cjv_open);
+	/* also a lease without servers: the way is judged, not the lease */
+	snap_put(&f.snap[0], NULL, "en0");
+	unit_assert(captive_trigger_path(t, "en0") == cjv_open);
+	/* a failed read, no store in the ops, no edge from any of these */
 	snap_put(&f.snap[0], &l, "utun4");
 	f.rc[0] = 0;
-	unit_assert(!captive_trigger_tunnel(t) && t->edges == 1);
+	unit_assert(captive_trigger_path(t, "en0") == cjv_open);
+	f.rc[0] = -1;
+	unit_assert(captive_trigger_path(t, "en0") == cjv_open);
+	unit_assert(t->edges == 1);
+	captive_trigger_delete(t);
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, NULL);
+	unit_assert(captive_trigger_path(t, "en0") == cjv_open);
 	captive_trigger_delete(t);
 
 	/* ---- the command: the same function, one read ---- */

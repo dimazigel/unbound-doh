@@ -2654,7 +2654,6 @@ worker_captive_unsuitable(struct worker* worker, struct captive_args* a,
 static void worker_join_closed(struct worker* worker,
 	const struct captive_window_end* e);
 static void worker_join_rearm(struct worker* worker);
-static void worker_join_tunnel(struct worker* worker);
 
 /** cafe mode that a login verdict of the detector entered (captive-detect:
  * yes) is on, or its lease ran out and nobody cleaned up yet
@@ -2666,6 +2665,19 @@ worker_detect_on(struct worker* worker, const char* ifname)
 		captive_join_ours(worker->env.captive, ifname);
 }
 
+/** a join is still being asked about: a request for the test page is under
+ * way, or (captive-detect: yes) the next one is due later
+ * @param ifname: only for this interface, or NULL for any. */
+static int
+worker_detect_asking(struct worker* worker, const char* ifname)
+{
+	if(!worker->captive_detect)
+		return 0;
+	return captive_detect_busy(worker->captive_detect, ifname) ||
+		(worker->detect_ask_ms != 0 && (!ifname ||
+		strcmp(worker->detect_args.ifname, ifname) == 0));
+}
+
 /** the test page of this join is not asked for (any more), and the request
  * under way ends with no verdict: it is of a network that is gone, or cafe
  * mode begins or ends. The state itself is not changed; the caller sets the
@@ -2673,12 +2685,12 @@ worker_detect_on(struct worker* worker, const char* ifname)
 static void
 worker_detect_cancel(struct worker* worker)
 {
-	int again = worker->detect_limit_ms != 0;
+	int asking = worker_detect_asking(worker, NULL);
+	worker->detect_tries = 0;
 	worker->detect_limit_ms = 0;
 	worker->detect_ask_ms = 0;
 	worker->detect_args.num = 0;
-	if(!worker->captive_detect || (!again &&
-		!captive_detect_busy(worker->captive_detect, NULL)))
+	if(!asking)
 		return;
 	captive_detect_cancel(worker->captive_detect);
 	captive_join_page(worker->env.captive, "dropped");
@@ -2777,16 +2789,15 @@ worker_captive_cleanup(struct worker* worker)
 	worker_captive_retry(worker);
 }
 
-int worker_captive_off(struct worker* worker)
+/** leave cafe mode, as worker_captive_off, but the asking for the test page
+ * goes on, if there is any */
+static int
+worker_captive_leave(struct worker* worker)
 {
 	time_t now = *worker->env.now;
-	int window, ours;
-	if(!worker->env.captive)
-		return 0;
 	/* one that a login verdict entered is cleaned up after also when its
 	 * lease ran out just now, before its timer saw it */
-	ours = worker_detect_on(worker, NULL);
-	worker_detect_cancel(worker);
+	int window, ours = worker_detect_on(worker, NULL);
 	worker->detect_lease_ms = 0;
 	if(!ours && !captive_active(worker->env.captive, now, NULL)) {
 		struct captive_window_end e;
@@ -2826,6 +2837,14 @@ int worker_captive_off(struct worker* worker)
 	return 1;
 }
 
+int worker_captive_off(struct worker* worker)
+{
+	if(!worker->env.captive)
+		return 0;
+	worker_detect_cancel(worker);
+	return worker_captive_leave(worker);
+}
+
 /* ---- the join window (captive-join): worker 0 ---- */
 
 /** the argument of the join probe's callback: on the heap, freed by the
@@ -2854,6 +2873,11 @@ struct join_probe_arg {
 /** ... for this long after the first login verdict of a join, ms: a network
  * cannot keep cafe mode on for longer */
 #define DETECT_LIMIT_MS (30*60*1000)
+/** ... and when the first ask of a join had no usable answer (a login network
+ * that is slow to start), this long after each such verdict, ms */
+#define DETECT_EARLY_MS 3000
+/** ... at most this many more times */
+#define DETECT_EARLY_TRIES 5
 
 /** the ms to the sooner of two times
  * @param ms: the ms to the first, -1 for none.
@@ -3316,7 +3340,6 @@ worker_detect_login(struct worker* worker, unsigned int seq)
 		worker_join_rearm(worker);
 		return;
 	}
-	worker->detect_seq = seq;
 	worker->detect_last = cpv_login;
 	worker->detect_limit_ms = captive_join_now_ms() + DETECT_LIMIT_MS;
 	worker->detect_ask_ms = captive_join_now_ms() + DETECT_AGAIN_MS;
@@ -3364,12 +3387,70 @@ worker_detect_again(struct worker* worker, enum captive_page_verdict v)
 	worker_join_rearm(worker);
 }
 
+/** with captive-detect: yes, no ask of this join had a usable answer yet:
+ * count the join as none if that was the last try, else ask again soon.
+ * Named: with a long hold time a later ask can be under way when the window
+ * ends, and has less time to answer then
+ * @param word: what the status says until then, fixed words. */
+static void
+worker_detect_early(struct worker* worker, const char* word)
+{
+	struct captive* c = worker->env.captive;
+	if(worker->detect_tries == 0) {
+		captive_count_join(c, CAPTIVE_JC_DETECT_NONE, 1);
+		captive_join_page(c, "no usable answer");
+		if(worker->detect_enter)
+			verbose(VERB_OPS, "captive-detect: still no usable "
+				"answer, the test page is not asked for any "
+				"more");
+		return;
+	}
+	worker->detect_tries--;
+	worker->detect_ask_ms = captive_join_now_ms() + DETECT_EARLY_MS;
+	captive_join_page(c, word);
+	worker_join_rearm(worker);
+}
+
+/** the page is due to be asked again, and the default route leaves through a
+ * tunnel or another physical interface: the page is not asked for, cafe mode
+ * of the login page ends with the cleanup of a leave, and the route is looked
+ * at again later: a login page can enter again when it is back. A tunnel also
+ * ends an open window and forgets an unknown network, as its edge does (rule
+ * J8).
+ * Named, not engineered around: this is late by up to 10 s and the time of an
+ * answer, and a route that is away and back between two asks is not seen */
+static void
+worker_detect_away(struct worker* worker, int tunnel)
+{
+	static const char* const word = "not asked now, the default route "
+		"leaves elsewhere";
+	int on = worker_detect_on(worker, NULL);
+	if(worker->detect_limit_ms != 0) {
+		worker->detect_ask_ms = captive_join_now_ms() +
+			DETECT_AGAIN_MS;
+		captive_join_page(worker->env.captive, word);
+	} else	worker_detect_early(worker, word);
+	if(tunnel) {
+		(void)worker_join_end(worker, 0, cje_tunnel);
+		if(captive_join_forget(worker->env.captive, *worker->env.now,
+			NULL))
+			on = 1;
+	}
+	verbose(on ? VERB_OPS : VERB_ALGO, "captive-detect: %s, the test page "
+		"is not asked for now%s", tunnel ? "a tunnel holds the default "
+		"route" : "the default route leaves through another interface",
+		on ? ", cafe mode ends" : "");
+	if(on)
+		(void)worker_captive_leave(worker);
+}
+
 /** the timer of the window, for captive-detect: yes: the lease of cafe mode
  * ran out (no login verdict renewed it), and the page is due to be asked
  * again, in this order. A lease that runs out is cleaned up after as a leave
- * is, and the asking goes on. A tunnel that took the default route since the
- * join raised no edge: it is looked for before each ask, with a store read
- * that the event loop waits for, as at a join */
+ * is, and the asking goes on. A default route that moved since the join
+ * raised no edge: it is looked at before each ask, with a store read that the
+ * event loop waits for, as at a join. The limit comes first, so that a tunnel
+ * that stays is not looked for without end */
 static void
 worker_detect_tick(struct worker* worker)
 {
@@ -3388,11 +3469,15 @@ worker_detect_tick(struct worker* worker)
 		}
 	}
 	if(worker->detect_ask_ms != 0 && ms >= worker->detect_ask_ms) {
+		enum captive_join_verdict v;
 		worker->detect_ask_ms = 0;
-		/* the callback can come before this returns */
-		if(captive_trigger_tunnel(worker->captive_trigger))
-			worker_join_tunnel(worker);
-		else if(!worker_detect_limit(worker))
+		if(worker->detect_limit_ms != 0 && worker_detect_limit(worker))
+			return;
+		v = captive_trigger_path(worker->captive_trigger,
+			worker->detect_args.ifname);
+		if(v == cjv_tunnel || v == cjv_secondary)
+			worker_detect_away(worker, v == cjv_tunnel);
+		else	/* the callback can come before this returns */
 			captive_detect_start(worker->captive_detect,
 				worker->detect_seq, worker->detect_args.ifname,
 				worker->detect_args.ifindex, (long long)
@@ -3404,7 +3489,9 @@ worker_detect_tick(struct worker* worker)
  * window that it is for, if that is still open. Only the status number, the
  * time and the interface are logged, nothing else of the answer. With
  * captive-detect: yes a login page enters cafe mode, and the page is asked
- * again; those verdicts are not counted, and logged when they change */
+ * again; those verdicts are not counted, and logged when they change. A join
+ * without a usable answer is asked about a few times more, and counted once,
+ * with the verdict that ends that */
 static void
 worker_detect_done(void* arg, const struct captive_detect_result* r)
 {
@@ -3412,8 +3499,8 @@ worker_detect_done(void* arg, const struct captive_detect_result* r)
 	struct captive* c = worker->env.captive;
 	int none = (r->verdict == cpv_none);
 	int again = worker->detect_limit_ms != 0;
-	verbose(again && (int)r->verdict == worker->detect_last ? VERB_ALGO :
-		VERB_OPS, "captive-detect:%s %s, status %d, after %lld ms, "
+	verbose((int)r->verdict == worker->detect_last ? VERB_ALGO : VERB_OPS,
+		"captive-detect:%s %s, status %d, after %lld ms, "
 		"interface %s%s%s%s", captive_join_is_real(c) ||
 		worker->detect_enter ? "" :
 		" (log-only)", captive_page_verdict_str(r->verdict), r->status,
@@ -3445,8 +3532,9 @@ worker_detect_done(void* arg, const struct captive_detect_result* r)
 				"" : " (log-only)");
 		break;
 	default:
-		captive_count_join(c, CAPTIVE_JC_DETECT_NONE, 1);
-		captive_join_page(c, "no usable answer");
+		if(worker->detect_enter)
+			worker->detect_last = cpv_none;
+		worker_detect_early(worker, "no usable answer, asked again");
 		break;
 	}
 }
@@ -3506,9 +3594,13 @@ worker_detect_start(struct worker* worker, const struct captive_join_info* info,
 	if(ifindex == 0 && info->lease.ifname[0])
 		ifindex = if_nametoindex(info->lease.ifname);
 #endif
-	if(worker->detect_enter)
+	if(worker->detect_enter) {
 		worker_join_lease_args(worker, &info->lease,
 			&worker->detect_args);
+		worker->detect_seq = seq;
+		worker->detect_last = cpv_undecided;
+		worker->detect_tries = DETECT_EARLY_TRIES;
+	}
 	captive_join_page(worker->env.captive, "waiting");
 	captive_detect_start(worker->captive_detect, seq, info->lease.ifname,
 		ifindex, left);
@@ -3607,13 +3699,28 @@ worker_join_edge_cb(void* arg, const struct captive_join_info* info,
 	}
 	if(v == cjv_secondary) {
 		/* no join for a second interface: only the interface of
-		 * the default route has a window. Named limit: also when it
-		 * is the interface of cafe mode of a login page, whose
-		 * network was replaced with no leave: that goes on with the
-		 * servers of the old one, until the page or the lease ends it */
+		 * the default route has a window */
+		const char* ifname = info->lease.ifname;
+		int on = worker_detect_on(worker, ifname);
 		verbose(VERB_OPS, "captive-join: no window%s: the default "
 			"route leaves through another interface",
 			real ? "" : " (log-only)");
+		/* with captive-detect: yes, the network that was asked about
+		 * on this interface was replaced with no leave: its servers
+		 * are not those of the new one. A window stays open */
+		if(worker->detect_enter && (on ||
+			worker_detect_asking(worker, ifname))) {
+			verbose(VERB_OPS, "captive-detect: a new network on "
+				"%s, the test page is not asked for any more%s",
+				ifname, on ? ", cafe mode of the one before "
+				"ends" : "");
+			if(on)
+				(void)worker_captive_off(worker);
+			else {
+				worker_detect_cancel(worker);
+				worker_join_rearm(worker);
+			}
+		}
 		return;
 	}
 	/* a new network: the test page of the one before says nothing now */
@@ -3728,10 +3835,7 @@ worker_join_leave_cb(void* arg, const char* ifname)
 	if(!worker->env.captive)
 		return;
 	/* also when its window ended before, and between two asks */
-	if(worker->captive_detect &&
-		(captive_detect_busy(worker->captive_detect, ifname) ||
-		(worker->detect_limit_ms != 0 &&
-		strcmp(worker->detect_args.ifname, ifname) == 0))) {
+	if(worker_detect_asking(worker, ifname)) {
 		worker_detect_cancel(worker);
 		worker_join_rearm(worker);
 	}

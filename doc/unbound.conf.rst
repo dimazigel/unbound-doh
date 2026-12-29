@@ -4551,8 +4551,8 @@ These options are part of the ``server:`` section.
     This SENDS A NEW PACKET that Unbound does not send otherwise: one plain
     HTTP request for each join, two at most, to the host of
     :ref:`captive-detect-url<unbound.conf.captive-detect-url>`.
-    With *yes* it is sent again and again while there is a login page, see
-    below.
+    With *yes* it is sent again a few times when there is no usable answer,
+    and again and again while there is a login page, see below.
     The network and that host can read it. It names the test host and its
     path, and Unbound in the ``User-Agent`` header
     (:ref:`http-user-agent<unbound.conf.http-user-agent>` sets another text,
@@ -4587,8 +4587,12 @@ These options are part of the ``server:`` section.
     Without a server that can be used, or when no socket can be bound to the
     interface, it is not entered and the log says so.
     No question is held in the join window: that is still log-only.
-    The page is then asked for again 10 seconds after each verdict, two
-    requests at most each time, with the hold time to answer.
+    When there is no usable answer after a join, as on a login network that is
+    slow to start, the page is asked for again 3 seconds after that verdict,
+    5 times more at most, until it is a login page or the expected page.
+    After a login page it is asked for again 10 seconds after each verdict.
+    Each time that is two requests at most, with the hold time to answer, or
+    less when the join window reaches its hold time before that.
     A login page keeps cafe mode on for another 60 seconds; the expected page
     ends it at once, as ``captive off`` does; no usable answer changes nothing.
     60 seconds after the last login page cafe mode ends by itself, with the
@@ -4596,22 +4600,30 @@ These options are part of the ``server:`` section.
     enters it again.
     30 minutes after the first login page of a join the asking and the
     renewals stop, and cafe mode ends with the 60 seconds that are left.
-    The link or the lease going away, a tunnel on the default route, another
-    join, ``captive off``, a ``reload`` and the end of the daemon end it too,
-    each with that cleanup, and stop the asking.
-    A tunnel that comes up after the join is noticed when the page is due to
-    be asked for again, up to about 10 seconds later, and only where the
-    default route can be read from the system (macOS). Until then, and in the
-    60 seconds that are left after the limit, the questions go around it.
-    A new lease on the same interface while the default route leaves through
-    another one does not end it by itself.
+    The link or the lease going away, another join (also one while a tunnel
+    holds the default route), a new lease on the same interface while the
+    default route leaves through another one, ``captive off``, a ``reload``
+    and the end of the daemon end it too, each with that cleanup, and stop
+    the asking.
+    The default route is looked at each time before the page is asked for
+    again. When it leaves through a tunnel or another physical interface,
+    cafe mode ends with that cleanup, and the page is not asked for. The
+    route is looked at again when the next request is due, inside the same
+    limits, and when it is back a login page enters cafe mode again.
+    That is late by up to about 10 seconds and the time of an answer, a route
+    that is away and back between two requests is not noticed, and it works
+    only where the default route can be read from the system (macOS). Until
+    it is noticed, and in the 60 seconds that are left after the limit, the
+    questions go around a tunnel.
     After ``captive off`` nothing is entered or asked until the next join.
     Cafe mode that ``unbound-control captive`` set, or took over from a login
     page, is never renewed, changed or ended by this option.
     The log says at verbosity 1 when cafe mode is entered, left or ran out,
     and when the limit is reached; an answer to a repeated request is logged
-    at verbosity 1 when it differs from the one before, else at 4, and is not
-    counted in the statistics: they count the joins.
+    at verbosity 1 when it differs from the one before, else at 4.
+    The statistics count each join once: with its first login page or
+    expected page, or as *none* when no request got a usable answer. A join
+    that ends before that is not counted.
 
     What *yes* means for privacy: in cafe mode a client's question for a name
     of the default upstream that has no cached answer goes to the resolver of
@@ -4646,8 +4658,9 @@ These options are part of the ``server:`` section.
     No request is sent when a tunnel holds the default route, when the lease
     is on another interface than the default route, when DHCP option 114 says
     unrestricted, and while cafe mode is on. One that is under way is dropped
-    without a verdict when another network is joined, the link is lost, a
-    tunnel takes the default route, or cafe mode is set or ended by a command.
+    without a verdict when another network is joined (also one while a tunnel
+    holds the default route), the link is lost, or cafe mode is set or ended by
+    a command.
     (With *yes* the repeated requests are sent while cafe mode of a login
     page is on.)
 

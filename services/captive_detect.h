@@ -46,7 +46,8 @@
  *
  * With log-only that is all. With yes the worker (worker_detect_login)
  * enters cafe mode on a login page, and asks again every 10 s until the
- * network is open, for 30 minutes at most (the rules are in
+ * network is open, for 30 minutes at most; without a usable answer after a
+ * join it asks a few times more, 3 s apart (the rules, D1 to D5, are in
  * services/captive.h). This file only asks and judges; it does not know
  * whether it is asked again.
  *

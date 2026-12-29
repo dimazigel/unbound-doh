@@ -159,12 +159,15 @@ struct worker {
 	struct captive_args detect_args;
 	/** the number of its window */
 	unsigned int detect_seq;
+	/** while no ask of this join had a usable answer: how many more there
+	 * can be */
+	int detect_tries;
 	/** a login verdict was given for this join, and the page is asked
 	 * again: until when */
 	long long detect_limit_ms;
 	/** when it is asked next, 0 also while it is asked */
 	long long detect_ask_ms;
-	/** the verdict before (enum captive_page_verdict) */
+	/** the verdict before (enum captive_page_verdict), 0 for none yet */
 	int detect_last;
 	/** when the lease ends of cafe mode that a login verdict entered; set
 	 * until that is left and cleaned up, or a command took it over */

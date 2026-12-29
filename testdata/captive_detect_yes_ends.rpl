@@ -16,7 +16,7 @@ forward-zone:
 	forward-addr: 198.51.100.1
 CONFIG_END
 
-SCENARIO_BEGIN Test captive-detect: yes, what else ends cafe mode of a login page, with the cleanup of a leave and with no re-ask left: the link, a tunnel (told, or found when the page is due again), captive off, also while the page is asked again and when the lease just ran out; a command takes it over, and one that was there before is left alone
+SCENARIO_BEGIN Test captive-detect: yes, what else ends cafe mode of a login page, with the cleanup of a leave and with no re-ask left: the link, a tunnel edge, captive off, also while the page is asked again and when the lease just ran out; a tunnel that is found when the page is due again ends it too; a command takes it over, and one that was there before is left alone
 ; the link is gone, before the page is asked again
 STEP 1 JOIN @LOOPBACK@ 192.0.2.53
 STEP 2 JOIN_PAGE login
@@ -543,11 +543,12 @@ STEP 265 JOIN_PAGE login
 STEP 266 CHECK_CAPTIVE_EXACT captive: off
 STEP 267 CHECK_JOIN_TIMER off
 ; a tunnel comes up and takes the default route, with no edge and no leave:
-; seen when the page is due again, cafe mode ends and the page is not asked for.
-; Another interface that is no tunnel changes nothing
+; seen when the page is due again, cafe mode ends and the page is not asked for,
+; but the route is looked at again (captive_detect_yes_tunnel.rpl).
+; A virtual interface changes nothing
 STEP 268 JOIN @LOOPBACK@ 192.0.2.53
 STEP 269 JOIN_PAGE login
-STEP 270 JOIN_DEFAULT en99
+STEP 270 JOIN_DEFAULT feth1
 STEP 271 TIME_PASSES ELAPSE 10
 STEP 272 JOIN_PAGE login
 STEP 273 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
@@ -561,7 +562,7 @@ STEP 280 TIME_PASSES ELAPSE 9
 STEP 281 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 51 s left, 0 asked, 0 held, interface @LOOPBACK@
 STEP 282 TIME_PASSES ELAPSE 1
 STEP 283 CHECK_CAPTIVE_EXACT captive: off
-STEP 284 CHECK_JOIN_TIMER off
+STEP 284 CHECK_JOIN_TIMER on
 STEP 285 JOIN_PAGE login
 STEP 286 CHECK_CAPTIVE_EXACT captive: off
 STEP 287 QUERY
@@ -595,7 +596,7 @@ ENTRY_BEGIN
 	SECTION ANSWER
 		t1.example.com. 3600 IN A 203.0.113.20
 ENTRY_END
-; also after the lease ended: a login page does not enter again
+; also after the lease ended: the page is not asked for while it is there
 STEP 291 JOIN @LOOPBACK@ 192.0.2.53
 STEP 292 JOIN_PAGE login
 STEP 293 TIME_PASSES ELAPSE 60
@@ -606,7 +607,7 @@ STEP 297 JOIN_PAGE none
 STEP 298 CHECK_JOIN_TIMER on
 STEP 299 JOIN_DEFAULT utun4
 STEP 300 TIME_PASSES ELAPSE 10
-STEP 301 CHECK_JOIN_TIMER off
+STEP 301 CHECK_JOIN_TIMER on
 STEP 302 JOIN_PAGE login
 STEP 303 CHECK_CAPTIVE_EXACT captive: off
 STEP 304 CHECK_NO_OUT_QUERY

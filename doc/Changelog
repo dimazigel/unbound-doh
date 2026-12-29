@@ -4,14 +4,20 @@
 	  lease, for 60 seconds. The page is asked for again every 10
 	  seconds: a login page renews it, the expected page ends it at once,
 	  and it runs out without an answer. 30 minutes after the first login
-	  page of a join it is not renewed any more. A lost link, a tunnel, a
-	  new join, captive off, a reload and the end of its lease end it
-	  with the cleanup of captive off; a tunnel that comes up after the
-	  join is looked for before each request. Cafe mode of the command is left
-	  alone. The join window stays log-only: captive-join: yes is still
-	  refused. The default is no, and log-only is as it was. The man page
-	  says what it means for privacy. The replays captive_detect_yes*,
-	  and a case in captive_detect.tdir.
+	  page of a join it is not renewed any more. When the first request
+	  of a join has no usable answer it is made again, 5 times at most, 3
+	  seconds after each verdict. A lost link, a join, also one while a
+	  tunnel holds the default route, a new lease on the interface when it
+	  is not the one of the default route, captive off, a reload and the
+	  end of its lease end it with the cleanup of captive off. The default
+	  route is looked at before each repeated request: while it leaves
+	  through a tunnel or another physical interface cafe mode is off and
+	  the page is not asked for, and when it is back a login page enters
+	  again. Cafe mode of the command is left alone. The join window
+	  stays log-only: captive-join: yes is still refused. The default is
+	  no, and log-only is as it was. The man page says what it means for
+	  privacy. The replays captive_detect_yes* and captive_detect_none,
+	  and cases in captive_detect.tdir.
 	- Cafe mode, captive join keeps the port of an address (ADDR@PORT)
 	  for cafe mode that the join leads to.
 
