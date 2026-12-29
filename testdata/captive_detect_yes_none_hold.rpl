@@ -1,0 +1,94 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-detect: yes
+	captive-detect-url: "http://192.0.2.80/test"
+	captive-detect-expect: "200 Success"
+	captive-join-hold: 10
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test captive-detect: yes, a later request of a join ends the window of the join if that is still open (a hold time of 10 s): as open, as a login page, or because a tunnel holds the default route
+STEP 1 JOIN @LOOPBACK@ 192.0.2.53
+STEP 2 JOIN_PAGE none
+STEP 3 TIME_PASSES ELAPSE 1
+STEP 4 JOIN_PAGE none
+STEP 5 CHECK_CAPTIVE_WINDOW detect: join, waiting
+STEP 6 TIME_PASSES ELAPSE 3
+STEP 7 JOIN_PAGE open
+STEP 8 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: open after 4000 ms, 0 held, 0 probe names, 0 cached | page: open; joins 1 open 1 login 0 timeout 0 held 0 probe_answered 0 tunnel_skipped 0 detect open 1 login 0 none 0
+STEP 9 CHECK_JOIN_TIMER off
+STEP 10 JOIN @LOOPBACK@ 192.0.2.53
+STEP 11 JOIN_PAGE none
+STEP 12 TIME_PASSES ELAPSE 1
+STEP 13 JOIN_PAGE none
+STEP 14 TIME_PASSES ELAPSE 3
+STEP 15 JOIN_PAGE login
+STEP 16 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 17 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, cafe mode after 4000 ms, 0 held, 0 probe names, 0 cached | page: login page, asked again; joins 2 open 1 login 1 timeout 0 held 0 probe_answered 0 tunnel_skipped 0 detect open 1 login 1 none 0
+STEP 18 CAPTIVE off
+STEP 19 JOIN @LOOPBACK@ 192.0.2.53
+STEP 20 JOIN_PAGE none
+STEP 21 TIME_PASSES ELAPSE 1
+STEP 22 JOIN_PAGE none
+STEP 23 JOIN_DEFAULT utun4
+STEP 24 TIME_PASSES ELAPSE 3
+STEP 25 CHECK_CAPTIVE_WINDOW detect: off
+STEP 26 CHECK_JOIN_TIMER on
+STEP 27 JOIN_DEFAULT
+STEP 28 TIME_PASSES ELAPSE 3
+STEP 29 JOIN_PAGE login
+STEP 30 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 31 CAPTIVE off
+; another physical interface does not end it
+STEP 32 JOIN @LOOPBACK@ 192.0.2.53
+STEP 33 JOIN_PAGE none
+STEP 34 TIME_PASSES ELAPSE 1
+STEP 35 JOIN_PAGE none
+STEP 36 JOIN_DEFAULT en99
+STEP 37 TIME_PASSES ELAPSE 3
+STEP 38 CHECK_CAPTIVE_WINDOW detect: join, waiting
+STEP 39 JOIN_DEFAULT
+STEP 40 TIME_PASSES ELAPSE 3
+STEP 41 JOIN_PAGE login
+STEP 42 CHECK_CAPTIVE captive: on 192.0.2.53, 60 s left
+STEP 43 CAPTIVE off
+; a real window (tests only) too: it ends, normal again
+STEP 44 JOIN_REAL on
+STEP 45 JOIN @LOOPBACK@ 192.0.2.53
+STEP 46 JOIN_PAGE none
+STEP 47 TIME_PASSES ELAPSE 1
+STEP 48 JOIN_PAGE none
+STEP 49 CHECK_CAPTIVE captive: on
+STEP 50 JOIN_DEFAULT utun4
+STEP 51 TIME_PASSES ELAPSE 3
+STEP 52 CHECK_CAPTIVE_EXACT captive: off
+STEP 53 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: tunnel
+STEP 54 CHECK_JOIN_TIMER on
+STEP 55 CAPTIVE off
+STEP 56 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 57 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 3600 IN A 203.0.113.5
+ENTRY_END
+SCENARIO_END

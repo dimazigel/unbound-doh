@@ -3291,17 +3291,10 @@ server_captive_join_fanout: VAR_CAPTIVE_JOIN_FANOUT STRING_ARG
 	;
 server_captive_detect: VAR_CAPTIVE_DETECT STRING_ARG
 	{
-		int r;
 		OUTYY(("P(server_captive_detect:%s)\n", $2));
-		/* the same words as captive-join */
-		r = cfg_parse_captive_join($2,
-			&cfg_parser->cfg->captive_detect);
-		if(r == -1)
-			yyerror("captive-detect: yes is not switched on in "
-				"this version (log-only asks the test page and "
-				"logs the verdict): use log-only");
-		else if(r == 0)
-			yyerror("expected no or log-only.");
+		if(!cfg_parse_captive_detect($2,
+			&cfg_parser->cfg->captive_detect))
+			yyerror("expected no, log-only or yes.");
 		free($2);
 	}
 	;

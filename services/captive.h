@@ -210,7 +210,48 @@
  * The verdicts of the test page (open, login, none) come from the detector
  * (captive-detect, services/captive_detect.h) and use captive_join_end and
  * captive_join_to_cafe. Its request is bound to the interface, also in a
- * shadow window. Until the window is switched on (captive-join: yes
+ * shadow window.
+ * With captive-detect: yes a login verdict enters cafe mode (the window
+ * itself stays a shadow, nothing is held in it):
+ *  D1. It is an entry from the normal state, as the command makes it: a new
+ *      generation, the request list dropped, the refresher held
+ *      (captive_detect_login), with the usable servers and the interface of
+ *      the lease, for CAPTIVE_LOGIN_SECS; also when the join probe ended the
+ *      window as open before. Without a usable server, or when no socket can
+ *      be bound to the interface, it is not entered.
+ *  D2. After a login verdict the page is asked again 10 s after each verdict.
+ *      login: the lease is renewed, or cafe mode entered again; open: it is
+ *      left at once; none: nothing changes, the lease runs out by itself. 30
+ *      minutes after the first login verdict of a join the asking and the
+ *      renewals stop. After a first verdict of none (a login network that is
+ *      slow to start) the page is asked again 3 s after each verdict, 5 times
+ *      at most; login and open then count as a first verdict. A join is
+ *      counted once, with the verdict that decides, and not if it ends
+ *      before that.
+ *  D3. Every end has the cleanup of "captive off". These stop the asking too,
+ *      also between two asks: open, the link or the lease of the network
+ *      gone, an edge with a tunnel on the default route, a new join (it is
+ *      left first, then the window opens), a new lease on its interface that
+ *      is not the one of the default route (no window opens), captive off, a
+ *      reload, the end of the daemon. The end of the lease does not, nor does
+ *      a default route that moved with no edge: it is read before each ask
+ *      after the first, and judged as at a join (captive_trigger_path). While
+ *      it leaves through a tunnel or another physical interface cafe mode is
+ *      off, the page is not asked, and the route is read again when the next
+ *      ask is due, inside the limits of D2. So it is late by up to about 10 s
+ *      and the time of an answer, a route that is away and back between two
+ *      asks is not seen, nor one where the system has no store, nor one after
+ *      the limit.
+ *  D4. Cafe mode of a command, also one that took over from a login verdict,
+ *      is never renewed, changed or ended by a verdict or an edge.
+ *  D5. A network can bring this about: it answers the test page with a login
+ *      page, and the names of the default upstream that are not cached are
+ *      then asked at its resolver in plain DNS, for up to 30 minutes and one
+ *      lease for each join (a new join starts a new count), and after the
+ *      sign-in until an ask gets the expected page, about 10 s if the next
+ *      one does. So does one that lets DNS over HTTPS through and intercepts
+ *      HTTP.
+ * Until the window is switched on (captive-join: yes
  * is refused by the parser; testbound turns it on), captive-join: log-only
  * runs a SHADOW window: separate fields (never on, gen, until, interface),
  * no effect on any lookup, only the counts and the log of what the window
@@ -225,9 +266,10 @@
  * unbound-control command use it), and so is the lock that the iterator
  * takes for each new lookup (captive_current, which the state of cafe
  * mode already needed).
- * NAMED, NOT BUILT: the Linux rtnetlink trigger, the DHCP client hook,
- * option 114 beyond "unrestricted" and the URI flag, parking of questions,
- * the parallel asking of the lease's servers.
+ * NAMED, NOT BUILT: a limit for the login verdicts over several joins, a check
+ * of the page after a reload until the next join, the Linux rtnetlink trigger,
+ * the DHCP client hook, option 114 beyond "unrestricted" and the URI flag,
+ * parking of questions, the parallel asking of the lease's servers.
  * Where this step and the rules above would meet, the rules win.
  * An auth zone for upstream (also a root mirror) counts only where it has
  * an authoritative answer, found as in the normal state (with a forward
@@ -254,8 +296,10 @@
  * process may do that depends on the kernel (not verified); a lease that
  * runs out is not a leave
  * (nothing is dropped, the infra cache and the bogus entries are not
- * cleared); a step of the clock
- * backwards lengthens the lease and the hold; a lookup of Unbound's own
+ * cleared; it is one for cafe mode of a login verdict, D3); a default route
+ * that moves with no edge ends cafe mode of a login verdict only when the
+ * page is due again, and not at all if it is back by then (D3); a step of the
+ * clock backwards lengthens the lease and the hold; a lookup of Unbound's own
  * (mesh_new_callback) can join a client's lookup at the captive resolver; a
  * CNAME from the captive resolver into a for-upstream auth zone is answered
  * by that zone where it has an authoritative answer, and a zone that
@@ -372,6 +416,29 @@ enum captive_join_end {
 	cje_replaced
 };
 
+/** what a login verdict did for a shadow window */
+enum captive_login_did {
+	/** nothing, it is only said (captive-detect: log-only) */
+	cld_would = 0,
+	/** it entered cafe mode (captive-detect: yes) */
+	cld_entered,
+	/** it could not enter it (captive-detect: yes, no usable server) */
+	cld_could_not
+};
+
+/** what captive_detect_login did to the state */
+enum captive_login_change {
+	/** nothing: cafe mode of a command is on, or a real window, or it was
+	 * not to be entered */
+	clc_none = 0,
+	/** cafe mode was off, or its lease was over, and is on now, with a new
+	 * generation */
+	clc_entered,
+	/** cafe mode of an earlier login verdict is on: the lease is renewed,
+	 * with the same generation */
+	clc_renewed
+};
+
 /** one join window, real or shadow */
 struct captive_window {
 	/** open (not yet ended) */
@@ -414,6 +481,9 @@ struct captive_window_end {
 	int by;
 	/** the verdict was login */
 	int login;
+	/** with login, for a shadow window: whether cafe mode was entered
+	 * (enum captive_login_did) */
+	int did;
 	/** how long it lasted, ms */
 	long long ms;
 	/** its counts */
@@ -458,7 +528,7 @@ enum captive_join_count {
 	CAPTIVE_JC_DETECT_OPEN,
 	/** ... a login page */
 	CAPTIVE_JC_DETECT_LOGIN,
-	/** ... no usable answer, after the retry */
+	/** ... no usable answer, after the retry and the later asks (D2) */
 	CAPTIVE_JC_DETECT_NONE,
 	/** the number of counters */
 	CAPTIVE_JC_NUM
@@ -525,9 +595,11 @@ struct captive {
 	unsigned int join_seq;
 	/** the last real window ended with no verdict: asked again, not held */
 	int join_unknown;
-	/** cafe mode was entered by the login verdict of a real window (and
-	 * not by a command): the only cafe mode that a lost link or a tunnel
-	 * ends (captive_join_forget) */
+	/** cafe mode was entered by a login verdict, of a real window or with
+	 * captive-detect: yes (and not by a command): the only cafe mode that a
+	 * lost link, a tunnel, a new network or another verdict ends
+	 * (captive_join_forget). It stays set after the lease ran out, until
+	 * somebody leaves the state or enters it again */
 	int join_cafe;
 	/** the number of the network: counted up, under the lock, at each
 	 * real window (a new network, J7). Read without the lock by each
@@ -1035,6 +1107,32 @@ void captive_join_page(struct captive* c, const char* word);
  */
 int captive_join_to_cafe(struct captive* c, time_t now, unsigned int seq,
 	struct captive_window_end* out);
+
+/**
+ * A login verdict with captive-detect: yes, for a shadow window or after it:
+ * enter cafe mode from the normal state, as the captive command does (a new
+ * generation; the caller drops the request list and holds the cache
+ * refresher), for CAPTIVE_LOGIN_SECS, or renew it if an earlier login verdict
+ * entered it. Cafe mode that a command entered, and a real window, are left
+ * alone. The shadow window, if one is open, ends as login.
+ * @param c: the state.
+ * @param a: the servers and the interface of the lease; secs is not used.
+ *	NULL if cafe mode cannot be entered: only the window ends.
+ * @param now: the time.
+ * @param out: how the window ended; valid is 0 if none was open.
+ * @return what changed.
+ */
+enum captive_login_change captive_detect_login(struct captive* c,
+	struct captive_args* a, time_t now, struct captive_window_end* out);
+
+/**
+ * Whether cafe mode that a login verdict entered is on, or its lease ran out
+ * and nobody left it since (captive_leave, a new entry).
+ * @param c: the state.
+ * @param ifname: only for this interface, or NULL for any.
+ * @return 1 if so.
+ */
+int captive_join_ours(struct captive* c, const char* ifname);
 
 /**
  * The timer of worker 0: end the window whose hold time has passed, fail

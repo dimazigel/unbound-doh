@@ -1578,6 +1578,38 @@ trigger_engine_test(void)
 			jc[CAPTIVE_JC_TUNNEL_SKIPPED] == skip0+1);
 		unit_assert(strcmp(t->last, "en0 192.0.2.10 tunnel-default") == 0);
 	}
+	/* asked by itself, for the interface of a join: a tunnel, another
+	 * physical interface */
+	unit_assert(captive_trigger_path(t, "en0") == cjv_tunnel);
+	snap_put(&f.snap[0], &l, "en5");
+	unit_assert(captive_trigger_path(t, "en0") == cjv_secondary);
+	/* fine: its own interface, a virtual one, no default route, the name
+	 * of the join is not known */
+	snap_put(&f.snap[0], &l, "en0");
+	unit_assert(captive_trigger_path(t, "en0") == cjv_open);
+	snap_put(&f.snap[0], &l, "feth1");
+	unit_assert(captive_trigger_path(t, "en0") == cjv_open);
+	snap_put(&f.snap[0], &l, "bridge100");
+	unit_assert(captive_trigger_path(t, "en0") == cjv_open);
+	snap_put(&f.snap[0], &l, "");
+	unit_assert(captive_trigger_path(t, "en0") == cjv_open);
+	snap_put(&f.snap[0], &l, "utun4");
+	unit_assert(captive_trigger_path(t, "") == cjv_open);
+	snap_put(&f.snap[0], &l, "en5");
+	unit_assert(captive_trigger_path(t, "") == cjv_open);
+	/* also a lease without servers: the way is judged, not the lease */
+	snap_put(&f.snap[0], NULL, "en0");
+	unit_assert(captive_trigger_path(t, "en0") == cjv_open);
+	/* a failed read, no store in the ops, no edge from any of these */
+	snap_put(&f.snap[0], &l, "utun4");
+	f.rc[0] = 0;
+	unit_assert(captive_trigger_path(t, "en0") == cjv_open);
+	f.rc[0] = -1;
+	unit_assert(captive_trigger_path(t, "en0") == cjv_open);
+	unit_assert(t->edges == 1);
+	captive_trigger_delete(t);
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, NULL);
+	unit_assert(captive_trigger_path(t, "en0") == cjv_open);
 	captive_trigger_delete(t);
 
 	/* ---- the command: the same function, one read ---- */
@@ -3326,6 +3358,96 @@ join_shadow_test(void)
 	captive_delete(c);
 }
 
+/** a login verdict with captive-detect: yes, for a shadow window or after it:
+ * entered with a new generation, renewed with the same one; a command's cafe
+ * mode and a real window are left alone */
+static void
+join_detect_login_test(void)
+{
+	struct captive* c = captive_create();
+	struct config_file* cfg = config_create();
+	struct captive_window_end e;
+	struct captive_args a, b;
+	time_t now = 100000;
+	unsigned int g0, g1, g;
+	char buf[1024];
+	unit_show_feature("captive detect login enters cafe mode");
+	unit_assert(c && cfg);
+	captive_set_clock(&join_test_clock);
+	join_test_ms = 9000;
+	cfg->captive_join = CFG_CAPTIVE_JOIN_LOGONLY;
+	captive_join_configure(c, cfg);
+	unit_assert(parse("600 192.0.2.1", &a) == captive_cmd_set);
+	unit_assert(parse("600 192.0.2.2 192.0.2.3", &b) == captive_cmd_set);
+	a.ifindex = 5;
+	snprintf(a.ifname, sizeof(a.ifname), "en0");
+	b.ifindex = 6;
+	snprintf(b.ifname, sizeof(b.ifname), "en1");
+	unit_assert(!captive_active(c, now, &g0) && !captive_join_ours(c, NULL));
+	captive_set_scope(c, 1);
+
+	/* in its window: the window ends as login, and says what happened */
+	unit_assert(captive_join_shadow_open(c, "en0", "192.0.2.1", 0) != 0);
+	unit_assert(captive_detect_login(c, &a, now, &e) == clc_entered);
+	unit_assert(e.valid && e.shadow && e.login && e.did == cld_entered);
+	unit_assert(captive_active(c, now, &g1) && g1 != g0);
+	unit_assert(c->mode == captive_mode_cafe && c->join_cafe);
+	unit_assert(c->num == 1 && c->ifindex == 5);
+	/* its sockets are bound to the interface of the lease */
+	unit_assert(captive_scope_for(c, now, &a.addr[0], a.addrlen[0]) == 5);
+	unit_assert(c->until == now + CAPTIVE_LOGIN_SECS);
+	unit_assert(!c->window.open && CAPTIVE_JOIN_WINDOW_HINT(c) == 0);
+	unit_assert(c->join_count[CAPTIVE_JC_LOGIN] == 1);
+	unit_assert(captive_join_consistent(c));
+	captive_join_status(c, now, buf, sizeof(buf));
+	unit_assert(strstr(buf, "join: last window ended: login page, cafe "
+		"mode after") != NULL);
+	unit_assert(captive_join_ours(c, NULL) && captive_join_ours(c, "en0")
+		&& !captive_join_ours(c, "en1"));
+
+	/* renewed: the same generation and the same servers, no window */
+	unit_assert(captive_detect_login(c, &b, now+10, &e) == clc_renewed);
+	unit_assert(!e.valid);
+	unit_assert(captive_active(c, now+69, &g) && g == g1);
+	unit_assert(!captive_active(c, now+70, NULL));
+	unit_assert(c->num == 1 && c->ifindex == 5);
+	/* its lease ran out: still to be cleaned up after, and a login verdict
+	 * enters again, with a new generation */
+	unit_assert(captive_join_ours(c, "en0"));
+	unit_assert(captive_detect_login(c, &b, now+70, &e) == clc_entered);
+	unit_assert(captive_active(c, now+70, &g) && g != g1);
+	unit_assert(c->num == 2 && c->ifindex == 6);
+	unit_assert(captive_leave(c, now+70) && !captive_join_ours(c, NULL));
+	unit_assert(captive_join_consistent(c));
+
+	/* it cannot be entered: only the window ends */
+	unit_assert(captive_join_shadow_open(c, "en0", "none", 0) != 0);
+	unit_assert(captive_detect_login(c, NULL, now, &e) == clc_none);
+	unit_assert(e.valid && e.login && e.did == cld_could_not);
+	unit_assert(!captive_active(c, now, NULL) && !captive_join_ours(c, NULL));
+	captive_join_status(c, now, buf, sizeof(buf));
+	unit_assert(strstr(buf, "login page, cafe mode was not entered") !=
+		NULL);
+	unit_assert(captive_detect_login(c, NULL, now, &e) == clc_none);
+	unit_assert(!e.valid);
+
+	/* a command took it over: no verdict changes it */
+	unit_assert(captive_detect_login(c, &a, now, &e) == clc_entered);
+	unit_assert(captive_set(c, &a, now) == captive_renewed);
+	unit_assert(!captive_join_ours(c, NULL));
+	unit_assert(captive_detect_login(c, &b, now, &e) == clc_none);
+	unit_assert(c->num == 1 && c->until == now + 600);
+	unit_assert(captive_leave(c, now));
+	/* a real window has its own way */
+	(void)captive_join_enter(c, &a, now, 0);
+	unit_assert(!captive_join_ours(c, NULL));
+	unit_assert(captive_detect_login(c, &b, now, &e) == clc_none);
+	unit_assert(!e.valid && c->window.open && c->mode == captive_mode_join);
+	captive_set_clock(NULL);
+	config_delete(cfg);
+	captive_delete(c);
+}
+
 /** the pieces of the join window */
 static void
 join_test(void)
@@ -3336,6 +3458,7 @@ join_test(void)
 	join_hint_test();
 	join_leave_test();
 	join_shadow_test();
+	join_detect_login_test();
 }
 
 /** the join trigger */
@@ -3765,9 +3888,16 @@ detect_parse_test(void)
 	/* the options */
 	unit_assert(cfg->captive_detect == CFG_CAPTIVE_JOIN_NO);
 	unit_assert(!cfg->captive_detect_url && !cfg->captive_detect_expect);
-	unit_assert(!config_set_option(cfg, "captive-detect:", "yes"));
 	unit_assert(!config_set_option(cfg, "captive-detect:", "maybe"));
 	unit_assert(cfg->captive_detect == CFG_CAPTIVE_JOIN_NO);
+	unit_assert(config_set_option(cfg, "captive-detect:", "yes"));
+	unit_assert(cfg->captive_detect == CFG_CAPTIVE_JOIN_YES);
+	unit_assert(config_get_option_collate(cfg, "captive-detect", &v) == 0);
+	unit_assert(strcmp(v, "yes") == 0);
+	free(v);
+	/* the join window has the same words, and still refuses this one */
+	unit_assert(!config_set_option(cfg, "captive-join:", "yes"));
+	unit_assert(cfg->captive_join == CFG_CAPTIVE_JOIN_NO);
 	unit_assert(config_set_option(cfg, "captive-detect:", "log-only"));
 	unit_assert(cfg->captive_detect == CFG_CAPTIVE_JOIN_LOGONLY);
 	unit_assert(!config_set_option(cfg, "captive-detect-url:",

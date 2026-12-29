@@ -1,0 +1,132 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-detect: yes
+	captive-detect-url: "http://192.0.2.80/test"
+	captive-detect-expect: "200 Success"
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test captive-detect: yes, a new join while cafe mode of a login verdict is on (no leave comes before it): the old one is left first, the new network gets its own window, verdict and servers; also when the lease ran out just before, and between the verdict and the next ask
+STEP 1 JOIN @LOOPBACK@ 192.0.2.53
+STEP 2 JOIN_PAGE login
+STEP 3 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+; login, then login with other servers
+STEP 4 TIME_PASSES ELAPSE 5
+STEP 5 JOIN @LOOPBACK@ 203.0.113.53 203.0.113.54
+STEP 6 CHECK_CAPTIVE_EXACT captive: off
+STEP 7 CHECK_CAPTIVE_WINDOW detect: join, waiting | interface @LOOPBACK@, join 3.0 s left (log-only, nothing is held), servers 203.0.113.53 203.0.113.54, 0 held, 0 probe names, 0 cached | page: waiting; joins 2 open 0 login 1 timeout 0
+STEP 8 JOIN_PAGE login
+STEP 9 CHECK_CAPTIVE_EXACT captive: on 203.0.113.53 203.0.113.54, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+; the next ask is counted from the second verdict: the first one's is gone
+STEP 10 TIME_PASSES ELAPSE 6
+STEP 11 JOIN_PAGE open
+STEP 12 CHECK_CAPTIVE_EXACT captive: on 203.0.113.53 203.0.113.54, 54 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 13 TIME_PASSES ELAPSE 4
+; a new join while an ask is under way: login, then open
+STEP 14 JOIN @LOOPBACK@ 192.0.2.53
+STEP 15 CHECK_CAPTIVE_EXACT captive: off
+STEP 16 JOIN_PAGE open
+STEP 17 CHECK_CAPTIVE_EXACT captive: off
+STEP 18 CHECK_JOIN_TIMER off
+STEP 19 TIME_PASSES ELAPSE 20
+STEP 20 JOIN_PAGE login
+STEP 21 CHECK_CAPTIVE_EXACT captive: off
+STEP 22 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: open after 0 ms, 0 held, 0 probe names, 0 cached | page: open; joins 3 open 1 login 2 timeout 0 held 0 probe_answered 0 tunnel_skipped 0 detect open 1 login 2 none 0
+; a new join exactly when the lease runs out, before the timer saw it: the
+; server of the normal state is in backoff, the leave clears that
+STEP 23 JOIN @LOOPBACK@ 192.0.2.53
+STEP 24 JOIN_PAGE login
+STEP 25 INFRA_RTT 198.51.100.1 . 120000
+STEP 26 INFRA_RTT 198.51.100.1 . -1
+STEP 27 INFRA_RTT 198.51.100.1 . -1
+STEP 28 INFRA_RTT 198.51.100.1 . -1
+STEP 29 INFRA_RTT 198.51.100.1 . -1
+STEP 30 JOIN_TIMER off
+STEP 31 TIME_PASSES ELAPSE 60
+STEP 32 CHECK_CAPTIVE_EXACT captive: off
+STEP 33 JOIN_TIMER on
+STEP 34 JOIN @LOOPBACK@ 203.0.113.53
+STEP 35 CHECK_CAPTIVE_EXACT captive: off
+STEP 36 CHECK_CAPTIVE_WINDOW detect: join, waiting
+STEP 37 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com IN A
+ENTRY_END
+STEP 38 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com IN A
+	SECTION ANSWER
+		probe.example.com. 60 IN A 203.0.113.5
+ENTRY_END
+STEP 39 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example.com. IN A
+ENTRY_END
+STEP 40 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		www.example.com. IN A
+ENTRY_END
+STEP 41 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.com. IN A
+	SECTION ANSWER
+		www.example.com. 60 IN A 203.0.113.20
+ENTRY_END
+STEP 42 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.com. IN A
+	SECTION ANSWER
+		www.example.com. 60 IN A 203.0.113.20
+ENTRY_END
+STEP 43 JOIN_PAGE login
+STEP 44 CHECK_CAPTIVE_EXACT captive: on 203.0.113.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+; a join on that interface when it is not the one of the default route: the
+; old network is gone, cafe mode ends, no window opens and nothing is asked
+STEP 45 JOIN @LOOPBACK@ 192.0.2.53 default=en99
+STEP 46 CHECK_CAPTIVE_EXACT captive: off
+STEP 47 TIME_PASSES ELAPSE 10
+STEP 48 JOIN_PAGE login
+STEP 49 CHECK_CAPTIVE_EXACT captive: off
+STEP 50 JOIN @LOOPBACK@ 192.0.2.53
+STEP 51 JOIN_PAGE login
+STEP 52 CHECK_CAPTIVE captive: on 192.0.2.53
+; option 114 of the new network says unrestricted: left, open, not asked
+STEP 53 JOIN @LOOPBACK@ 192.0.2.53 opt114=urn
+STEP 54 CHECK_CAPTIVE_EXACT captive: off
+STEP 55 CHECK_JOIN_TIMER off
+; an edge that says a tunnel holds the default route: left, no window
+STEP 56 JOIN @LOOPBACK@ 192.0.2.53
+STEP 57 JOIN_PAGE login
+STEP 58 CHECK_CAPTIVE captive: on 192.0.2.53
+STEP 59 JOIN @LOOPBACK@ 192.0.2.53 default=utun4
+STEP 60 CHECK_CAPTIVE_EXACT captive: off
+STEP 61 CHECK_JOIN_TIMER off
+STEP 62 CHECK_NO_OUT_QUERY
+SCENARIO_END

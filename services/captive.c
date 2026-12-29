@@ -535,11 +535,25 @@ captive_same_addrs(struct captive* c, struct captive_args* a)
 	return 1;
 }
 
+/** the servers and the interface of the arguments become those of the
+ * state. Lock held */
+static void
+captive_take_args_locked(struct captive* c, struct captive_args* a)
+{
+	int i;
+	c->num = a->num;
+	for(i=0; i<a->num; i++) {
+		memmove(&c->addr[i], &a->addr[i], a->addrlen[i]);
+		c->addrlen[i] = a->addrlen[i];
+	}
+	c->ifindex = a->ifindex;
+	memmove(c->ifname, a->ifname, sizeof(c->ifname));
+}
+
 enum captive_change
 captive_set(struct captive* c, struct captive_args* a, time_t now)
 {
 	enum captive_change r;
-	int i;
 	lock_basic_lock(&c->lock);
 	if(!captive_on_locked(c, now)) {
 		/* also after a lease that ran out: a new session */
@@ -557,13 +571,7 @@ captive_set(struct captive* c, struct captive_args* a, time_t now)
 		r = captive_replaced;
 		c->gen++;
 	}
-	c->num = a->num;
-	for(i=0; i<a->num; i++) {
-		memmove(&c->addr[i], &a->addr[i], a->addrlen[i]);
-		c->addrlen[i] = a->addrlen[i];
-	}
-	c->ifindex = a->ifindex;
-	memmove(c->ifname, a->ifname, sizeof(c->ifname));
+	captive_take_args_locked(c, a);
 	c->until = now + a->secs;
 	/* a command during a join window makes it cafe mode: the window
 	 * ends. The one of log-only ends too: its join probe asks the normal
@@ -1055,7 +1063,6 @@ captive_join_enter(struct captive* c, struct captive_args* a, time_t now,
 	int page_required)
 {
 	unsigned int seq;
-	int i;
 	lock_basic_lock(&c->lock);
 	/* an open window of any kind is replaced: a new network */
 	if(c->window.open)
@@ -1070,13 +1077,7 @@ captive_join_enter(struct captive* c, struct captive_args* a, time_t now,
 	c->until = now + (time_t)((c->join_hold_ms + 999) / 1000) + 1;
 	c->asked = 0;
 	c->held = 0;
-	c->num = a->num;
-	for(i=0; i<a->num; i++) {
-		memmove(&c->addr[i], &a->addr[i], a->addrlen[i]);
-		c->addrlen[i] = a->addrlen[i];
-	}
-	c->ifindex = a->ifindex;
-	memmove(c->ifname, a->ifname, sizeof(c->ifname));
+	captive_take_args_locked(c, a);
 	c->join_unknown = 0;
 	c->join_num_derived = 0;
 	CAPTIVE_HINT_STORE(&c->net_gen, c->net_gen + 1);
@@ -1199,6 +1200,57 @@ captive_join_to_cafe(struct captive* c, time_t now, unsigned int seq,
 	}
 	lock_basic_unlock(&c->lock);
 	return 1;
+}
+
+enum captive_login_change
+captive_detect_login(struct captive* c, struct captive_args* a, time_t now,
+	struct captive_window_end* out)
+{
+	enum captive_login_change r = clc_none;
+	int on;
+	memset(out, 0, sizeof(*out));
+	lock_basic_lock(&c->lock);
+	on = captive_on_locked(c, now);
+	if((on && !c->join_cafe) || (c->window.open && !c->window.shadow)) {
+		/* of a command, or a real window: not ours to change */
+		lock_basic_unlock(&c->lock);
+		return clc_none;
+	}
+	if(c->window.open) {
+		c->join_count[CAPTIVE_JC_LOGIN]++;
+		captive_window_close_locked(c, -1, 1, 0, out);
+		out->did = c->last_end.did = a ? cld_entered : cld_could_not;
+	}
+	if(a && on) {
+		r = clc_renewed;
+		c->until = now + CAPTIVE_LOGIN_SECS;
+	} else if(a) {
+		/* also after a lease that ran out: a new session */
+		r = clc_entered;
+		c->gen++;
+		c->on = 1;
+		c->asked = 0;
+		c->held = 0;
+		captive_take_args_locked(c, a);
+		c->mode = captive_mode_cafe;
+		c->until = now + CAPTIVE_LOGIN_SECS;
+		c->join_unknown = 0;
+		c->join_cafe = 1;
+		captive_hint_locked(c);
+	}
+	lock_basic_unlock(&c->lock);
+	return r;
+}
+
+int
+captive_join_ours(struct captive* c, const char* ifname)
+{
+	int r;
+	lock_basic_lock(&c->lock);
+	r = c->on && c->join_cafe && c->mode == captive_mode_cafe &&
+		(!ifname || strcmp(c->ifname, ifname) == 0);
+	lock_basic_unlock(&c->lock);
+	return r;
 }
 
 int
@@ -1352,7 +1404,9 @@ static const char*
 captive_end_word(const struct captive_window_end* e)
 {
 	if(e->login)
-		return "login page, would enter cafe mode";
+		return e->did == cld_entered ? "login page, cafe mode" :
+			e->did == cld_could_not ? "login page, cafe mode was "
+			"not entered" : "login page, would enter cafe mode";
 	switch(e->why) {
 	case cje_open: return "open";
 	case cje_timeout: return "timeout, unknown";
@@ -1393,7 +1447,8 @@ captive_join_status(struct captive* c, time_t now, char* buf, size_t len)
 		n += (size_t)snprintf(buf+n, len-n, "\njoin: last window%s "
 			"ended: %s after "
 			"%lld ms, %u held, %u probe names, %u cached",
-			c->last_end.shadow?" (log-only)":"",
+			c->last_end.shadow && c->last_end.did == cld_would?
+			" (log-only)":"",
 			captive_end_word(&c->last_end), c->last_end.ms,
 			(unsigned)c->last_end.held,
 			(unsigned)c->last_end.answered,

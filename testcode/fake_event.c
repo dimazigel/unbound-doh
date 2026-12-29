@@ -193,6 +193,7 @@ repevt_string(enum replay_event_type t)
 	case repevt_join_page: return "JOIN_PAGE";
 	case repevt_join_real: return "JOIN_REAL";
 	case repevt_join_leave: return "JOIN_LEAVE";
+	case repevt_join_default: return "JOIN_DEFAULT";
 	case repevt_join_timer: return "JOIN_TIMER";
 	case repevt_check_join_timer: return "CHECK_JOIN_TIMER";
 	case repevt_check_join_retries: return "CHECK_JOIN_RETRIES";
@@ -1007,8 +1008,8 @@ int captive_sys_route_read(int ATTR_UNUSED(fd), struct captive_rtm_event* ev)
 }
 
 /** what the store has for the next read, set by the JOIN hook (a lease with
- * option 114, a default route): without it an empty store, no lease, no
- * default route */
+ * option 114, a default route) and by JOIN_DEFAULT: without them an empty
+ * store, no lease, no default route */
 static struct captive_snapshot fake_store;
 
 /** the store of the replay */
@@ -1748,6 +1749,12 @@ do_moment_and_advance(struct replay_runtime* runtime)
 		break;
 	case repevt_join_leave:
 		do_join_leave(runtime, runtime->now);
+		advance_moment(runtime);
+		break;
+	case repevt_join_default:
+		(void)strlcpy(fake_store.default_if, runtime->now->string ?
+			runtime->now->string : "",
+			sizeof(fake_store.default_if));
 		advance_moment(runtime);
 		break;
 	case repevt_join_timer:

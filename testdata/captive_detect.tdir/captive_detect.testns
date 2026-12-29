@@ -12,6 +12,17 @@ SECTION ANSWER
 test	IN	A	127.0.0.1
 ENTRY_END
 
+; what the server of the lease says in cafe mode
+ENTRY_BEGIN
+MATCH opcode qname qtype
+REPLY QR RA NOERROR
+ADJUST copy_id
+SECTION QUESTION
+portal.example.net.	IN	A
+SECTION ANSWER
+portal.example.net.	IN	A	192.0.2.80
+ENTRY_END
+
 ENTRY_BEGIN
 MATCH opcode
 REPLY QR AA NOERROR

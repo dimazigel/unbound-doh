@@ -1,7 +1,7 @@
 /*
  * services/captive_trigger.h - cafe mode: the join trigger. Notices that a
  * physical interface got a new lease, reads what the new network gave, and
- * logs what the join window would do. Logging only.
+ * logs what the join window would do.
  *
  * Copyright (c) 2026, NLnet Labs. All rights reserved.
  *
@@ -43,10 +43,14 @@
  * gave: the interface and its number, our address, the router, all DNS
  * servers, DHCP option 114, the DHCP server id, and whether the interface of
  * the default route is a tunnel. It writes one log line that says what the
- * join window would do. THIS VERSION ONLY READS AND LOGS: no query is held
- * or dropped, no state changes, no socket is scoped, cafe mode is never
- * entered. With captive-join: no (the default) nothing of this exists: no
- * routing socket, no timer, no thread, no allocation.
+ * join window would do. The trigger itself only reads and logs: it holds,
+ * drops and scopes nothing. What an edge or a leave leads to is up to its
+ * hooks (daemon/worker.c): with captive-detect: yes they end cafe mode of the
+ * network before, and an edge gives the servers and the interface that a
+ * login page enters it with; the default route is then also read before the
+ * test page is asked again (captive_trigger_path). With captive-join: no (the
+ * default) nothing of this exists: no routing socket, no timer, no thread, no
+ * allocation.
  *
  * Where it runs. All state is owned by worker 0 (the thread that the
  * control connection also uses), and is touched from that thread only, in
@@ -225,6 +229,8 @@ struct captive_lease {
 	char server_id[CAPTIVE_JOIN_ADDR_MAX];
 	/** all DNS servers, in the order of the lease */
 	char servers[CAPTIVE_JOIN_MAX_SERVERS][CAPTIVE_JOIN_ADDR_MAX];
+	/** the port of each, if captive join gave one, else 0 (53) */
+	int server_port[CAPTIVE_JOIN_MAX_SERVERS];
 	/** how many */
 	int num_servers;
 	/** DHCP option 114 as the bytes the server sent, 0 bytes if none */
@@ -639,6 +645,21 @@ void captive_trigger_run(struct captive_trigger* t, long long now_ms);
  */
 void captive_trigger_join(struct captive_trigger* t, struct captive_args* a,
 	long long now_ms);
+
+/**
+ * Where the default route leaves now, as captive_join_decide judges it for a
+ * join: one store read. A tunnel that comes up on a joined network, and a
+ * default route that moves to an interface whose lease is known, raise no
+ * edge, so with captive-detect: yes this is asked before the test page is
+ * asked again.
+ * @param t: the trigger.
+ * @param ifname: the interface of the join.
+ * @return cjv_tunnel, cjv_secondary (another physical interface), or cjv_open:
+ *	neither. That is also the answer for a virtual interface, no default
+ *	route, no name in ifname, no store, a failed read and no memory.
+ */
+enum captive_join_verdict captive_trigger_path(struct captive_trigger* t,
+	const char* ifname);
 
 /**
  * The edge itself: decide, count, log. All three sources end here.
