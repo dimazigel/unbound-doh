@@ -164,6 +164,9 @@
  *		does, and an unknown network is forgotten. @LOOPBACK@ stands
  *		for the name of the loopback interface. JOIN_LEAVE with no
  *		name is a tunnel taking the default route (no interface).
+ *	o JOIN_DEFAULT [iface] - the store says from now on that the default
+ *		route leaves through this interface, until the next JOIN. No
+ *		edge and no leave comes with it.
  *	o JOIN_TIMER on|off - TESTS ONLY: off stalls the hold timer of the
  *		join window, as when thread 0 is late: nothing ends the window
  *		but a command, a verdict, or the deadline that the gate keeps
@@ -366,6 +369,8 @@ struct replay_moment {
 		repevt_join_real,
 		/** the lease of an interface is gone (the trigger's leave) */
 		repevt_join_leave,
+		/** the default route in the store of the join trigger */
+		repevt_join_default,
 		/** stall the hold timer of the join window (tests only) */
 		repevt_join_timer,
 		/** check whether the hold timer of the join window is set */

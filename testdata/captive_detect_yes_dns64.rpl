@@ -1,0 +1,77 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	module-config: "dns64 iterator"
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-detect: yes
+	captive-detect-url: "http://192.0.2.80/test"
+	captive-detect-expect: "200 Success"
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test captive-detect: yes with a module that cafe mode does not support: a login page does not enter it, the page is not asked again, and a lookup goes upstream as in the normal state
+STEP 1 JOIN @LOOPBACK@ 192.0.2.53
+STEP 2 JOIN_PAGE login
+STEP 3 CHECK_CAPTIVE_EXACT captive: off
+STEP 4 CHECK_JOIN_TIMER off
+STEP 5 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, cafe mode was not entered after 0 ms, 0 held, 0 probe names, 0 cached | page: login page, cafe mode was not entered; joins 1 open 0 login 1 timeout 0 held 0 probe_answered 0 tunnel_skipped 0 detect open 0 login 1 none 0
+STEP 6 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 7 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 3600 IN A 203.0.113.5
+ENTRY_END
+STEP 8 TIME_PASSES ELAPSE 20
+STEP 9 JOIN_PAGE login
+STEP 10 CHECK_CAPTIVE_EXACT captive: off
+STEP 11 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example.com. IN A
+ENTRY_END
+STEP 12 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		www.example.com. IN A
+ENTRY_END
+STEP 13 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.com. IN A
+	SECTION ANSWER
+		www.example.com. 3600 IN A 203.0.113.20
+ENTRY_END
+STEP 14 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.com. IN A
+	SECTION ANSWER
+		www.example.com. 3600 IN A 203.0.113.20
+ENTRY_END
+STEP 15 CHECK_NO_OUT_QUERY
+SCENARIO_END

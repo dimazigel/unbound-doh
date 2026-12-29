@@ -854,8 +854,7 @@ int config_set_option(struct config_file* cfg, const char* opt,
 	{ /* parallel asking of the lease's servers is not built: no */
 	  return strcmp(val, "no") == 0; }
 	else if(strcmp(opt, "captive-detect:") == 0)
-	{ /* the same words as captive-join */
-	  return cfg_parse_captive_join(val, &cfg->captive_detect) == 1; }
+	{ return cfg_parse_captive_detect(val, &cfg->captive_detect); }
 	else if(strcmp(opt, "captive-detect-url:") == 0)
 	{ if(captive_detect_parse_url(val, NULL)) return 0;
 	  free(cfg->captive_detect_url);
@@ -1773,8 +1772,9 @@ config_read(struct config_file* cfg, const char* filename, const char* chroot)
 
 	if(cfg->captive_detect != CFG_CAPTIVE_JOIN_NO &&
 		(!cfg->captive_detect_url || !cfg->captive_detect_expect)) {
-		fprintf(stderr, "read %s failed: captive-detect: log-only "
-			"needs %s\n", fname, !cfg->captive_detect_url ?
+		fprintf(stderr, "read %s failed: captive-detect: %s "
+			"needs %s\n", fname, cfg_captive_join_str(
+			cfg->captive_detect), !cfg->captive_detect_url ?
 			"captive-detect-url" : "captive-detect-expect");
 		errno=EINVAL;
 		return 0;
@@ -2548,6 +2548,16 @@ cfg_parse_captive_join(const char* str, int* res)
 	if(strcmp(str, "yes") == 0)
 		return -1;
 	return 0;
+}
+
+int
+cfg_parse_captive_detect(const char* str, int* res)
+{
+	if(strcmp(str, "yes") == 0) {
+		*res = CFG_CAPTIVE_JOIN_YES;
+		return 1;
+	}
+	return cfg_parse_captive_join(str, res) == 1;
 }
 
 int

@@ -1,3 +1,20 @@
+29 December 2026: unbound-doh fork
+	- Cafe mode, captive-detect: yes: a login page on the test page of a
+	  join enters cafe mode with the DNS servers and the interface of the
+	  lease, for 60 seconds. The page is asked for again every 10
+	  seconds: a login page renews it, the expected page ends it at once,
+	  and it runs out without an answer. 30 minutes after the first login
+	  page of a join it is not renewed any more. A lost link, a tunnel, a
+	  new join, captive off, a reload and the end of its lease end it
+	  with the cleanup of captive off; a tunnel that comes up after the
+	  join is looked for before each request. Cafe mode of the command is left
+	  alone. The join window stays log-only: captive-join: yes is still
+	  refused. The default is no, and log-only is as it was. The man page
+	  says what it means for privacy. The replays captive_detect_yes*,
+	  and a case in captive_detect.tdir.
+	- Cafe mode, captive join keeps the port of an address (ADDR@PORT)
+	  for cafe mode that the join leads to.
+
 28 December 2026: unbound-doh fork
 	- Cafe mode, the login page detector: captive-detect: log-only asks
 	  for one test page over plain HTTP when a join window opens

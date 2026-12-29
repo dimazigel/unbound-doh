@@ -1361,6 +1361,8 @@ captive_trigger_join(struct captive_trigger* t, struct captive_args* a,
 	for(i=0; i<a->num && i<CAPTIVE_JOIN_MAX_SERVERS; i++) {
 		addr_to_str(&a->addr[i], a->addrlen[i],
 			info.lease.servers[i], sizeof(info.lease.servers[i]));
+		info.lease.server_port[i] = (int)ntohs(((struct sockaddr_in*)
+			&a->addr[i])->sin_port);
 		info.lease.num_servers++;
 	}
 	/* one read, for our address, the router and the default route */
@@ -1394,6 +1396,20 @@ captive_trigger_join(struct captive_trigger* t, struct captive_args* a,
 		free(s);
 	}
 	(void)captive_join_edge(t, &info);
+}
+
+int
+captive_trigger_tunnel(struct captive_trigger* t)
+{
+	struct captive_snapshot* s = (struct captive_snapshot*)malloc(
+		sizeof(*s));
+	int r;
+	if(!s)
+		return 0;
+	r = captive_read(t, s) == 1 && captive_if_kind(s->default_if, 0, 0) ==
+		cif_tunnel;
+	free(s);
+	return r;
 }
 
 void

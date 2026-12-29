@@ -1,0 +1,98 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-detect: yes
+	captive-detect-url: "http://192.0.2.80/test"
+	captive-detect-expect: "200 Success"
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test captive-detect: yes with a real join window (tests only): a login page makes the window cafe mode as before (nothing is dropped), and the page is asked again: renewed, left when it is the expected one, cleaned up after when the lease runs out
+STEP 1 JOIN_REAL on
+STEP 2 JOIN @LOOPBACK@ 192.0.2.53
+STEP 3 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 4 JOIN_PAGE login
+STEP 5 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 1 asked, 0 held, interface @LOOPBACK@
+STEP 6 TIME_PASSES ELAPSE 10
+STEP 7 JOIN_PAGE login
+STEP 8 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 1 asked, 0 held, interface @LOOPBACK@
+STEP 9 TIME_PASSES ELAPSE 10
+STEP 10 JOIN_PAGE open
+STEP 11 CHECK_CAPTIVE_EXACT captive: off
+STEP 12 CHECK_JOIN_TIMER off
+; a lease that runs out
+STEP 13 JOIN @LOOPBACK@ 192.0.2.53
+STEP 14 JOIN_PAGE login
+STEP 15 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 16 INFRA_RTT 198.51.100.1 . 120000
+STEP 17 INFRA_RTT 198.51.100.1 . -1
+STEP 18 INFRA_RTT 198.51.100.1 . -1
+STEP 19 INFRA_RTT 198.51.100.1 . -1
+STEP 20 INFRA_RTT 198.51.100.1 . -1
+STEP 21 TIME_PASSES ELAPSE 60
+STEP 22 CHECK_CAPTIVE_EXACT captive: off
+STEP 23 JOIN_PAGE none
+STEP 24 TIME_PASSES ELAPSE 1
+STEP 25 JOIN_PAGE none
+STEP 26 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		www.example.com. IN A
+ENTRY_END
+STEP 27 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		www.example.com. IN A
+ENTRY_END
+STEP 28 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.com. IN A
+	SECTION ANSWER
+		www.example.com. 3600 IN A 203.0.113.20
+ENTRY_END
+STEP 29 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		www.example.com. IN A
+	SECTION ANSWER
+		www.example.com. 3600 IN A 203.0.113.20
+ENTRY_END
+; a new real window replaces cafe mode; the time of the old lease is gone
+STEP 30 TIME_PASSES ELAPSE 10
+STEP 31 JOIN_PAGE login
+STEP 32 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 33 TIME_PASSES ELAPSE 1
+STEP 34 JOIN @LOOPBACK@ 203.0.113.53
+STEP 35 JOIN_PAGE login
+STEP 36 CHECK_CAPTIVE captive: on 203.0.113.53, 60 s left
+STEP 37 TIME_PASSES ELAPSE 10
+STEP 38 JOIN_PAGE login
+STEP 39 TIME_PASSES ELAPSE 49
+STEP 40 CHECK_CAPTIVE captive: on 203.0.113.53, 11 s left
+STEP 41 JOIN_LEAVE @LOOPBACK@
+STEP 42 CHECK_CAPTIVE_EXACT captive: off
+STEP 43 CHECK_JOIN_TIMER off
+STEP 44 CHECK_NO_OUT_QUERY
+SCENARIO_END

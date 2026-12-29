@@ -181,6 +181,88 @@ grep "none, status 0, after 1... ms, .* (no connection)" unbound.log \
 	>/dev/null || fail "no log line for no connection"
 stop refused
 
+echo "> captive-detect: yes, a login page enters cafe mode"
+cat > detect <<EOT
+	captive-detect: yes
+	captive-detect-url: "http://127.0.0.1:$WEB_PORT/"
+	captive-detect-expect: "200 Success"
+EOT
+# join_login: a join, its server is the one on the loopback interface (given
+# twice), and a login page
+join_login () {
+	echo redirect > mode
+	: > requests.log
+	uc captive join $IFACE 127.0.0.1@$STUB_PORT 127.0.0.1@$STUB_PORT || \
+		fail "captive join"
+	wait_page "login page, asked again"
+	grep "^captive: on 127.0.0.1@$STUB_PORT, [56]. s left" uc.out \
+		>/dev/null || fail "cafe mode is not on"
+	requests 1
+}
+# rcode NAME CODE: ask for it
+rcode () {
+	dig @127.0.0.1 -p $UNBOUND_PORT +tries=1 +time=5 $1 A > dig.out 2>&1
+	cat dig.out
+	grep "status: $2," dig.out >/dev/null || fail "$1 is not $2"
+}
+start 1
+join_login
+grep "captive-detect: a login page, cafe mode entered, captive: on " \
+	unbound.log >/dev/null || fail "no log line for entered"
+grep "nothing was held or changed" unbound.log && fail "words of log-only"
+rcode portal.example.net NOERROR
+grep "192.0.2.80" dig.out >/dev/null || fail "not the lease's server"
+grep "portal.example.net" stub.log >/dev/null || fail "it was not asked"
+echo "> a name of the stub zone is not sent to it"
+rcode www.example.com SERVFAIL
+echo "> a reload in cafe mode ends it, with the cleanup"
+uc reload_keep_cache || fail "reload_keep_cache"
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+	if uc captive && grep "^page: not asked yet" uc.out >/dev/null; then
+		break
+	fi
+	sleep 0.1
+done
+grep "^page: not asked yet" uc.out >/dev/null || fail "after the reload"
+grep "^captive: off" uc.out >/dev/null || fail "cafe mode is on"
+test `grep -c "captive: left" unbound.log` -eq 1 || fail "no cleanup"
+rcode www.example.com NOERROR
+echo "> the page is asked again after 10 s: the user signed in"
+join_login
+echo success > mode
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26; do
+	if uc captive && grep "^page: open" uc.out >/dev/null; then break; fi
+	sleep 0.5
+done
+grep "^page: open" uc.out >/dev/null || fail "not asked again"
+grep "^captive: off" uc.out >/dev/null || fail "cafe mode is on"
+requests 2
+grep "the network is open, cafe mode ends after 1. s" unbound.log \
+	>/dev/null || fail "no log line for left"
+rcode www.example.com NOERROR
+echo "> one verdict is counted for each of the two joins, not the re-ask"
+uc stats_noreset || fail "stats"
+grep "^num.captive.detect.open=0" uc.out >/dev/null || fail "count open"
+grep "^num.captive.detect.login=2" uc.out >/dev/null || fail "count login"
+echo "> a stop in cafe mode"
+join_login
+stop yes
+
+echo "> what unbound-checkconf says"
+$PRE/unbound-checkconf ub.conf > uc.out 2>&1 || fail "captive-detect: yes"
+sed -e 's/captive-join: log-only/captive-join: yes/' < ub.conf > bad.conf
+$PRE/unbound-checkconf bad.conf > uc.out 2>&1 && fail "captive-join: yes"
+grep "captive-join: yes is not switched on" uc.out >/dev/null || \
+	fail "why captive-join: yes is refused"
+sed -e '/captive-detect-url/d' < ub.conf > bad.conf
+$PRE/unbound-checkconf bad.conf > uc.out 2>&1 && fail "yes without a url"
+grep "captive-detect: yes needs captive-detect-url" uc.out >/dev/null || \
+	fail "why it is refused without a url"
+sed -e 's/captive-join: log-only/captive-join: no/' < ub.conf > bad.conf
+$PRE/unbound-checkconf bad.conf > uc.out 2>&1 || fail "without captive-join"
+grep "captive-detect does nothing without captive-join" uc.out >/dev/null || \
+	fail "no word that it does nothing"
+
 echo "> the default: nothing is sent"
 : > detect
 : > requests.log

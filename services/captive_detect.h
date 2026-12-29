@@ -37,12 +37,18 @@
 /**
  * \file
  *
- * The login page detector of cafe mode (captive-detect: log-only). When a
+ * The login page detector of cafe mode (captive-detect). When a
  * join window opens (services/captive.h), it asks one test page
  * (captive-detect-url) over plain HTTP, and judges the answer: the network is
  * open, it shows a login page, or there is no usable answer. The verdict is
  * logged, counted and given to the join window. With captive-detect: no
  * nothing of this exists: no allocation, no timer, no socket.
+ *
+ * With log-only that is all. With yes the worker (worker_detect_login)
+ * enters cafe mode on a login page, and asks again every 10 s until the
+ * network is open, for 30 minutes at most (the rules are in
+ * services/captive.h). This file only asks and judges; it does not know
+ * whether it is asked again.
  *
  * A network with a login page answers plain HTTP to any address with a page
  * or a redirect of its own; that is what is looked for. So https is of no
@@ -74,7 +80,7 @@
  * address of the user).
  *
  * Named, not built: a file with the last address, asking the network's own
- * resolver for the test host, IPv6, a repeated check after the window.
+ * resolver for the test host, IPv6.
  */
 
 #ifndef SERVICES_CAPTIVE_DETECT_H

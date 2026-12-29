@@ -845,7 +845,7 @@ server:
 	# join window would do; "unbound-control captive join IFACE ADDR ..."
 	# does it by hand. log-only runs a shadow of the join window: it judges
 	# and counts the questions it would hold and logs what it would have
-	# done, but no query is held and cafe mode is never entered.
+	# done, but no query is held and it never enters cafe mode.
 	# no creates nothing (no routing socket, timer or thread).
 	# A store read of the system waits for its network daemon (counted in
 	# num.captive.join.slow_reads when it takes 50 ms or more).
@@ -874,6 +874,12 @@ server:
 	# page over plain HTTP, and log whether the network is open or has a
 	# login page (log-only). This sends one new plain HTTP request for each
 	# join, two at most, to the host of the URL. Needs captive-join.
+	# yes: a login page enters cafe mode with the DNS servers of the
+	# network, and the page is asked for again every 10 seconds: cafe mode
+	# stays on while the login page is there (30 minutes at most for each
+	# join) and ends when the page is the expected one. Until then names
+	# that are not in the cache are asked at the network's resolver in plain
+	# DNS: a network can bring that about by showing a login page.
 	# captive-detect: no
 	# the test page: http:// only, no default. A host name has to be in the
 	# cache, it is not looked up

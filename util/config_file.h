@@ -826,8 +826,9 @@ struct config_file {
 	/** a client question for a CNAME target of an answered probe name is
 	 * let through too */
 	int captive_join_follow_cname;
-	/** cafe mode, the login page detector: CFG_CAPTIVE_JOIN_NO or
-	 * CFG_CAPTIVE_JOIN_LOGONLY (services/captive_detect.h) */
+	/** cafe mode, the login page detector: CFG_CAPTIVE_JOIN_NO,
+	 * CFG_CAPTIVE_JOIN_LOGONLY or CFG_CAPTIVE_JOIN_YES
+	 * (services/captive_detect.h) */
 	int captive_detect;
 	/** the test page, http://..., or NULL */
 	char* captive_detect_url;
@@ -1405,6 +1406,14 @@ int cfg_parse_memsize(const char* str, size_t* res);
  *	CFG_CAPTIVE_JOIN_YES).
  */
 int cfg_parse_captive_join(const char* str, int* res);
+
+/**
+ * Parse the value of captive-detect: as captive-join, but yes is taken.
+ * @param str: "no", "log-only" or "yes".
+ * @param res: the CFG_CAPTIVE_JOIN_ value.
+ * @return 1 on success, 0 if it is not one of the words.
+ */
+int cfg_parse_captive_detect(const char* str, int* res);
 
 /**
  * Parse the value of captive-join-cached.

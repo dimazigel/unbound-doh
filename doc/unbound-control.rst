@@ -841,6 +841,9 @@ There are several commands that the server understands.
     **val-bogus-ttl:** ends.
     *off* after that does nothing; **flush_infra** *all* asks the upstream
     servers again at once, and **flush_bogus** validates again at once.
+    Cafe mode that a login page entered
+    (:ref:`captive-detect: yes<unbound.conf.captive-detect>`) is another case:
+    when its lease runs out, or a reload ends it, that is the same as *off*.
 
     Named limits, not engineered around: a step of the clock backwards
     lengthens the lease (and the hold of the cache refresher) by the size of
@@ -898,6 +901,12 @@ There are several commands that the server understands.
     ``captive`` with a time and addresses ends a shadow window that is open.
     It changes nothing for the clients: cafe mode is not entered, no question
     is held or dropped.
+    With :ref:`captive-detect: yes<unbound.conf.captive-detect>` a login page
+    on the test page of the join enters cafe mode, with the addresses and the
+    interface given here. An edge that opens a window first ends cafe mode
+    that a login page entered before. One with a tunnel on the default route
+    ends it too and opens no window, and one for an interface that is not the
+    one of the default route changes nothing.
     It is refused unless
     :ref:`captive-join<unbound.conf.captive-join>` is *log-only*, and it
     runs in thread 0.
@@ -919,6 +928,16 @@ There are several commands that the server understands.
     ``page: dropped`` (the network was gone, or a command set or ended cafe
     mode), ``page: not asked`` (that join did not ask for it) or
     ``page: not asked yet`` (no join since the start).
+    With ``captive-detect: yes`` it is ``page: login page, asked again`` or
+    ``page: no usable answer after a login page, asked again`` while the page
+    is asked for every 10 seconds, ``page: login page, not asked any more``
+    after the limit of 30 minutes, and
+    ``page: login page, cafe mode was not entered`` when it could not be: the
+    lease has no server that can be used, no socket can be bound to the
+    interface, or a module is one that the command refuses.
+    ``captive off`` ends cafe mode of a login page too, and the asking, until
+    the next join; ``captive`` with a time and addresses takes it over: the
+    page is not asked for any more and only the command renews it.
 
 
 @@UAHL@unbound-control.commands@ratelimit_list@@ [``+a``]
@@ -1809,7 +1828,8 @@ Extended Statistics
 
 @@UAHL@unbound-control.stats@num.captive.join.login@@
     Number of join windows that ended as a login page (log-only: that
-    would have entered cafe mode).
+    would have entered cafe mode; with ``captive-detect: yes`` it entered it,
+    or could not, and the log says which).
     Counted for the whole server.
 
 
@@ -1843,6 +1863,8 @@ Extended Statistics
     Number of joins whose test page was a login page. One that was found
     after the join probe had ended the window as open is counted here, and
     not in ``num.captive.join.login``.
+    The repeated requests of ``captive-detect: yes`` are not counted, here
+    and in the other two.
     Counted for the whole server.
 
 

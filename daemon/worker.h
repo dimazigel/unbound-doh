@@ -45,6 +45,7 @@
 
 #include "libunbound/worker.h"
 #include "util/netevent.h"
+#include "services/captive.h"
 #include "util/locks.h"
 #include "util/alloc.h"
 #include "util/data/msgreply.h"
@@ -148,6 +149,28 @@ struct worker {
 	/** the login page detector (captive-detect), worker 0 with the
 	 * trigger, or NULL: with captive-detect: no */
 	struct captive_detect* captive_detect;
+	/** captive-detect is yes, as it was at the start: a login page enters
+	 * cafe mode. All below is only used with it. The hold timer also wakes
+	 * for the two times; the clock is the one of the join window, in ms,
+	 * and 0 is none */
+	int detect_enter;
+	/** the usable servers and the interface of the last join, to enter
+	 * cafe mode with */
+	struct captive_args detect_args;
+	/** the number of its window */
+	unsigned int detect_seq;
+	/** a login verdict was given for this join, and the page is asked
+	 * again: until when */
+	long long detect_limit_ms;
+	/** when it is asked next, 0 also while it is asked */
+	long long detect_ask_ms;
+	/** the verdict before (enum captive_page_verdict) */
+	int detect_last;
+	/** when the lease ends of cafe mode that a login verdict entered; set
+	 * until that is left and cleaned up, or a command took it over */
+	long long detect_lease_ms;
+	/** when that was entered */
+	long long detect_since_ms;
 	/** what the system reader of the trigger needs, or NULL */
 	void* captive_sys;
 	/** ratelimit for errors, time value */

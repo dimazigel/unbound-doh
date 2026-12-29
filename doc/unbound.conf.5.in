@@ -4921,7 +4921,8 @@ probe is answered over DoH, option 114 says unrestricted, the test page of
 or the hold time is over with no verdict); the log
 says what it would have done.
 No query is held or dropped, no state of cafe mode changes, no socket of a
-client's lookup is scoped and cafe mode is never entered;
+client's lookup is scoped and the window never enters cafe mode (with
+\fBcaptive\-detect: yes\fP a login page on the test page does);
 \fByes\fP, the join window for real, is not switched on yet and is refused.
 What a log\-only window does on the network is the join probe (and, with
 \fI\%captive\-detect\fP, the request for the
@@ -5108,13 +5109,15 @@ Default: \fBno\fP
 .UNINDENT
 .INDENT 0.0
 .TP
-.B captive\-detect: \fI<no or log\-only>\fP
+.B captive\-detect: \fI<no, log\-only or yes>\fP
 The login page detector of cafe mode: when a join window opens (see
 \fI\%captive\-join\fP), ask for one test page
 over plain HTTP and judge the answer.
 This SENDS A NEW PACKET that Unbound does not send otherwise: one plain
 HTTP request for each join, two at most, to the host of
 \fI\%captive\-detect\-url\fP.
+With \fIyes\fP it is sent again and again while there is a login page, see
+below.
 The network and that host can read it. It names the test host and its
 path, and Unbound in the \fBUser\-Agent\fP header
 (\fI\%http\-user\-agent\fP sets another text,
@@ -5140,7 +5143,59 @@ With \fIlog\-only\fP the verdict changes nothing for the clients. \fIopen\fP and
 A connection that was open before can carry the join probe and close the
 window as open. The request goes on then, and a login page
 that it still finds is logged and counted.
-\fByes\fP is not switched on yet and is refused.
+.sp
+With \fIyes\fP a login page enters cafe mode, as
+\fBunbound\-control captive 60 if=INTERFACE SERVER ...\fP does, with the
+interface and the DNS servers of the lease (the first 4 that can be used;
+one that the command would refuse is left out), also when the
+join probe closed the window as open before.
+Without a server that can be used, or when no socket can be bound to the
+interface, it is not entered and the log says so.
+No question is held in the join window: that is still log\-only.
+The page is then asked for again 10 seconds after each verdict, two
+requests at most each time, with the hold time to answer.
+A login page keeps cafe mode on for another 60 seconds; the expected page
+ends it at once, as \fBcaptive off\fP does; no usable answer changes nothing.
+60 seconds after the last login page cafe mode ends by itself, with the
+same cleanup as \fBcaptive off\fP, and the asking goes on: a login page
+enters it again.
+30 minutes after the first login page of a join the asking and the
+renewals stop, and cafe mode ends with the 60 seconds that are left.
+The link or the lease going away, a tunnel on the default route, another
+join, \fBcaptive off\fP, a \fBreload\fP and the end of the daemon end it too,
+each with that cleanup, and stop the asking.
+A tunnel that comes up after the join is noticed when the page is due to
+be asked for again, up to about 10 seconds later, and only where the
+default route can be read from the system (macOS). Until then, and in the
+60 seconds that are left after the limit, the questions go around it.
+A new lease on the same interface while the default route leaves through
+another one does not end it by itself.
+After \fBcaptive off\fP nothing is entered or asked until the next join.
+Cafe mode that \fBunbound\-control captive\fP set, or took over from a login
+page, is never renewed, changed or ended by this option.
+The log says at verbosity 1 when cafe mode is entered, left or ran out,
+and when the limit is reached; an answer to a repeated request is logged
+at verbosity 1 when it differs from the one before, else at 4, and is not
+counted in the statistics: they count the joins.
+.sp
+What \fIyes\fP means for privacy: in cafe mode a client's question for a name
+of the default upstream that has no cached answer goes to the resolver of
+the network in plain DNS, where the network can read and answer it, even
+if the upstream servers are asked over an encrypted transport otherwise.
+A network can bring this about by answering the test page with a login
+page, for up to 30 minutes (and the last 60 seconds) for each join, and a
+new join starts a new count.
+After the sign\-in it goes on until the page is asked for again and is the
+expected one: up to about 10 seconds, and the time of the answer.
+Without a usable answer then it goes on until the 60 seconds are over, and
+another page with status 200 counts as a login page: up to the limit.
+A network that lets encrypted DNS through but intercepts HTTP is treated
+as one with a login page too.
+Names of other forward and stub zones are not sent there, and nothing
+that this resolver answers is stored.
+Not built: a limit over several joins, asking for the page after a
+\fBreload\fP before the next join, a test page over IPv6, and a file that
+keeps this state over a restart.
 .sp
 The request is bound to the interface of the lease, in log\-only too, as
 \fI\%captive\-scope\fP does it; with
@@ -5158,10 +5213,12 @@ is on another interface than the default route, when DHCP option 114 says
 unrestricted, and while cafe mode is on. One that is under way is dropped
 without a verdict when another network is joined, the link is lost, a
 tunnel takes the default route, or cafe mode is set or ended by a command.
+(With \fIyes\fP the repeated requests are sent while cafe mode of a login
+page is on.)
 .sp
 It needs \fI\%captive\-join\fP: without it this
 option does nothing (\fBunbound\-checkconf\fP and the log say so).
-\fIlog\-only\fP without the URL or the expected answer is an error.
+\fIlog\-only\fP and \fIyes\fP without the URL or the expected answer are an error.
 With \fIno\fP nothing of this exists: no socket, no timer and no allocation.
 A change needs a restart or \fBreload\fP.
 .sp
