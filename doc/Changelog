@@ -521,6 +521,46 @@
 	  the group fields when more than one group is in use, and its
 	  failure warning counts the default group only.
 
+29 December 2026: Wouter
+	- Merge #1596 from guidoiaquinti: Accept whitespace in quoted
+	  SVCB and HTTPS values.
+	- Merge #1597 from guidoiaquinti: Print RRSIG times that
+	  would be before 1970 as a number.
+	- Merge #1599 from guidoiaquinti: Keep NUL bytes in SVCB and
+	  HTTPS values.
+	- Merge #1598 from guidoiaquinti: Print rdata that has no
+	  readable text form as \#.
+	- Merge #1600 from guidoiaquinti: Fix next root search that
+	  starts at or before the first class.
+
+28 December 2026: Wouter
+	- Merge #1592 from dukeartem: DoQ: stream lookup can leave a
+	  different connection locked on failure.
+	- Fix #1591 from DrMefistofel: Windows: delayed writes on
+	  reused DNS-over-TLS connections in Winsock event
+	  loop (Unbound 1.26.3).
+	- Merge #1570 from guidoiaquinti: Drop duplicate RRSIGs that
+	  come before their rrset (qtype RRSIG/ANY).
+	- Fix #1567: TCP handler leaked when event_add fails in
+	  comm_point_start_listening; repeated failures stop TCP
+	  service until restart.
+	- Merge #1594 from guidoiaquinti: Escape '$' and '"' in
+	  printed domain names.
+	- Merge #1595 from guidoiaquinti: Fix NSEC3 next hashed
+	  owner length for other hash sizes.
+
+23 December 2026: Yorgos
+	- Unit test for CVE-2026-129515.
+	- Unit test for CVE-2026-134904.
+	- Unit test for CVE-2026-134912.
+	- Unit test for CVE-2026-134918.
+	- Unit test for CVE-2026-137154.
+	- Fix remote control interface code to adhere to the man page text.
+	  Namely TLS can be configured for IP remote control interfaces but
+	  not on local unix domain sockets. Thanks to Qifan Zhang (Palo Alto
+	  Networks) for the report. Thanks to Pavel Kohout (AISLE) for the
+	  report. Thanks to Ranas Mukminov for the report.
+
 16 December 2026: Yorgos
 	- Fix #1581: tls-service-key not acessible outside of chroot, by
 	  updating the error message.
