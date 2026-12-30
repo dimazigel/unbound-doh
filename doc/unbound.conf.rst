@@ -4600,11 +4600,10 @@ These options are part of the ``server:`` section.
     enters it again.
     30 minutes after the first login page of a join the asking and the
     renewals stop, and cafe mode ends with the 60 seconds that are left.
-    Another join (also one while a tunnel
-    holds the default route), a new lease on the same interface while the
-    default route leaves through another one, ``captive off``, a ``reload``
-    and the end of the daemon end it too, each with that cleanup, and stop
-    the asking.
+    Another join (also one while a tunnel holds the default route), a new
+    lease on the same interface while the default route leaves through another
+    one, ``captive off``, a ``reload`` and the end of the daemon end it too,
+    each with that cleanup, and stop the asking.
     The link or the lease going away ends it at once with that cleanup too.
     On macOS that can also be a VPN client that takes IPv6 off the interface,
     which stays on its network. So after a login page the lease is looked at
@@ -4612,10 +4611,14 @@ These options are part of the ``server:`` section.
     DHCP server, the page is asked for again and a login page enters cafe mode
     again, inside the same 30 minutes. If not, or if the system has no lease to
     read, the asking stops until the next join. From then on the lease is
-    looked at before each request, and cafe mode that was entered again ends
-    then when the lease is gone: up to about 10 seconds and the time of an
-    answer late, or after the 30 minutes when its 60 seconds are over. Before the first login page of
-    a join the link or the lease going away stops the asking at once.
+    looked at before each request. Cafe mode that was entered again ends at
+    once when the link or the IPv6 link-local address of the interface goes.
+    When only the IPv4 address goes, or on macOS when Wi-Fi is left while the
+    interface has no IPv6 address, it ends when the lease or the default route
+    is looked at: up to about 10 seconds and the time of an answer late, or
+    after the 30 minutes when its 60 seconds are over.
+    Before the first login page of a join the link or the lease going away
+    stops the asking at once.
     The default route is looked at each time before the page is asked for
     again. When it leaves through a tunnel or another physical interface,
     cafe mode ends with that cleanup, and the page is not asked for. The

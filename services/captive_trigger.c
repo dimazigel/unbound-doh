@@ -854,16 +854,22 @@ captive_ll_forget(struct captive_trigger* t, unsigned int ifindex)
 }
 
 /** an interface lost its address, its link or itself: the next lease on it
- * is a new network. Found by name, or by number if the name is gone. */
+ * is a new network. Found by name, or by number if the name is gone. The
+ * leave hook is called also when no lease is known: after a leave with no new
+ * edge the lease stays forgotten, and cafe mode can be on again. */
 static void
 captive_if_lost(struct captive_trigger* t, const struct captive_rtm_event* ev)
 {
 	struct captive_lease* k;
 	char name[CAPTIVE_IFNAME_MAX];
+	int told = 0;
 	while((k = captive_known_find_ev(t, ev)) != NULL) {
 		snprintf(name, sizeof(name), "%s", k->ifname);
 		captive_known_forget(t, name);
+		told = 1;
 	}
+	if(!told && ev->ifname[0] && t->leave_cb)
+		t->leave_cb(t->hook_arg, ev->ifname);
 	captive_debounce_reset(&t->deb, ev->ifindex);
 	captive_job_drop(t, ev->ifindex);
 	captive_ll_forget(t, ev->ifindex);

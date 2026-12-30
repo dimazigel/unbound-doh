@@ -3452,11 +3452,14 @@ worker_detect_away(struct worker* worker, int tunnel)
  * worker_detect_tick looks at the lease before each ask. The request under
  * way is dropped, a late login page does not enter again. The 30 minutes run
  * on. Another leave while it waits changes nothing, so that it cannot put off
- * the next look.
- * Named, not engineered around: the trigger does not know the lease any more,
- * so it reports no other leave of this join: cafe mode that is entered again
- * ends at the next look, up to 10 s and the time of an answer late, and
- * after the limit there is no look, it ends with its lease; and lost routing
+ * the next look; one after cafe mode was entered again ends it at once too.
+ * Named, not engineered around: the trigger does not know the lease any more.
+ * So the delete of only the IPv4 address is not reported, nor is a leave of
+ * Wi-Fi on macOS while the interface has no IPv6 address (a tunnel that needs
+ * more than 10 s to come up took it off, and cafe mode was entered again).
+ * Cafe mode ends then at the next look that finds the lease gone or the
+ * default route elsewhere, up to 10 s and the time of an answer late, and
+ * after the limit there is no look, it ends with its lease. And lost routing
  * messages or a repeated IPv4 address give a join edge of the same network,
  * which ends the waiting for good if a tunnel has the default route
  * @return 0 if this leave stops the asking for good. */

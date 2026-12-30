@@ -1331,6 +1331,68 @@ ev_addr(struct captive_rtm_event* ev, enum captive_rtm_kind kind,
 	snprintf(ev->addr, sizeof(ev->addr), "%s", ip);
 }
 
+/** the leave hook: count the calls */
+static void
+count_leave(void* arg, const char* ifname)
+{
+	unit_assert(strcmp(ifname, "en0") == 0);
+	(*(int*)arg)++;
+}
+
+/** each delete of the current IPv6 link-local address, and a link that goes
+ * down, is reported, also when the lease was forgotten before and no edge
+ * came since
+ * @param c: the shared state.
+ * @param l: a lease on en0, all there. */
+static void
+trigger_leave_again_test(struct captive* c, const struct captive_lease* l)
+{
+	struct fake_store f;
+	struct captive_trigger_ops ops;
+	struct captive_trigger* t;
+	struct captive_rtm_event ev;
+	int i, left = 0;
+	memset(&f, 0, sizeof(f));
+	memset(&ops, 0, sizeof(ops));
+	ops.snapshot = fake_store_read;
+	ops.arg = &f;
+	f.num = 1; f.rc[0] = 1;
+	snap_put(&f.snap[0], l, "en0");
+	t = captive_trigger_create(c, CFG_CAPTIVE_TRIG_ROUTE, 250, &ops);
+	unit_assert(t);
+	captive_trigger_set_hooks(t, NULL, count_leave, &left);
+	captive_trigger_seed(t, 1000);
+	unit_assert(t->num_known == 1);
+	/* the IPv6 address goes and is back, the IPv4 lease stays */
+	for(i=1; i<=3; i++) {
+		ev_addr(&ev, rtm_addr_del, "en0", 6, "fe80::1");
+		captive_trigger_event(t, &ev, i*1000);
+		unit_assert(left == i && t->num_known == 0);
+		ev_addr(&ev, rtm_addr_new, "en0", 6, "fe80::1");
+		captive_trigger_event(t, &ev, i*1000+500);
+		captive_trigger_run(t, i*1000+900);
+		unit_assert(left == i && t->edges == 0);
+	}
+	/* no leave: another IPv6 address, a link-local one that is not the
+	 * current one, a tunnel */
+	ev_addr(&ev, rtm_addr_del, "en0", 6, "2001:db8::1");
+	captive_trigger_event(t, &ev, 5000);
+	ev_addr(&ev, rtm_addr_del, "en0", 6, "fe80::2");
+	captive_trigger_event(t, &ev, 5000);
+	ev_addr(&ev, rtm_addr_del, "utun4", 6, "fe80::1");
+	captive_trigger_event(t, &ev, 5000);
+	unit_assert(left == 3);
+	/* the link goes down */
+	memset(&ev, 0, sizeof(ev));
+	ev.kind = rtm_link;
+	ev.ifindex = 6;
+	snprintf(ev.ifname, sizeof(ev.ifname), "en0");
+	ev.have_flags = 1;
+	captive_trigger_event(t, &ev, 6000);
+	unit_assert(left == 4);
+	captive_trigger_delete(t);
+}
+
 /** after a leave: the lease of the join is still there, and the way of the
  * default route, from one read
  * @param c: the shared state.
@@ -1706,6 +1768,7 @@ trigger_engine_test(void)
 	unit_assert(captive_trigger_path(t, "en0") == cjv_open);
 	captive_trigger_delete(t);
 	trigger_same_lease_test(c, &l);
+	trigger_leave_again_test(c, &l);
 
 	/* ---- the command: the same function, one read ---- */
 	memset(&f, 0, sizeof(f));

@@ -9,8 +9,10 @@
 	  page is asked for again and a login page enters again, inside the
 	  same 30 minutes. If it is another one, gone or cannot be read the
 	  asking stops. The lease is looked at before each later request
-	  too. The replays captive_detect_yes_left* and
-	  captive_detect_left, with the new step JOIN_LEASE.
+	  too, and the link or the IPv6 link-local address going again is
+	  reported. The replays
+	  captive_detect_yes_left* and captive_detect_left, with the new step
+	  JOIN_LEASE.
 
 29 December 2026: unbound-doh fork
 	- Cafe mode, captive-detect: yes: a login page on the test page of a

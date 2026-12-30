@@ -570,7 +570,9 @@ struct captive_trigger {
 	void (*edge_cb)(void* arg, const struct captive_join_info* info,
 		enum captive_join_verdict v);
 	/** called when the trigger forgets the lease of an interface: the
-	 * link, the address or the interface is gone */
+	 * link, the address or the interface is gone. Also when the link, the
+	 * IPv6 link-local address or the interface goes and no lease is known,
+	 * so it can come more than once for a join */
 	void (*leave_cb)(void* arg, const char* ifname);
 	/** the argument of both */
 	void* hook_arg;
@@ -581,7 +583,8 @@ struct captive_trigger {
  * interface lead to. Both may be NULL.
  * @param t: the trigger.
  * @param edge_cb: called after an edge was logged and counted.
- * @param leave_cb: called when the lease of an interface is forgotten.
+ * @param leave_cb: called when the lease of an interface is forgotten, or the
+ *	interface is lost with no lease known.
  * @param arg: their argument.
  */
 void captive_trigger_set_hooks(struct captive_trigger* t,
