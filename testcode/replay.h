@@ -162,12 +162,24 @@
  *	o JOIN_LEAVE iface - the lease of the interface is gone, as the trigger
  *		sees it when the store no longer has it: a window on it ends,
  *		cafe mode that a login verdict entered ends as 'captive off'
- *		does, and an unknown network is forgotten. @LOOPBACK@ stands
- *		for the name of the loopback interface. JOIN_LEAVE with no
- *		name is a tunnel taking the default route (no interface).
+ *		does, and an unknown network is forgotten. With captive-detect:
+ *		yes, after a login page, the test page is asked again 10 s
+ *		later if the store has the same lease then (JOIN_LEASE).
+ *		@LOOPBACK@ stands for the name of the loopback interface.
+ *		JOIN_LEAVE with no name is a tunnel taking the default route
+ *		(no interface).
  *	o JOIN_DEFAULT [iface] - the store says from now on that the default
  *		route leaves through this interface, until the next JOIN. No
  *		edge and no leave comes with it.
+ *	o JOIN_LEASE [iface [addr [router [server_id]]]] [incomplete] - the
+ *		store says from now on that this interface has this lease, until
+ *		the next JOIN; the interface of the default route stays as it
+ *		is. An address that is not given is as in the lease of a JOIN
+ *		with default= or opt114=: 192.0.2.10, 192.0.2.1 and 192.0.2.1
+ *		(a JOIN without those has a lease with no address). incomplete:
+ *		the store has no DHCP part of it. No name is no lease. No edge
+ *		and no leave comes with it. After a JOIN the store is empty.
+ *		@LOOPBACK@ stands for the name of the loopback interface.
  *	o JOIN_TIMER on|off - TESTS ONLY: off stalls the hold timer of the
  *		join window, as when thread 0 is late: nothing ends the window
  *		but a command, a verdict, or the deadline that the gate keeps
@@ -372,6 +384,8 @@ struct replay_moment {
 		repevt_join_leave,
 		/** the default route in the store of the join trigger */
 		repevt_join_default,
+		/** the lease in the store of the join trigger */
+		repevt_join_lease,
 		/** stall the hold timer of the join window (tests only) */
 		repevt_join_timer,
 		/** check whether the hold timer of the join window is set */

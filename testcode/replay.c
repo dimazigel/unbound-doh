@@ -410,6 +410,9 @@ replay_moment_read(char* remain, FILE* in, const char* name,
 	} else if(parse_keyword(&remain, "JOIN_DEFAULT")) {
 		mom->evt_type = repevt_join_default;
 		read_rest_string(&remain, mom);
+	} else if(parse_keyword(&remain, "JOIN_LEASE")) {
+		mom->evt_type = repevt_join_lease;
+		read_rest_string(&remain, mom);
 	} else if(parse_keyword(&remain, "JOIN_TIMER")) {
 		mom->evt_type = repevt_join_timer;
 		read_rest_string(&remain, mom);

@@ -854,16 +854,22 @@ captive_ll_forget(struct captive_trigger* t, unsigned int ifindex)
 }
 
 /** an interface lost its address, its link or itself: the next lease on it
- * is a new network. Found by name, or by number if the name is gone. */
+ * is a new network. Found by name, or by number if the name is gone. The
+ * leave hook is called also when no lease is known: after a leave with no new
+ * edge the lease stays forgotten, and cafe mode can be on again. */
 static void
 captive_if_lost(struct captive_trigger* t, const struct captive_rtm_event* ev)
 {
 	struct captive_lease* k;
 	char name[CAPTIVE_IFNAME_MAX];
+	int told = 0;
 	while((k = captive_known_find_ev(t, ev)) != NULL) {
 		snprintf(name, sizeof(name), "%s", k->ifname);
 		captive_known_forget(t, name);
+		told = 1;
 	}
+	if(!told && ev->ifname[0] && t->leave_cb)
+		t->leave_cb(t->hook_arg, ev->ifname);
 	captive_debounce_reset(&t->deb, ev->ifindex);
 	captive_job_drop(t, ev->ifindex);
 	captive_ll_forget(t, ev->ifindex);
@@ -1424,6 +1430,29 @@ captive_trigger_path(struct captive_trigger* t, const char* ifname)
 		v = captive_path_decide(s->default_if, ifname);
 	free(s);
 	return v;
+}
+
+int
+captive_trigger_same_lease(struct captive_trigger* t,
+	const struct captive_lease* lease, enum captive_join_verdict* v)
+{
+	struct captive_snapshot* s;
+	struct captive_lease* l;
+	int same = 0;
+	*v = cjv_open;
+	if(!lease->ifname[0] || !lease->addr[0])
+		return 0;
+	s = (struct captive_snapshot*)malloc(sizeof(*s));
+	if(!s)
+		return 0;
+	if(captive_read(t, s) == 1 &&
+		(l = captive_snap_find(s, lease->ifname)) != NULL &&
+		captive_lease_complete(l) && captive_lease_same(l, lease)) {
+		*v = captive_path_decide(s->default_if, lease->ifname);
+		same = 1;
+	}
+	free(s);
+	return same;
 }
 
 void

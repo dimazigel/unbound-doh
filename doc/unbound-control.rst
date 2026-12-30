@@ -933,7 +933,12 @@ There are several commands that the server understands.
     while the first requests of a join had none and there will be another;
     ``page: not asked now, the default route leaves elsewhere`` while a tunnel
     or another physical interface has the default route, which is looked at
-    again; ``page: login page, asked again`` or
+    again; ``page: not asked now, the interface left its network`` after a
+    login page, until its lease is looked at 10 seconds later (then
+    ``page: waiting`` if it is the same and the default route is not
+    elsewhere, ``page: not asked now, the default route leaves elsewhere``
+    while it is, and ``page: dropped`` if the lease is not the same);
+    ``page: login page, asked again`` or
     ``page: no usable answer after a login page, asked again`` while the page
     is asked for every 10 seconds, ``page: login page, not asked any more``
     after the limit of 30 minutes, and

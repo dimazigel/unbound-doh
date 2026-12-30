@@ -1,0 +1,60 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-detect: yes
+	captive-detect-url: "http://192.0.2.80/test"
+	captive-detect-expect: "200 Success"
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test captive-detect: yes, the interface leaves its network while the page is asked again: the request is dropped, a login page that comes late does not enter cafe mode again, and the page is asked 10 seconds later
+STEP 1 JOIN @LOOPBACK@ 192.0.2.53 default=feth1
+STEP 2 JOIN_LEASE @LOOPBACK@
+STEP 3 JOIN_PAGE login
+STEP 4 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 5 TIME_PASSES ELAPSE 10
+STEP 6 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: login page, asked again; joins 1
+STEP 7 JOIN_LEAVE @LOOPBACK@
+STEP 8 CHECK_CAPTIVE_EXACT captive: off
+; late
+STEP 9 JOIN_PAGE login
+STEP 10 CHECK_CAPTIVE_EXACT captive: off
+STEP 11 JOIN_PAGE open
+STEP 12 CHECK_CAPTIVE_EXACT captive: off
+STEP 13 CHECK_JOIN_TIMER on
+STEP 14 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: not asked now, the interface left its network; joins 1
+STEP 15 TIME_PASSES ELAPSE 10
+STEP 16 JOIN_PAGE login
+STEP 17 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+; also the request that was sent after a leave
+STEP 18 JOIN_LEAVE @LOOPBACK@
+STEP 19 TIME_PASSES ELAPSE 10
+STEP 20 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: waiting; joins 1
+STEP 21 JOIN_LEAVE @LOOPBACK@
+STEP 22 JOIN_PAGE login
+STEP 23 CHECK_CAPTIVE_EXACT captive: off
+STEP 24 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: not asked now, the interface left its network; joins 1
+STEP 25 TIME_PASSES ELAPSE 10
+STEP 26 JOIN_PAGE login
+STEP 27 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+; and the second request after no usable answer
+STEP 28 TIME_PASSES ELAPSE 10
+STEP 29 JOIN_PAGE none
+STEP 30 JOIN_LEAVE @LOOPBACK@
+STEP 31 TIME_PASSES ELAPSE 1
+STEP 32 JOIN_PAGE login
+STEP 33 CHECK_CAPTIVE_EXACT captive: off
+STEP 34 TIME_PASSES ELAPSE 9
+STEP 35 JOIN_PAGE login
+STEP 36 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 37 CHECK_NO_OUT_QUERY
+SCENARIO_END

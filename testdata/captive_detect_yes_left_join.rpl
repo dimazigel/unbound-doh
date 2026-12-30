@@ -1,0 +1,92 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-detect: yes
+	captive-detect-url: "http://192.0.2.80/test"
+	captive-detect-expect: "200 Success"
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test captive-detect: yes, a new join while the asking waits after a leave replaces it: its own servers, its own verdict and its own time
+STEP 1 JOIN @LOOPBACK@ 192.0.2.53 default=feth1
+STEP 2 JOIN_LEASE @LOOPBACK@
+STEP 3 JOIN_PAGE login
+STEP 4 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 5 JOIN_LEAVE @LOOPBACK@
+STEP 6 CHECK_JOIN_TIMER on
+STEP 7 TIME_PASSES ELAPSE 5
+; the store is empty after it: the lease is not looked at any more
+STEP 8 JOIN @LOOPBACK@ 203.0.113.53 default=feth1
+STEP 9 CHECK_CAPTIVE_WINDOW detect: join, waiting
+STEP 10 JOIN_PAGE login
+STEP 11 CHECK_CAPTIVE_EXACT captive: on 203.0.113.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+; the look of the leave was due 5 s after the join: nothing comes of it
+STEP 12 TIME_PASSES ELAPSE 5
+STEP 13 JOIN_PAGE open
+STEP 14 CHECK_CAPTIVE captive: on 203.0.113.53, 55 s left
+STEP 15 TIME_PASSES ELAPSE 5
+STEP 16 JOIN_PAGE login
+STEP 17 CHECK_CAPTIVE_EXACT captive: on 203.0.113.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+; the network that is joined is open
+STEP 18 JOIN_LEAVE @LOOPBACK@
+STEP 19 CHECK_JOIN_TIMER on
+STEP 20 JOIN @LOOPBACK@ 192.0.2.54 default=feth1
+STEP 21 JOIN_LEASE @LOOPBACK@
+STEP 22 JOIN_PAGE open
+STEP 23 CHECK_CAPTIVE_EXACT captive: off
+STEP 24 CHECK_JOIN_TIMER off
+STEP 25 TIME_PASSES ELAPSE 20
+STEP 26 JOIN_PAGE login
+STEP 27 CHECK_CAPTIVE_EXACT captive: off
+; a join with a tunnel on the default route: the waiting ends
+STEP 28 JOIN @LOOPBACK@ 192.0.2.53 default=feth1
+STEP 29 JOIN_LEASE @LOOPBACK@
+STEP 30 JOIN_PAGE login
+STEP 31 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 32 JOIN_LEAVE @LOOPBACK@
+STEP 33 CHECK_JOIN_TIMER on
+STEP 34 JOIN @LOOPBACK@ 192.0.2.53 default=utun4
+STEP 35 CHECK_CAPTIVE_EXACT captive: off
+STEP 36 CHECK_JOIN_TIMER off
+STEP 37 JOIN_LEASE @LOOPBACK@
+STEP 38 TIME_PASSES ELAPSE 20
+STEP 39 JOIN_PAGE login
+STEP 40 CHECK_CAPTIVE_EXACT captive: off
+; as a tunnel edge without a lease
+STEP 41 JOIN @LOOPBACK@ 192.0.2.53 default=feth1
+STEP 42 JOIN_LEASE @LOOPBACK@
+STEP 43 JOIN_PAGE login
+STEP 44 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 45 JOIN_LEAVE @LOOPBACK@
+STEP 46 CHECK_JOIN_TIMER on
+STEP 47 JOIN_LEAVE
+STEP 48 CHECK_CAPTIVE_EXACT captive: off
+STEP 49 CHECK_JOIN_TIMER off
+STEP 50 TIME_PASSES ELAPSE 20
+STEP 51 JOIN_PAGE login
+STEP 52 CHECK_CAPTIVE_EXACT captive: off
+; a new lease on the interface that is not the one of the default route
+STEP 53 JOIN @LOOPBACK@ 192.0.2.53 default=feth1
+STEP 54 JOIN_LEASE @LOOPBACK@
+STEP 55 JOIN_PAGE login
+STEP 56 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 57 JOIN_LEAVE @LOOPBACK@
+STEP 58 CHECK_JOIN_TIMER on
+STEP 59 JOIN @LOOPBACK@ 192.0.2.53 default=en99
+STEP 60 CHECK_CAPTIVE_EXACT captive: off
+STEP 61 CHECK_JOIN_TIMER off
+STEP 62 JOIN_LEASE @LOOPBACK@
+STEP 63 TIME_PASSES ELAPSE 20
+STEP 64 JOIN_PAGE login
+STEP 65 CHECK_CAPTIVE_EXACT captive: off
+STEP 66 CHECK_NO_OUT_QUERY
+SCENARIO_END

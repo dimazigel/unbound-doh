@@ -1,0 +1,51 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-detect: log-only
+	captive-detect-url: "http://192.0.2.80/test"
+	captive-detect-expect: "200 Success"
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test captive-detect: log-only, the interface leaves its network after a login page: nothing waits and nothing is asked again
+STEP 1 JOIN @LOOPBACK@ 192.0.2.53 default=feth1
+STEP 2 JOIN_LEASE @LOOPBACK@
+STEP 3 JOIN_PAGE login
+STEP 4 CHECK_CAPTIVE_EXACT captive: off
+STEP 5 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: login page, would enter cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: login page; joins 1 open 0 login 1 timeout 0 held 0 probe_answered 0 tunnel_skipped 0 detect open 0 login 1 none 0
+STEP 6 JOIN_LEAVE @LOOPBACK@
+STEP 7 CHECK_CAPTIVE_EXACT captive: off
+STEP 8 CHECK_JOIN_TIMER off
+STEP 9 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: login page, would enter cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: login page; joins 1 open 0 login 1 timeout 0 held 0 probe_answered 0 tunnel_skipped 0 detect open 0 login 1 none 0
+STEP 10 TIME_PASSES ELAPSE 20
+STEP 11 JOIN_PAGE login
+STEP 12 CHECK_CAPTIVE_EXACT captive: off
+STEP 13 CHECK_CAPTIVE_WINDOW detect: off | join: last window (log-only) ended: login page, would enter cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: login page; joins 1 open 0 login 1 timeout 0 held 0 probe_answered 0 tunnel_skipped 0 detect open 0 login 1 none 0
+; the join probe of the window
+STEP 14 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 15 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 3600 IN A 203.0.113.20
+ENTRY_END
+STEP 16 CHECK_NO_OUT_QUERY
+SCENARIO_END

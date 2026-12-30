@@ -46,6 +46,7 @@
 #include "libunbound/worker.h"
 #include "util/netevent.h"
 #include "services/captive.h"
+#include "services/captive_trigger.h"
 #include "util/locks.h"
 #include "util/alloc.h"
 #include "util/data/msgreply.h"
@@ -157,6 +158,13 @@ struct worker {
 	/** the usable servers and the interface of the last join, to enter
 	 * cafe mode with */
 	struct captive_args detect_args;
+	/** the lease of that join, to see after a leave whether the interface
+	 * still has it: the trigger forgets its own then */
+	struct captive_lease detect_join;
+	/** after a login verdict the interface left its network, as the trigger
+	 * sees it: from then on the page is asked again at detect_ask_ms only
+	 * if the lease is still detect_join */
+	int detect_left;
 	/** the number of its window */
 	unsigned int detect_seq;
 	/** while no ask of this join had a usable answer: how many more there
