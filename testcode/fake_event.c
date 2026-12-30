@@ -2434,16 +2434,18 @@ struct comm_point* comm_point_create_raw(struct comm_base* ATTR_UNUSED(base),
 	return (struct comm_point*)fc;
 }
 
-void comm_point_start_listening(struct comm_point* ATTR_UNUSED(c),
+int comm_point_start_listening(struct comm_point* ATTR_UNUSED(c),
 	int ATTR_UNUSED(newfd), int ATTR_UNUSED(sec))
 {
 	/* no bg write pipe comm possible */
+	return 1;
 }
 
-void comm_point_listen_for_rw(struct comm_point* ATTR_UNUSED(c),
+int comm_point_listen_for_rw(struct comm_point* ATTR_UNUSED(c),
 	int ATTR_UNUSED(rd), int ATTR_UNUSED(wr))
 {
 	/* no raw comm possible */
+	return 1;
 }
 
 void comm_point_stop_listening(struct comm_point* ATTR_UNUSED(c))

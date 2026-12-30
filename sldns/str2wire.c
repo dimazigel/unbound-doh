@@ -476,6 +476,20 @@ rrinternal_parse_unknown(sldns_buffer* strbuf, char* token, size_t token_len,
 	return LDNS_WIREPARSE_ERR_OK;
 }
 
+/** see if the svcparam token has a quoted value without the end quote */
+static int
+svcparam_quote_is_open(const char* token)
+{
+	const char* p = strchr(token, '=');
+	if(!p || p[1] != '"')
+		return 0;
+	for(p += 2; *p && *p != '"'; p++) {
+		if(*p == '\\' && p[1])
+			p++;
+	}
+	return *p == 0;
+}
+
 /** parse normal RR rdata element */
 static int
 rrinternal_parse_rdf(sldns_buffer* strbuf, char* token, size_t token_len,
@@ -526,6 +540,20 @@ rrinternal_parse_rdf(sldns_buffer* strbuf, char* token, size_t token_len,
 		if(r_cnt == r_max - 1) {
 			size_t tlen = strlen(token);
 			(void)sldns_bget_token(strbuf, token+tlen, "\n",
+				token_len - tlen);
+		}
+		break;
+	case LDNS_RDF_TYPE_SVCPARAM:
+		/* A quoted value may contain whitespace, read it in up to
+		 * the end quote. */
+		if(svcparam_quote_is_open(token)) {
+			size_t tlen = strlen(token);
+			/* rewind buffer over skipped whitespace */
+			while(sldns_buffer_position(strbuf) > 0 &&
+				(sldns_buffer_current(strbuf)[-1] == ' ' ||
+				sldns_buffer_current(strbuf)[-1] == '\t'))
+				sldns_buffer_skip(strbuf, -1);
+			(void)sldns_bget_token(strbuf, token+tlen, "\"",
 				token_len - tlen);
 		}
 		break;
@@ -1439,13 +1467,16 @@ sldns_str2wire_svcbparam_ech_value(const char* val, uint8_t* rd, size_t* rd_len)
 }
 
 static const char*
-sldns_str2wire_svcbparam_parse_next_unescaped_comma(const char *val)
+sldns_str2wire_svcbparam_parse_next_unescaped_comma(const char *val,
+	size_t val_len)
 {
-	while (*val) {
+	const char *end = val + val_len;
+
+	while (val < end) {
 		/* Only return when the comma is not escaped*/
 		if (*val == '\\'){
 			++val;
-			if (!*val)
+			if (val == end)
 				break;
 		} else if (*val == ',')
 				return val;
@@ -1481,7 +1512,7 @@ sldns_str2wire_svcbparam_parse_copy_unescaped(uint8_t *dst,
 }
 
 static int
-sldns_str2wire_svcbparam_alpn_value(const char* val,
+sldns_str2wire_svcbparam_alpn_value(const char* val, size_t val_len,
 	uint8_t* rd, size_t* rd_len)
 {
 	uint8_t     unescaped_dst[LDNS_MAX_RDFLEN];
@@ -1489,9 +1520,6 @@ sldns_str2wire_svcbparam_alpn_value(const char* val,
 	const char *next_str;
 	size_t      str_len;
 	size_t      dst_len;
-	size_t      val_len;
-
-	val_len = strlen(val);
 
 	if (val_len > sizeof(unescaped_dst)) {
 		return LDNS_WIREPARSE_ERR_SVCB_ALPN_KEY_TOO_LARGE;
@@ -1499,7 +1527,7 @@ sldns_str2wire_svcbparam_alpn_value(const char* val,
 	while (val_len) {
 		size_t key_len;
 
-		str_len = (next_str = sldns_str2wire_svcbparam_parse_next_unescaped_comma(val))
+		str_len = (next_str = sldns_str2wire_svcbparam_parse_next_unescaped_comma(val, val_len))
 		        ? (size_t)(next_str - val) : val_len;
 
 		if (str_len > 255) {
@@ -1529,19 +1557,15 @@ sldns_str2wire_svcbparam_alpn_value(const char* val,
 }
 
 static int
-sldns_str2wire_svcbparam_dohpath_value(const char* val,
+sldns_str2wire_svcbparam_dohpath_value(const char* val, size_t val_len,
 	uint8_t* rd, size_t* rd_len)
 {
-	size_t val_len;
-
 	/* RFC6570#section-2.1
 	 * "The characters outside of expressions in a URI Template string are
 	 * intended to be copied literally"
 	 * Practically this means we do not have to look for "double escapes"
 	 * like in the alpn value list.
 	 */
-
-	val_len = strlen(val);
 
 	if (*rd_len < 4 + val_len) {
 		return LDNS_WIREPARSE_ERR_BUFFER_TOO_SMALL;
@@ -1557,9 +1581,8 @@ sldns_str2wire_svcbparam_dohpath_value(const char* val,
 
 static int
 sldns_str2wire_svcparam_value(const char *key, size_t key_len,
-	const char *val, uint8_t* rd, size_t* rd_len)
+	const char *val, size_t val_len, uint8_t* rd, size_t* rd_len)
 {
-	size_t str_len;
 	int svcparamkey = sldns_str2wire_svcparam_key_lookup(key, key_len);
 
 	if (svcparamkey < 0) {
@@ -1606,17 +1629,16 @@ sldns_str2wire_svcparam_value(const char *key, size_t key_len,
 	case SVCB_KEY_ECH:
 		return sldns_str2wire_svcbparam_ech_value(val, rd, rd_len);
 	case SVCB_KEY_ALPN:
-		return sldns_str2wire_svcbparam_alpn_value(val, rd, rd_len);
+		return sldns_str2wire_svcbparam_alpn_value(val, val_len, rd, rd_len);
 	case SVCB_KEY_DOHPATH:
-		return sldns_str2wire_svcbparam_dohpath_value(val, rd, rd_len);
+		return sldns_str2wire_svcbparam_dohpath_value(val, val_len, rd, rd_len);
 	default:
-		str_len = strlen(val);
-		if (*rd_len < 4 + str_len)
+		if (*rd_len < 4 + val_len)
 			return LDNS_WIREPARSE_ERR_BUFFER_TOO_SMALL;
 		sldns_write_uint16(rd, svcparamkey);
-		sldns_write_uint16(rd + 2, str_len);
-		memcpy(rd + 4, val, str_len);
-		*rd_len = 4 + str_len;
+		sldns_write_uint16(rd + 2, val_len);
+		memcpy(rd + 4, val, val_len);
+		*rd_len = 4 + val_len;
 
 		return LDNS_WIREPARSE_ERR_OK;
 	}
@@ -1653,16 +1675,18 @@ static int sldns_str2wire_svcparam_buf(const char* str, uint8_t* rd, size_t* rd_
 		}
 		*val_out = 0;
 
+		/* the value can contain NUL bytes, so pass its length */
 		return sldns_str2wire_svcparam_value(str, eq_pos - str,
-		        unescaped_val[0] ? unescaped_val : NULL, rd, rd_len);
+		        val_out != unescaped_val ? unescaped_val : NULL,
+		        val_out - unescaped_val, rd, rd_len);
 	}
 	/* case: key= */
 	else if (eq_pos != NULL && !(eq_pos[1])) {
-		return sldns_str2wire_svcparam_value(str, eq_pos - str, NULL, rd, rd_len);
+		return sldns_str2wire_svcparam_value(str, eq_pos - str, NULL, 0, rd, rd_len);
 	}
 	/* case: key */
 	else {
-		return sldns_str2wire_svcparam_value(str, strlen(str), NULL, rd, rd_len);
+		return sldns_str2wire_svcparam_value(str, strlen(str), NULL, 0, rd, rd_len);
 	}
 }
 
@@ -1962,10 +1986,10 @@ int sldns_str2wire_b32_ext_buf(const char* str, uint8_t* rd, size_t* len)
 	int n;
 	if(*len < 1+sz)
 		return LDNS_WIREPARSE_ERR_BUFFER_TOO_SMALL;
-	rd[0] = (uint8_t)sz;
 	n = sldns_b32_pton_extended_hex(str, slen, rd+1, *len-1);
-	if(n < 0)
+	if(n < 0 || n > 255)
 		return LDNS_WIREPARSE_ERR_SYNTAX_B32_EXT;
+	rd[0] = (uint8_t)n;
 	*len = (size_t)n+1;
 	return LDNS_WIREPARSE_ERR_OK;
 }
@@ -2181,7 +2205,7 @@ int sldns_str2wire_time_buf(const char* str, uint8_t* rd, size_t* len)
 	} else {
 		/* handle it as 32 bits timestamp */
 		char *end;
-		uint32_t l = (uint32_t)strtol((char*)str, &end, 10);
+		uint32_t l = (uint32_t)strtoul((char*)str, &end, 10);
 		if(*end != 0)
 			return RET_ERR(LDNS_WIREPARSE_ERR_SYNTAX_TIME,
 				end-(char*)str);

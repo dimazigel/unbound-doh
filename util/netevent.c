@@ -202,6 +202,8 @@ static struct comm_point* comm_point_create_tcp_handler(
 	struct sldns_buffer* spoolbuf, comm_point_callback_type* callback,
 	void* callback_arg, struct unbound_socket* socket);
 
+static void reclaim_tcp_handler(struct comm_point* c);
+
 /* -------- End of local definitions -------- */
 
 struct comm_base*
@@ -2451,7 +2453,7 @@ doq_socket_write_enable(struct comm_point* c)
 	verbose(VERB_ALGO, "doq socket want write");
 	if(c->doq_socket->event_has_write)
 		return;
-	comm_point_listen_for_rw(c, 1, 1);
+	(void)comm_point_listen_for_rw(c, 1, 1);
 	c->doq_socket->event_has_write = 1;
 }
 
@@ -2462,7 +2464,7 @@ doq_socket_write_disable(struct comm_point* c)
 	verbose(VERB_ALGO, "doq socket want no write");
 	if(!c->doq_socket->event_has_write)
 		return;
-	comm_point_listen_for_rw(c, 1, 0);
+	(void)comm_point_listen_for_rw(c, 1, 0);
 	c->doq_socket->event_has_write = 0;
 }
 
@@ -2918,19 +2920,9 @@ doq_lookup_conn_stream(struct comm_reply* repinfo, struct comm_point* c,
 		return 0;
 	}
 	*stream = doq_stream_find(*conn, repinfo->doq_streamid);
-	if(!*stream) {
-		if(!c->doq_socket->current_conn) {
-			/* Not inside callbacks, we have our own lock on conn.
-			 * Release it. */
-			lock_basic_unlock(&(*conn)->lock);
-		}
-		return 0;
-	}
-	if(checkclose && (*stream)->is_closed) {
-		/* stream is closed, ignore reply or drop */
-		if(!c->doq_socket->current_conn) {
-			/* Not inside callbacks, we have our own lock on conn.
-			 * Release it. */
+	if(!*stream || (checkclose && (*stream)->is_closed)) {
+		/* Release only the lock acquired by doq_lookup_repinfo(). */
+		if(c->doq_socket->current_conn != *conn) {
 			lock_basic_unlock(&(*conn)->lock);
 		}
 		return 0;
@@ -3056,7 +3048,12 @@ setup_tcp_handler(struct comm_point* c, int fd, int cur, int max)
 		c->tcp_timeout_msec /= 500;
 	else if (handler_usage > 80)
 		c->tcp_timeout_msec = 0;
-	comm_point_start_listening(c, fd, adjusted_tcp_timeout(c));
+	if(!comm_point_start_listening(c, fd, adjusted_tcp_timeout(c))) {
+		/* If the watch table is full, the newly accepted tcp
+		 * connection may not be able to get event_add. Drop the
+		 * connection. */
+		reclaim_tcp_handler(c);
+	}
 }
 
 void comm_base_handle_slow_accept(int ATTR_UNUSED(fd),
@@ -3529,7 +3526,7 @@ reclaim_tcp_handler(struct comm_point* c)
 		c->is_in_tcp_free = 1;
 		if(!c->tcp_free) {
 			/* re-enable listening on accept socket */
-			comm_point_start_listening(c->tcp_parent, -1, -1);
+			(void)comm_point_start_listening(c->tcp_parent, -1, -1);
 		}
 	}
 	c->tcp_more_read_again = NULL;
@@ -3559,11 +3556,11 @@ tcp_callback_writer(struct comm_point* c)
 			fptr_ok(fptr_whitelist_comm_point(c->callback));
 			if( (*c->callback)(c, c->cb_arg, NETEVENT_PKT_WRITTEN,
 				&c->repinfo) ) {
-				comm_point_start_listening(c, -1,
+				(void)comm_point_start_listening(c, -1,
 					adjusted_tcp_timeout(c));
 			}
 		} else {
-			comm_point_start_listening(c, -1,
+			(void)comm_point_start_listening(c, -1,
 					adjusted_tcp_timeout(c));
 		}
 	}
@@ -3585,7 +3582,7 @@ tcp_callback_reader(struct comm_point* c)
 			comm_point_stop_listening(c);
 		fptr_ok(fptr_whitelist_comm_point(c->callback));
 		if( (*c->callback)(c, c->cb_arg, NETEVENT_NOERROR, &c->repinfo) ) {
-			comm_point_start_listening(c, -1,
+			(void)comm_point_start_listening(c, -1,
 					adjusted_tcp_timeout(c));
 		}
 	}
@@ -3627,13 +3624,13 @@ ssl_handshake(struct comm_point* c)
 	int r;
 	if(c->ssl_shake_state == comm_ssl_shake_hs_read) {
 		/* read condition satisfied back to writing */
-		comm_point_listen_for_rw(c, 0, 1);
+		(void)comm_point_listen_for_rw(c, 0, 1);
 		c->ssl_shake_state = comm_ssl_shake_none;
 		return 1;
 	}
 	if(c->ssl_shake_state == comm_ssl_shake_hs_write) {
 		/* write condition satisfied, back to reading */
-		comm_point_listen_for_rw(c, 1, 0);
+		(void)comm_point_listen_for_rw(c, 1, 0);
 		c->ssl_shake_state = comm_ssl_shake_none;
 		return 1;
 	}
@@ -3646,13 +3643,13 @@ ssl_handshake(struct comm_point* c)
 			if(c->ssl_shake_state == comm_ssl_shake_read)
 				return 1;
 			c->ssl_shake_state = comm_ssl_shake_read;
-			comm_point_listen_for_rw(c, 1, 0);
+			(void)comm_point_listen_for_rw(c, 1, 0);
 			return 1;
 		} else if(want == SSL_ERROR_WANT_WRITE) {
 			if(c->ssl_shake_state == comm_ssl_shake_write)
 				return 1;
 			c->ssl_shake_state = comm_ssl_shake_write;
-			comm_point_listen_for_rw(c, 0, 1);
+			(void)comm_point_listen_for_rw(c, 0, 1);
 			return 1;
 		} else if(r == 0) {
 			return 0; /* closed */
@@ -3770,9 +3767,9 @@ ssl_handshake(struct comm_point* c)
 	/* setup listen rw correctly */
 	if(c->tcp_is_reading) {
 		if(c->ssl_shake_state != comm_ssl_shake_read)
-			comm_point_listen_for_rw(c, 1, 0);
+			(void)comm_point_listen_for_rw(c, 1, 0);
 	} else {
-		comm_point_listen_for_rw(c, 0, 1);
+		(void)comm_point_listen_for_rw(c, 0, 1);
 	}
 	c->ssl_shake_state = comm_ssl_shake_none;
 	return 1;
@@ -3826,7 +3823,7 @@ ssl_handle_read(struct comm_point* c)
 						return 1; /* read more later */
 					} else if(want == SSL_ERROR_WANT_WRITE) {
 						c->ssl_shake_state = comm_ssl_shake_hs_write;
-						comm_point_listen_for_rw(c, 0, 1);
+						(void)comm_point_listen_for_rw(c, 0, 1);
 						return 1;
 					} else if(want == SSL_ERROR_SYSCALL) {
 #ifdef ECONNRESET
@@ -3894,7 +3891,7 @@ ssl_handle_read(struct comm_point* c)
 						return 1; /* read more later */
 					} else if(want == SSL_ERROR_WANT_WRITE) {
 						c->ssl_shake_state = comm_ssl_shake_hs_write;
-						comm_point_listen_for_rw(c, 0, 1);
+						(void)comm_point_listen_for_rw(c, 0, 1);
 						return 1;
 					} else if(want == SSL_ERROR_SYSCALL) {
 #ifdef ECONNRESET
@@ -3957,7 +3954,7 @@ ssl_handle_read(struct comm_point* c)
 				return 1; /* read more later */
 			} else if(want == SSL_ERROR_WANT_WRITE) {
 				c->ssl_shake_state = comm_ssl_shake_hs_write;
-				comm_point_listen_for_rw(c, 0, 1);
+				(void)comm_point_listen_for_rw(c, 0, 1);
 				return 1;
 			} else if(want == SSL_ERROR_SYSCALL) {
 #ifdef ECONNRESET
@@ -4007,7 +4004,7 @@ ssl_handle_read(struct comm_point* c)
 				return 1; /* read more later */
 			} else if(want == SSL_ERROR_WANT_WRITE) {
 				c->ssl_shake_state = comm_ssl_shake_hs_write;
-				comm_point_listen_for_rw(c, 0, 1);
+				(void)comm_point_listen_for_rw(c, 0, 1);
 				return 1;
 			} else if(want == SSL_ERROR_SYSCALL) {
 #ifdef ECONNRESET
@@ -4093,7 +4090,7 @@ ssl_handle_write(struct comm_point* c)
 				return 0; /* closed */
 			} else if(want == SSL_ERROR_WANT_READ) {
 				c->ssl_shake_state = comm_ssl_shake_hs_read;
-				comm_point_listen_for_rw(c, 1, 0);
+				(void)comm_point_listen_for_rw(c, 1, 0);
 				return 1; /* wait for read condition */
 			} else if(want == SSL_ERROR_WANT_WRITE) {
 #ifdef USE_WINSOCK
@@ -4145,7 +4142,7 @@ ssl_handle_write(struct comm_point* c)
 			return 0; /* closed */
 		} else if(want == SSL_ERROR_WANT_READ) {
 			c->ssl_shake_state = comm_ssl_shake_hs_read;
-			comm_point_listen_for_rw(c, 1, 0);
+			(void)comm_point_listen_for_rw(c, 1, 0);
 			return 1; /* wait for read condition */
 		} else if(want == SSL_ERROR_WANT_WRITE) {
 #ifdef USE_WINSOCK
@@ -4982,7 +4979,7 @@ reclaim_http_handler(struct comm_point* c)
 		c->is_in_tcp_free = 1;
 		if(!c->tcp_free) {
 			/* re-enable listening on accept socket */
-			comm_point_start_listening(c->tcp_parent, -1, -1);
+			(void)comm_point_start_listening(c->tcp_parent, -1, -1);
 		}
 	}
 }
@@ -5006,7 +5003,7 @@ ssl_http_read_more(struct comm_point* c)
 			return 1; /* read more later */
 		} else if(want == SSL_ERROR_WANT_WRITE) {
 			c->ssl_shake_state = comm_ssl_shake_hs_write;
-			comm_point_listen_for_rw(c, 0, 1);
+			(void)comm_point_listen_for_rw(c, 0, 1);
 			return 1;
 		} else if(want == SSL_ERROR_SYSCALL) {
 #ifdef ECONNRESET
@@ -5725,7 +5722,7 @@ ssize_t http2_recv_cb(nghttp2_session* ATTR_UNUSED(session), uint8_t* buf,
 				return NGHTTP2_ERR_WOULDBLOCK;
 			} else if(want == SSL_ERROR_WANT_WRITE) {
 				h2_session->c->ssl_shake_state = comm_ssl_shake_hs_write;
-				comm_point_listen_for_rw(h2_session->c, 0, 1);
+				(void)comm_point_listen_for_rw(h2_session->c, 0, 1);
 				return NGHTTP2_ERR_WOULDBLOCK;
 			} else if(want == SSL_ERROR_SYSCALL) {
 #ifdef ECONNRESET
@@ -5803,7 +5800,7 @@ comm_point_http2_handle_read(int ATTR_UNUSED(fd), struct comm_point* c)
 	if(nghttp2_session_want_write(c->h2_session->session)) {
 		c->tcp_is_reading = 0;
 		comm_point_stop_listening(c);
-		comm_point_start_listening(c, -1, adjusted_tcp_timeout(c));
+		(void)comm_point_start_listening(c, -1, adjusted_tcp_timeout(c));
 	} else if(!nghttp2_session_want_read(c->h2_session->session))
 		return 0; /* connection can be closed */
 	return 1;
@@ -6038,7 +6035,7 @@ ssl_http_write_more(struct comm_point* c)
 			return 0; /* closed */
 		} else if(want == SSL_ERROR_WANT_READ) {
 			c->ssl_shake_state = comm_ssl_shake_hs_read;
-			comm_point_listen_for_rw(c, 1, 0);
+			(void)comm_point_listen_for_rw(c, 1, 0);
 			return 1; /* wait for read condition */
 		} else if(want == SSL_ERROR_WANT_WRITE) {
 			return 1; /* write more later */
@@ -6111,7 +6108,7 @@ ssize_t http2_send_cb(nghttp2_session* ATTR_UNUSED(session), const uint8_t* buf,
 				return NGHTTP2_ERR_CALLBACK_FAILURE;
 			} else if(want == SSL_ERROR_WANT_READ) {
 				h2_session->c->ssl_shake_state = comm_ssl_shake_hs_read;
-				comm_point_listen_for_rw(h2_session->c, 1, 0);
+				(void)comm_point_listen_for_rw(h2_session->c, 1, 0);
 				return NGHTTP2_ERR_WOULDBLOCK;
 			} else if(want == SSL_ERROR_WANT_WRITE) {
 				return NGHTTP2_ERR_WOULDBLOCK;
@@ -6191,7 +6188,7 @@ comm_point_http2_handle_write(int ATTR_UNUSED(fd), struct comm_point* c)
 	if(nghttp2_session_want_read(c->h2_session->session)) {
 		c->tcp_is_reading = 1;
 		comm_point_stop_listening(c);
-		comm_point_start_listening(c, -1, adjusted_tcp_timeout(c));
+		(void)comm_point_start_listening(c, -1, adjusted_tcp_timeout(c));
 	} else if(!nghttp2_session_want_write(c->h2_session->session))
 		return 0; /* connection can be closed */
 	return 1;
@@ -6263,7 +6260,7 @@ comm_point_http_handle_write(int fd, struct comm_point* c)
 		c->tcp_byte_count = 0;
 		/* switch from listening(write) to listening(read) */
 		comm_point_stop_listening(c);
-		comm_point_start_listening(c, -1, -1);
+		(void)comm_point_start_listening(c, -1, -1);
 	}
 	return 1;
 }
@@ -7346,7 +7343,7 @@ comm_point_send_reply(struct comm_reply *repinfo)
 			repinfo->c->h2_stream = NULL;
 			repinfo->c->tcp_is_reading = 0;
 			comm_point_stop_listening(repinfo->c);
-			comm_point_start_listening(repinfo->c, -1,
+			(void)comm_point_start_listening(repinfo->c, -1,
 				adjusted_tcp_timeout(repinfo->c));
 			return;
 #ifdef HAVE_NGTCP2
@@ -7354,7 +7351,7 @@ comm_point_send_reply(struct comm_reply *repinfo)
 			doq_socket_send_reply(repinfo);
 #endif
 		} else {
-			comm_point_start_listening(repinfo->c, -1,
+			(void)comm_point_start_listening(repinfo->c, -1,
 				adjusted_tcp_timeout(repinfo->c));
 		}
 	}
@@ -7439,18 +7436,19 @@ comm_point_stop_listening(struct comm_point* c)
 	}
 }
 
-void
+int
 comm_point_start_listening(struct comm_point* c, int newfd, int msec)
 {
 	verbose(VERB_ALGO, "comm point start listening %d (%d msec)",
 		c->fd==-1?newfd:c->fd, msec);
 	if(c->type == comm_tcp_accept && !c->tcp_free) {
 		/* no use to start listening no free slots. */
-		return;
+		return 1;
 	}
 	if(c->event_added) {
 		if(ub_event_del(c->ev->ev) != 0) {
 			log_err("event_del error to startlisten");
+			return 0;
 		}
 		c->event_added = 0;
 	}
@@ -7460,7 +7458,7 @@ comm_point_start_listening(struct comm_point* c, int newfd, int msec)
 				struct timeval));
 			if(!c->timeout) {
 				log_err("cpsl: malloc failed. No net read.");
-				return;
+				return 0;
 			}
 		}
 		ub_event_add_bits(c->ev->ev, UB_EV_TIMEOUT);
@@ -7496,17 +7494,19 @@ comm_point_start_listening(struct comm_point* c, int newfd, int msec)
 	}
 	if(ub_event_add(c->ev->ev, msec==0?NULL:c->timeout) != 0) {
 		log_err("event_add failed. in cpsl.");
-		return;
+		return 0;
 	}
 	c->event_added = 1;
+	return 1;
 }
 
-void comm_point_listen_for_rw(struct comm_point* c, int rd, int wr)
+int comm_point_listen_for_rw(struct comm_point* c, int rd, int wr)
 {
 	verbose(VERB_ALGO, "comm point listen_for_rw %d %d", c->fd, wr);
 	if(c->event_added) {
 		if(ub_event_del(c->ev->ev) != 0) {
 			log_err("event_del error to cplf");
+			return 0;
 		}
 		c->event_added = 0;
 	}
@@ -7518,9 +7518,10 @@ void comm_point_listen_for_rw(struct comm_point* c, int rd, int wr)
 	if(wr) ub_event_add_bits(c->ev->ev, UB_EV_WRITE);
 	if(ub_event_add(c->ev->ev, c->timeout) != 0) {
 		log_err("event_add failed. in cplf.");
-		return;
+		return 0;
 	}
 	c->event_added = 1;
+	return 1;
 }
 
 size_t comm_point_get_mem(struct comm_point* c)
