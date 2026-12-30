@@ -2689,6 +2689,7 @@ worker_detect_cancel(struct worker* worker)
 	worker->detect_tries = 0;
 	worker->detect_limit_ms = 0;
 	worker->detect_ask_ms = 0;
+	worker->detect_left = 0;
 	worker->detect_args.num = 0;
 	if(!asking)
 		return;
@@ -3444,13 +3445,61 @@ worker_detect_away(struct worker* worker, int tunnel)
 		(void)worker_captive_leave(worker);
 }
 
+/** the interface of the join left its network, as the trigger sees it. That
+ * can be its IPv6 address only, taken off by a VPN client: the IPv4 lease
+ * stays, and no edge comes when the address is back. So after a login verdict
+ * cafe mode ends at once, and the asking waits: from here on
+ * worker_detect_tick looks at the lease before each ask. The request under
+ * way is dropped, a late login page does not enter again. The 30 minutes run
+ * on. Another leave while it waits changes nothing, so that it cannot put off
+ * the next look.
+ * Named, not engineered around: the trigger does not know the lease any more,
+ * so it reports no other leave of this join: cafe mode that is entered again
+ * ends at the next look, up to 10 s and the time of an answer late, and
+ * after the limit there is no look, it ends with its lease; and lost routing
+ * messages or a repeated IPv4 address give a join edge of the same network,
+ * which ends the waiting for good if a tunnel has the default route
+ * @return 0 if this leave stops the asking for good. */
+static int
+worker_detect_leave(struct worker* worker, const char* ifname)
+{
+	int on = worker_detect_on(worker, ifname);
+	if(!worker->detect_enter || worker->detect_limit_ms == 0 ||
+		strcmp(worker->detect_args.ifname, ifname) != 0)
+		return 0;
+	if(worker->detect_left && !on && worker->detect_ask_ms != 0) {
+		verbose(VERB_ALGO, "captive-detect: %s left its network "
+			"again, its lease is looked at as planned", ifname);
+		return 1;
+	}
+	captive_detect_cancel(worker->captive_detect);
+	worker->detect_left = 1;
+	worker->detect_ask_ms = captive_join_now_ms() + DETECT_AGAIN_MS;
+	captive_join_page(worker->env.captive, "not asked now, the interface "
+		"left its network");
+	verbose(VERB_OPS, "captive-detect: %s left its network%s, the test "
+		"page is asked for again if the lease is unchanged in %d s",
+		ifname, on ? ", cafe mode ends" : "", DETECT_AGAIN_MS/1000);
+	if(on)
+		(void)worker_captive_leave(worker);
+	worker_join_rearm(worker);
+	return 1;
+}
+
 /** the timer of the window, for captive-detect: yes: the lease of cafe mode
  * ran out (no login verdict renewed it), and the page is due to be asked
  * again, in this order. A lease that runs out is cleaned up after as a leave
  * is, and the asking goes on. A default route that moved since the join
  * raised no edge: it is looked at before each ask, with a store read that the
  * event loop waits for, as at a join. The limit comes first, so that a tunnel
- * that stays is not looked for without end */
+ * that stays is not looked for without end.
+ * After a leave (worker_detect_leave) the same read has to find the lease of
+ * the join too, else the asking stops: the servers would be those of another
+ * network, and cafe mode that a later login page entered ends. Named: another
+ * network that gives the very same lease (address, router and DHCP server)
+ * looks the same until its join edge; and one read that fails, or finds a
+ * part of the lease missing, stops the asking for this join, also while a
+ * tunnel is waited for */
 static void
 worker_detect_tick(struct worker* worker)
 {
@@ -3473,15 +3522,36 @@ worker_detect_tick(struct worker* worker)
 		worker->detect_ask_ms = 0;
 		if(worker->detect_limit_ms != 0 && worker_detect_limit(worker))
 			return;
-		v = captive_trigger_path(worker->captive_trigger,
-			worker->detect_args.ifname);
-		if(v == cjv_tunnel || v == cjv_secondary)
+		if(!worker->detect_left)
+			v = captive_trigger_path(worker->captive_trigger,
+				worker->detect_args.ifname);
+		else if(!captive_trigger_same_lease(worker->captive_trigger,
+			&worker->detect_join, &v)) {
+			verbose(VERB_OPS, "captive-detect: %s has another "
+				"lease than at the login page, or none that "
+				"can be read: the test page is not asked for "
+				"any more",
+				worker->detect_args.ifname);
+			if(worker_detect_on(worker, NULL))
+				(void)worker_captive_off(worker);
+			else	worker_detect_cancel(worker);
+			captive_join_page(c, "dropped");
+			return;
+		}
+		if(v == cjv_tunnel || v == cjv_secondary) {
 			worker_detect_away(worker, v == cjv_tunnel);
-		else	/* the callback can come before this returns */
-			captive_detect_start(worker->captive_detect,
-				worker->detect_seq, worker->detect_args.ifname,
-				worker->detect_args.ifindex, (long long)
-				worker->env.cfg->captive_join_hold*1000);
+			return;
+		}
+		if(worker->detect_left && !worker_detect_on(worker, NULL)) {
+			verbose(VERB_ALGO, "captive-detect: the lease is "
+				"unchanged, the test page is asked for again");
+			captive_join_page(c, "waiting");
+		}
+		/* the callback can come before this returns */
+		captive_detect_start(worker->captive_detect,
+			worker->detect_seq, worker->detect_args.ifname,
+			worker->detect_args.ifindex, (long long)
+			worker->env.cfg->captive_join_hold*1000);
 	}
 }
 
@@ -3597,6 +3667,7 @@ worker_detect_start(struct worker* worker, const struct captive_join_info* info,
 	if(worker->detect_enter) {
 		worker_join_lease_args(worker, &info->lease,
 			&worker->detect_args);
+		worker->detect_join = info->lease;
 		worker->detect_seq = seq;
 		worker->detect_last = cpv_undecided;
 		worker->detect_tries = DETECT_EARLY_TRIES;
@@ -3827,15 +3898,19 @@ worker_join_edge_cb(void* arg, const struct captive_join_info* info,
 	worker_join_probe_start(worker, seq, 0);
 }
 
-/** the lease of an interface is gone: its window ends */
+/** the lease of an interface is gone, or it looks so: its window ends */
 static void
 worker_join_leave_cb(void* arg, const char* ifname)
 {
 	struct worker* worker = (struct worker*)arg;
 	if(!worker->env.captive)
 		return;
-	/* also when its window ended before, and between two asks */
-	if(worker_detect_asking(worker, ifname)) {
+	/* first, while the login verdict is known: cafe mode of it is off
+	 * after this, so that worker_join_forget leaves the asking alone. Else
+	 * the asking stops, also when its window ended before, and between two
+	 * asks */
+	if(!worker_detect_leave(worker, ifname) &&
+		worker_detect_asking(worker, ifname)) {
 		worker_detect_cancel(worker);
 		worker_join_rearm(worker);
 	}

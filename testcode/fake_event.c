@@ -194,6 +194,7 @@ repevt_string(enum replay_event_type t)
 	case repevt_join_real: return "JOIN_REAL";
 	case repevt_join_leave: return "JOIN_LEAVE";
 	case repevt_join_default: return "JOIN_DEFAULT";
+	case repevt_join_lease: return "JOIN_LEASE";
 	case repevt_join_timer: return "JOIN_TIMER";
 	case repevt_check_join_timer: return "CHECK_JOIN_TIMER";
 	case repevt_check_join_retries: return "CHECK_JOIN_RETRIES";
@@ -1008,9 +1009,24 @@ int captive_sys_route_read(int ATTR_UNUSED(fd), struct captive_rtm_event* ev)
 }
 
 /** what the store has for the next read, set by the JOIN hook (a lease with
- * option 114, a default route) and by JOIN_DEFAULT: without them an empty
- * store, no lease, no default route */
+ * option 114, a default route), by JOIN_DEFAULT and by JOIN_LEASE: without
+ * them an empty store, no lease, no default route */
 static struct captive_snapshot fake_store;
+
+/** the store has one lease, all there, on this interface */
+static struct captive_lease*
+fake_store_lease(const char* ifname)
+{
+	struct captive_lease* l = &fake_store.lease[0];
+	memset(l, 0, sizeof(*l));
+	(void)strlcpy(l->ifname, ifname, sizeof(l->ifname));
+	l->have_ipv4 = l->have_dns = l->have_dhcp = 1;
+	(void)strlcpy(l->addr, "192.0.2.10", sizeof(l->addr));
+	(void)strlcpy(l->router, "192.0.2.1", sizeof(l->router));
+	(void)strlcpy(l->server_id, "192.0.2.1", sizeof(l->server_id));
+	fake_store.num = 1;
+	return l;
+}
 
 /** the store of the replay */
 static int
@@ -1102,15 +1118,10 @@ do_join(struct replay_runtime* runtime, struct replay_moment* mom)
 	}
 	memset(&fake_store, 0, sizeof(fake_store));
 	if(dflt || o114) {
-		struct captive_lease* l = &fake_store.lease[0];
+		struct captive_lease* l = fake_store_lease(iface);
 		if(dflt)
 			(void)strlcpy(fake_store.default_if, dflt,
 				sizeof(fake_store.default_if));
-		(void)strlcpy(l->ifname, iface, sizeof(l->ifname));
-		l->have_ipv4 = l->have_dns = l->have_dhcp = 1;
-		(void)strlcpy(l->addr, "192.0.2.10", sizeof(l->addr));
-		(void)strlcpy(l->router, "192.0.2.1", sizeof(l->router));
-		(void)strlcpy(l->server_id, "192.0.2.1", sizeof(l->server_id));
 		if(o114) {
 			const char* v = strcmp(o114, "urn") == 0 ?
 				"urn:ietf:params:capport:unrestricted" : o114;
@@ -1119,7 +1130,6 @@ do_join(struct replay_runtime* runtime, struct replay_moment* mom)
 				l->opt114_len = CAPTIVE_JOIN_OPT114_MAX;
 			memmove(l->opt114, v, (size_t)l->opt114_len);
 		}
-		fake_store.num = 1;
 	}
 	log_info("testbound: join %s", args);
 	if(captive_parse(args, &a, err, sizeof(err)) != captive_cmd_join)
@@ -1180,6 +1190,34 @@ do_join_leave(struct replay_runtime* runtime, struct replay_moment* mom)
 	captive_loopback_name(in, sizeof(in));
 	log_info("testbound: join leave %s", in[0]?in:"(a tunnel)");
 	worker_captive_join_test_leave(d->workers[0], in[0]?in:NULL);
+}
+
+/** the lease in the store changes, or goes, with no edge and no leave */
+static void
+do_join_lease(struct replay_moment* mom)
+{
+	char in[256], *tok, *save = NULL;
+	struct captive_lease* l = NULL;
+	int n = 0;
+	(void)strlcpy(in, mom->string?mom->string:"", sizeof(in));
+	captive_loopback_name(in, sizeof(in));
+	log_info("testbound: join lease %s", in[0]?in:"(none)");
+	fake_store.num = 0;
+	for(tok = strtok_r(in, " \t", &save); tok;
+		tok = strtok_r(NULL, " \t", &save), n++) {
+		if(n == 0)
+			l = fake_store_lease(tok);
+		else if(strcmp(tok, "incomplete") == 0)
+			l->have_dhcp = 0;
+		else if(n == 1)
+			(void)strlcpy(l->addr, tok, sizeof(l->addr));
+		else if(n == 2)
+			(void)strlcpy(l->router, tok, sizeof(l->router));
+		else if(n == 3)
+			(void)strlcpy(l->server_id, tok, sizeof(l->server_id));
+		else	fatal_exit("testbound: STEP %d JOIN_LEASE: too many "
+				"words", mom->time_step);
+	}
 }
 
 /** the hold timer of the join window is stalled, or runs: tests only */
@@ -1755,6 +1793,10 @@ do_moment_and_advance(struct replay_runtime* runtime)
 		(void)strlcpy(fake_store.default_if, runtime->now->string ?
 			runtime->now->string : "",
 			sizeof(fake_store.default_if));
+		advance_moment(runtime);
+		break;
+	case repevt_join_lease:
+		do_join_lease(runtime->now);
 		advance_moment(runtime);
 		break;
 	case repevt_join_timer:

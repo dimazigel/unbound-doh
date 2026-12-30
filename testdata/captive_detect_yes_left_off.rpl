@@ -1,0 +1,80 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-detect: yes
+	captive-detect-url: "http://192.0.2.80/test"
+	captive-detect-expect: "200 Success"
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test captive-detect: yes, captive off or a command while the asking waits after a leave ends the waiting, and the command is left alone
+STEP 1 JOIN @LOOPBACK@ 192.0.2.53 default=feth1
+STEP 2 JOIN_LEASE @LOOPBACK@
+STEP 3 JOIN_PAGE login
+STEP 4 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 5 JOIN_LEAVE @LOOPBACK@
+STEP 6 CHECK_JOIN_TIMER on
+STEP 7 CAPTIVE off
+STEP 8 CHECK_CAPTIVE_EXACT captive: off
+STEP 9 CHECK_JOIN_TIMER off
+STEP 10 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: dropped; joins 1
+STEP 11 TIME_PASSES ELAPSE 20
+STEP 12 JOIN_PAGE login
+STEP 13 CHECK_CAPTIVE_EXACT captive: off
+; a command
+STEP 14 JOIN @LOOPBACK@ 192.0.2.53 default=feth1
+STEP 15 JOIN_LEASE @LOOPBACK@
+STEP 16 JOIN_PAGE login
+STEP 17 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 18 JOIN_LEAVE @LOOPBACK@
+STEP 19 CHECK_JOIN_TIMER on
+STEP 20 CAPTIVE 100 192.0.2.99
+STEP 21 CHECK_JOIN_TIMER off
+STEP 22 TIME_PASSES ELAPSE 20
+STEP 23 JOIN_PAGE login
+STEP 24 CHECK_CAPTIVE captive: on 192.0.2.99, 80 s left
+STEP 25 JOIN_LEAVE @LOOPBACK@
+STEP 26 CHECK_CAPTIVE captive: on 192.0.2.99, 80 s left
+STEP 27 CHECK_JOIN_TIMER off
+STEP 28 CAPTIVE off
+; a leave before the first login page stops the asking, as before
+STEP 29 JOIN @LOOPBACK@ 192.0.2.53 default=feth1
+STEP 30 JOIN_LEASE @LOOPBACK@
+STEP 31 JOIN_PAGE none
+STEP 32 TIME_PASSES ELAPSE 1
+STEP 33 JOIN_PAGE none
+STEP 34 CHECK_JOIN_TIMER on
+STEP 35 JOIN_LEAVE @LOOPBACK@
+STEP 36 CHECK_CAPTIVE_EXACT captive: off
+STEP 37 CHECK_JOIN_TIMER off
+STEP 38 TIME_PASSES ELAPSE 20
+STEP 39 JOIN_PAGE login
+STEP 40 CHECK_CAPTIVE_EXACT captive: off
+; the join probe of the window
+STEP 41 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		probe.example.com. IN A
+ENTRY_END
+STEP 42 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		probe.example.com. IN A
+	SECTION ANSWER
+		probe.example.com. 3600 IN A 203.0.113.20
+ENTRY_END
+STEP 43 CHECK_NO_OUT_QUERY
+SCENARIO_END

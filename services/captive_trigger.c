@@ -1426,6 +1426,29 @@ captive_trigger_path(struct captive_trigger* t, const char* ifname)
 	return v;
 }
 
+int
+captive_trigger_same_lease(struct captive_trigger* t,
+	const struct captive_lease* lease, enum captive_join_verdict* v)
+{
+	struct captive_snapshot* s;
+	struct captive_lease* l;
+	int same = 0;
+	*v = cjv_open;
+	if(!lease->ifname[0] || !lease->addr[0])
+		return 0;
+	s = (struct captive_snapshot*)malloc(sizeof(*s));
+	if(!s)
+		return 0;
+	if(captive_read(t, s) == 1 &&
+		(l = captive_snap_find(s, lease->ifname)) != NULL &&
+		captive_lease_complete(l) && captive_lease_same(l, lease)) {
+		*v = captive_path_decide(s->default_if, lease->ifname);
+		same = 1;
+	}
+	free(s);
+	return same;
+}
+
 void
 captive_trigger_status(struct captive_trigger* t, int route_open,
 	int timer_set, char* buf, size_t len)

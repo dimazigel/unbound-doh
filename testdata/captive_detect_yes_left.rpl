@@ -1,0 +1,120 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-detect: yes
+	captive-detect-url: "http://192.0.2.80/test"
+	captive-detect-expect: "200 Success"
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test captive-detect: yes, the interface loses only its IPv6 address while a tunnel comes up, which looks like a leave: cafe mode of the login page ends at once with the cleanup of a leave, the page is not asked while the tunnel has the default route, and a login page enters again when the route is back and the lease is the same
+; the default route of the join is on a virtual interface: no other way out
+STEP 1 JOIN @LOOPBACK@ 192.0.2.53 default=feth1
+STEP 2 JOIN_LEASE @LOOPBACK@
+STEP 3 JOIN_PAGE login
+STEP 4 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 5 INFRA_RTT 198.51.100.1 . 120000
+STEP 6 INFRA_RTT 198.51.100.1 . -1
+STEP 7 INFRA_RTT 198.51.100.1 . -1
+STEP 8 INFRA_RTT 198.51.100.1 . -1
+STEP 9 INFRA_RTT 198.51.100.1 . -1
+STEP 10 JOIN_LEAVE @LOOPBACK@
+STEP 11 CHECK_CAPTIVE_EXACT captive: off
+STEP 12 CHECK_JOIN_TIMER on
+STEP 13 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: not asked now, the interface left its network; joins 1
+STEP 14 QUERY
+ENTRY_BEGIN
+	REPLY RD
+	SECTION QUESTION
+		a1.example.com. IN A
+ENTRY_END
+STEP 15 CHECK_OUT_QUERY ADDRESS 198.51.100.1
+ENTRY_BEGIN
+	MATCH qname qtype opcode
+	SECTION QUESTION
+		a1.example.com. IN A
+ENTRY_END
+STEP 16 REPLY
+ENTRY_BEGIN
+	MATCH opcode qtype qname
+	ADJUST copy_id
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		a1.example.com. IN A
+	SECTION ANSWER
+		a1.example.com. 3600 IN A 203.0.113.20
+ENTRY_END
+STEP 17 CHECK_ANSWER
+ENTRY_BEGIN
+	MATCH all ttl
+	REPLY QR RD RA NOERROR
+	SECTION QUESTION
+		a1.example.com. IN A
+	SECTION ANSWER
+		a1.example.com. 3600 IN A 203.0.113.20
+ENTRY_END
+STEP 18 JOIN_DEFAULT utun4
+STEP 19 TIME_PASSES ELAPSE 10
+STEP 20 CHECK_CAPTIVE_EXACT captive: off
+STEP 21 CHECK_JOIN_TIMER on
+STEP 22 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: not asked now, the default route leaves elsewhere; joins 1
+; nothing is asked: a verdict has no request to end
+STEP 23 JOIN_PAGE login
+STEP 24 CHECK_CAPTIVE_EXACT captive: off
+; the tunnel stays
+STEP 25 TIME_PASSES ELAPSE 10
+STEP 26 TIME_PASSES ELAPSE 10
+STEP 27 JOIN_PAGE login
+STEP 28 CHECK_CAPTIVE_EXACT captive: off
+STEP 29 CHECK_JOIN_TIMER on
+STEP 30 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: not asked now, the default route leaves elsewhere; joins 1
+; the tunnel is gone, with no edge
+STEP 31 JOIN_DEFAULT
+STEP 32 TIME_PASSES ELAPSE 9
+STEP 33 JOIN_PAGE login
+STEP 34 CHECK_CAPTIVE_EXACT captive: off
+STEP 35 TIME_PASSES ELAPSE 1
+STEP 36 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: waiting; joins 1
+STEP 37 JOIN_PAGE login
+STEP 38 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 39 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: login page, asked again; joins 1 open 0 login 1 timeout 0 held 0 probe_answered 0 tunnel_skipped 0 detect open 0 login 1 none 0
+; as after any login page: renewed, then the expected page ends it
+STEP 40 TIME_PASSES ELAPSE 10
+STEP 41 JOIN_PAGE login
+STEP 42 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 43 TIME_PASSES ELAPSE 10
+STEP 44 JOIN_PAGE open
+STEP 45 CHECK_CAPTIVE_EXACT captive: off
+STEP 46 CHECK_JOIN_TIMER off
+STEP 47 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: open; joins 1
+; the same with another physical interface instead of a tunnel
+STEP 48 JOIN @LOOPBACK@ 192.0.2.53 default=feth1
+STEP 49 JOIN_LEASE @LOOPBACK@
+STEP 50 JOIN_PAGE login
+STEP 51 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 52 JOIN_LEAVE @LOOPBACK@
+STEP 53 JOIN_DEFAULT en99
+STEP 54 TIME_PASSES ELAPSE 10
+STEP 55 JOIN_PAGE login
+STEP 56 CHECK_CAPTIVE_EXACT captive: off
+STEP 57 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: not asked now, the default route leaves elsewhere; joins 2
+STEP 58 JOIN_DEFAULT
+STEP 59 TIME_PASSES ELAPSE 10
+STEP 60 JOIN_PAGE login
+STEP 61 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+; the lease is looked at before each ask from the leave on: it is gone
+STEP 62 JOIN_LEASE
+STEP 63 TIME_PASSES ELAPSE 10
+STEP 64 JOIN_PAGE login
+STEP 65 CHECK_CAPTIVE_EXACT captive: off
+STEP 66 CHECK_NO_OUT_QUERY
+SCENARIO_END

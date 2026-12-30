@@ -230,7 +230,8 @@
  *      before that.
  *  D3. Every end has the cleanup of "captive off". These stop the asking too,
  *      also between two asks: open, the link or the lease of the network
- *      gone, an edge with a tunnel on the default route, a new join (it is
+ *      gone before a login verdict, an edge with a tunnel on the default
+ *      route, a new join (it is
  *      left first, then the window opens), a new lease on its interface that
  *      is not the one of the default route (no window opens), captive off, a
  *      reload, the end of the daemon. The end of the lease does not, nor does
@@ -242,6 +243,16 @@
  *      and the time of an answer, a route that is away and back between two
  *      asks is not seen, nor one where the system has no store, nor one after
  *      the limit.
+ *      After a login verdict a leave ends cafe mode at once and drops the
+ *      request under way, but it can be the IPv6 address only, that a VPN
+ *      client took off, with no edge when it is back: 10 s later the store
+ *      is read for the route and the lease (captive_trigger_same_lease). The
+ *      same lease: as above, the page is asked when the route is ours.
+ *      From then on it is looked at before each ask, and cafe mode that was
+ *      entered again ends then, up to 10 s and the time of an answer late,
+ *      or after the limit of D2 with its lease.
+ *      Another one, none, not all there, no store or a failed read: the
+ *      asking stops, since the servers would be those of the network before.
  *  D4. Cafe mode of a command, also one that took over from a login verdict,
  *      is never renewed, changed or ended by a verdict or an edge.
  *  D5. A network can bring this about: it answers the test page with a login

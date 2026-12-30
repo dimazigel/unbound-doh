@@ -1,0 +1,95 @@
+; config options
+server:
+	target-fetch-policy: "0 0 0 0 0"
+	qname-minimisation: no
+	minimal-responses: no
+	prefetch: no
+	discard-timeout: 0
+	captive-join: log-only
+	captive-join-trigger: command
+	captive-join-names: probe.example.com
+	captive-detect: yes
+	captive-detect-url: "http://192.0.2.80/test"
+	captive-detect-expect: "200 Success"
+forward-zone:
+	name: "."
+	forward-addr: 198.51.100.1
+CONFIG_END
+
+SCENARIO_BEGIN Test captive-detect: yes, after a login page the interface leaves its network and has no lease 10 seconds later: the page is not asked for any more, also when the lease comes back with no join
+STEP 1 JOIN @LOOPBACK@ 192.0.2.53 default=feth1
+STEP 2 JOIN_LEASE @LOOPBACK@
+STEP 3 JOIN_PAGE login
+STEP 4 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 5 JOIN_LEASE
+STEP 6 JOIN_LEAVE @LOOPBACK@
+STEP 7 CHECK_CAPTIVE_EXACT captive: off
+STEP 8 CHECK_JOIN_TIMER on
+STEP 9 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: not asked now, the interface left its network; joins 1
+STEP 10 TIME_PASSES ELAPSE 10
+STEP 11 CHECK_CAPTIVE_EXACT captive: off
+STEP 12 CHECK_JOIN_TIMER off
+STEP 13 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: dropped; joins 1
+STEP 14 JOIN_PAGE login
+STEP 15 CHECK_CAPTIVE_EXACT captive: off
+STEP 16 JOIN_LEASE @LOOPBACK@
+STEP 17 TIME_PASSES ELAPSE 20
+STEP 18 JOIN_PAGE login
+STEP 19 CHECK_CAPTIVE_EXACT captive: off
+; gone while a tunnel holds the default route
+STEP 20 JOIN @LOOPBACK@ 192.0.2.53 default=feth1
+STEP 21 JOIN_LEASE @LOOPBACK@
+STEP 22 JOIN_PAGE login
+STEP 23 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 24 JOIN_LEAVE @LOOPBACK@
+STEP 25 JOIN_DEFAULT utun4
+STEP 26 TIME_PASSES ELAPSE 10
+STEP 27 CHECK_JOIN_TIMER on
+STEP 28 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: not asked now, the default route leaves elsewhere; joins 2
+STEP 29 JOIN_LEASE
+STEP 30 TIME_PASSES ELAPSE 10
+STEP 31 CHECK_CAPTIVE_EXACT captive: off
+STEP 32 CHECK_JOIN_TIMER off
+STEP 33 CHECK_CAPTIVE_WINDOW detect: off | join: last window ended: login page, cafe mode after 0 ms, 0 held, 0 probe names, 0 cached | page: dropped; joins 2
+STEP 34 JOIN_DEFAULT
+STEP 35 JOIN_LEASE @LOOPBACK@
+STEP 36 TIME_PASSES ELAPSE 20
+STEP 37 JOIN_PAGE login
+STEP 38 CHECK_CAPTIVE_EXACT captive: off
+; a new join asks again
+STEP 39 JOIN @LOOPBACK@ 192.0.2.53 default=feth1
+STEP 40 JOIN_LEASE @LOOPBACK@
+STEP 41 JOIN_PAGE login
+STEP 42 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+; unchanged at the first look, so cafe mode is on again; gone later, with no
+; leave: cafe mode ends when the page is due, with the cleanup of a leave
+STEP 43 JOIN_LEAVE @LOOPBACK@
+STEP 44 TIME_PASSES ELAPSE 10
+STEP 45 JOIN_PAGE login
+STEP 46 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 47 TIME_PASSES ELAPSE 10
+STEP 48 JOIN_PAGE login
+STEP 49 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 50 JOIN_LEASE
+STEP 51 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 52 TIME_PASSES ELAPSE 10
+STEP 53 CHECK_CAPTIVE_EXACT captive: off
+STEP 54 CHECK_JOIN_TIMER off
+STEP 55 JOIN_PAGE login
+STEP 56 CHECK_CAPTIVE_EXACT captive: off
+; the same with a tunnel in between, and then a leave that is reported while
+; cafe mode is on again: it ends at once
+STEP 57 JOIN @LOOPBACK@ 192.0.2.53 default=feth1
+STEP 58 JOIN_LEASE @LOOPBACK@
+STEP 59 JOIN_PAGE login
+STEP 60 JOIN_LEAVE @LOOPBACK@
+STEP 61 JOIN_DEFAULT utun4
+STEP 62 TIME_PASSES ELAPSE 10
+STEP 63 JOIN_DEFAULT
+STEP 64 TIME_PASSES ELAPSE 10
+STEP 65 JOIN_PAGE login
+STEP 66 CHECK_CAPTIVE_EXACT captive: on 192.0.2.53, 60 s left, 0 asked, 0 held, interface @LOOPBACK@
+STEP 67 JOIN_LEAVE @LOOPBACK@
+STEP 68 CHECK_CAPTIVE_EXACT captive: off
+STEP 69 CHECK_NO_OUT_QUERY
+SCENARIO_END

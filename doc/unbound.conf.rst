@@ -4600,11 +4600,22 @@ These options are part of the ``server:`` section.
     enters it again.
     30 minutes after the first login page of a join the asking and the
     renewals stop, and cafe mode ends with the 60 seconds that are left.
-    The link or the lease going away, another join (also one while a tunnel
+    Another join (also one while a tunnel
     holds the default route), a new lease on the same interface while the
     default route leaves through another one, ``captive off``, a ``reload``
     and the end of the daemon end it too, each with that cleanup, and stop
     the asking.
+    The link or the lease going away ends it at once with that cleanup too.
+    On macOS that can also be a VPN client that takes IPv6 off the interface,
+    which stays on its network. So after a login page the lease is looked at
+    10 seconds later: if the interface still has the same address, router and
+    DHCP server, the page is asked for again and a login page enters cafe mode
+    again, inside the same 30 minutes. If not, or if the system has no lease to
+    read, the asking stops until the next join. From then on the lease is
+    looked at before each request, and cafe mode that was entered again ends
+    then when the lease is gone: up to about 10 seconds and the time of an
+    answer late, or after the 30 minutes when its 60 seconds are over. Before the first login page of
+    a join the link or the lease going away stops the asking at once.
     The default route is looked at each time before the page is asked for
     again. When it leaves through a tunnel or another physical interface,
     cafe mode ends with that cleanup, and the page is not asked for. The
@@ -4619,7 +4630,8 @@ These options are part of the ``server:`` section.
     Cafe mode that ``unbound-control captive`` set, or took over from a login
     page, is never renewed, changed or ended by this option.
     The log says at verbosity 1 when cafe mode is entered, left or ran out,
-    and when the limit is reached; an answer to a repeated request is logged
+    when the limit is reached, when the interface left its network and when the
+    asking stops after that; an answer to a repeated request is logged
     at verbosity 1 when it differs from the one before, else at 4.
     The statistics count each join once: with its first login page or
     expected page, or as *none* when no request got a usable answer. A join

@@ -1,3 +1,17 @@
+30 December 2026: unbound-doh fork
+	- Cafe mode, captive-detect: yes: a leave of the interface after a
+	  login page no longer stops the asking for the test page for good. A
+	  VPN client that takes IPv6 off the interface looks like a leave, and
+	  no join follows when it is back, so the login page was not asked for
+	  again. Cafe mode still ends at once and a request under way is
+	  dropped, but 10 seconds later the lease is looked at: if it is the
+	  same, and no tunnel or other interface has the default route, the
+	  page is asked for again and a login page enters again, inside the
+	  same 30 minutes. If it is another one, gone or cannot be read the
+	  asking stops. The lease is looked at before each later request
+	  too. The replays captive_detect_yes_left* and
+	  captive_detect_left, with the new step JOIN_LEASE.
+
 29 December 2026: unbound-doh fork
 	- Cafe mode, captive-detect: yes: a login page on the test page of a
 	  join enters cafe mode with the DNS servers and the interface of the

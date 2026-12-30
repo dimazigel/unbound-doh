@@ -972,7 +972,12 @@ With \fBcaptive\-detect: yes\fP it is \fBpage: no usable answer, asked again\fP
 while the first requests of a join had none and there will be another;
 \fBpage: not asked now, the default route leaves elsewhere\fP while a tunnel
 or another physical interface has the default route, which is looked at
-again; \fBpage: login page, asked again\fP or
+again; \fBpage: not asked now, the interface left its network\fP after a
+login page, until its lease is looked at 10 seconds later (then
+\fBpage: waiting\fP if it is the same and the default route is not
+elsewhere, \fBpage: not asked now, the default route leaves elsewhere\fP
+while it is, and \fBpage: dropped\fP if the lease is not the same);
+\fBpage: login page, asked again\fP or
 \fBpage: no usable answer after a login page, asked again\fP while the page
 is asked for every 10 seconds, \fBpage: login page, not asked any more\fP
 after the limit of 30 minutes, and

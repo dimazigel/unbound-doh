@@ -48,8 +48,9 @@
  * hooks (daemon/worker.c): with captive-detect: yes they end cafe mode of the
  * network before, and an edge gives the servers and the interface that a
  * login page enters it with; the default route is then also read before the
- * test page is asked again (captive_trigger_path). With captive-join: no (the
- * default) nothing of this exists: no routing socket, no timer, no thread, no
+ * test page is asked again (captive_trigger_path), and after a leave the lease
+ * with it (captive_trigger_same_lease). With captive-join: no (the default)
+ * nothing of this exists: no routing socket, no timer, no thread, no
  * allocation.
  *
  * Where it runs. All state is owned by worker 0 (the thread that the
@@ -94,7 +95,13 @@
  *            RTM_NEWADDR 66 ms after it; a second same-network leave in
  *            that run looked the same. A radio off for longer, or a
  *            disassociation by the access point, are the same signal, but
- *            only the off and on case was captured.
+ *            only the off and on case was captured. It is also what comes
+ *            when IPv6 is taken off the interface while it stays on its
+ *            network, as a VPN client can do: the IPv4 lease does not
+ *            change then, so no edge follows. The trigger cannot tell the
+ *            two apart; with captive-detect: yes, after a login page, its
+ *            leave hook looks at the lease again later
+ *            (captive_trigger_same_lease).
  *   poll     a timer reads the network store (macOS) every
  *            captive-join-poll ms while the network changes, and every
  *            second otherwise, and compares the lease. It has no routing
@@ -660,6 +667,23 @@ void captive_trigger_join(struct captive_trigger* t, struct captive_args* a,
  */
 enum captive_join_verdict captive_trigger_path(struct captive_trigger* t,
 	const char* ifname);
+
+/**
+ * Whether the interface of a join still has the lease of that join, and where
+ * the default route leaves now, both from one store read. The trigger forgets
+ * a lease when the interface leaves its network, and an interface that lost
+ * only its IPv6 link-local address keeps the lease with no new edge, so the
+ * caller keeps the lease of the edge. Nothing is remembered and no edge is
+ * raised: the next join is an edge, also of the same network.
+ * @param t: the trigger.
+ * @param lease: the lease of the join edge.
+ * @param v: as captive_trigger_path, cjv_open when 0 is returned.
+ * @return 1 if the store has it, all there and the same (captive_lease_same).
+ *	0 if it is another one, gone or not all there, if the join had no
+ *	address or no name, and for no store, a failed read and no memory.
+ */
+int captive_trigger_same_lease(struct captive_trigger* t,
+	const struct captive_lease* lease, enum captive_join_verdict* v);
 
 /**
  * The edge itself: decide, count, log. All three sources end here.
